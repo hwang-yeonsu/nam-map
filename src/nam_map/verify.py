@@ -87,7 +87,7 @@ def score_gate0(
         rehearsal_dir.mkdir(parents=True, exist_ok=True)
         set_fp = gate0.fingerprint({"rehearsal_amp": amp, "n_irs": len(real_irs)})
         return gate0.score_once(
-            rehearsal_dir / CONSUMED, set_fp, pipeline.thresholds_fingerprint(th), compute
+            rehearsal_dir / CONSUMED, set_fp, pipeline.thresholds_fingerprint(th), compute, amp
         )
 
     amp, cab = _scoring_sets(store, profiles)
@@ -107,7 +107,7 @@ def score_gate0(
 
     store.state_dir.mkdir(parents=True, exist_ok=True)
     set_fp, th_fp = _fingerprints(store, amp, cab)
-    return gate0.score_once(store.state_dir / CONSUMED, set_fp, th_fp, compute)
+    return gate0.score_once(store.state_dir / CONSUMED, set_fp, th_fp, compute, amp + cab)
 
 
 def gate0_scoring_status(store: Store, profiles: Sequence[pipeline.Profile]) -> dict:
@@ -283,7 +283,28 @@ def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
         method, rankings, seed=seed, ir_sha256=ir_sha, di_sha256=di_sha, gains=gains
     )
     write_json_atomic(path, ts.model_dump(mode="json"))
+    _answers_path(store, method).unlink(missing_ok=True)  # 새 시행에는 이전 답을 쓰지 않는다
     return ts
+
+
+def _answers_path(store: Store, method: str) -> Path:
+    return _blind_path(store, method).with_name(f"blind_{method}_answers.json")
+
+
+def blind_answers(store: Store, method: str) -> list[str]:
+    path = _answers_path(store, method)
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def blind_answer(store: Store, method: str, trial: int, choice: int):
+    """화면에서 시행 하나의 답(보기 0~2)을 순서대로 받는다. 10번째면 채점해 기록한 뒤 저장한다."""
+    ts, done = load_blind(store, method), blind_answers(store, method)
+    if trial != len(done) or not 0 <= choice < len(ts.trials[0].options):
+        raise ValueError(f"시행 {trial}/보기 {choice}: 다음 시행은 {len(done)}")
+    done = [*done, ts.trials[trial].options[choice]]
+    grade = blind_grade(store, method, done) if len(done) == listening.N_TRIALS else None
+    write_json_atomic(_answers_path(store, method), done)  # 채점이 실패하면 저장하지 않는다
+    return grade
 
 
 def load_blind(store: Store, method: str) -> listening.BlindTrialSet:

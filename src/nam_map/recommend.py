@@ -109,11 +109,18 @@ def recommend(store: Store, name: str, band_weights: np.ndarray) -> dict:
 
 
 def hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str, dict]:
-    """방식별 {"trials", "hits", "rate"}. 골든 < 2인 묶음은 건너뛴다."""
+    """방식별 {"trials", "hits", "rate", "dropped_goldens"}. 골든 < 2인 묶음은 건너뛴다.
+
+    지정 뒤 라이브러리에서 빠진 골든(재라벨·Gate 0 결정·재조정)은 시행에서 빼고 개수를 남긴다 —
+    한 아키타입의 낡은 골든이 다른 아키타입의 추천·검증까지 멈추지 않게 하려는 것이다.
+    """
+    known = set(lb.ids)
+    valid = {k: [g for g in v if g in known] for k, v in groups.items()}
+    dropped = sum(len(v) for v in groups.values()) - sum(len(v) for v in valid.values())
     out = {}
     for method in METHODS:
         hits = []
-        for gids in groups.values():
+        for gids in valid.values():
             if len(gids) < 2:
                 continue
             for g in gids:
@@ -126,6 +133,7 @@ def hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str,
             "trials": len(hits),
             "hits": sum(hits),
             "rate": sum(hits) / len(hits) if hits else float("nan"),
+            "dropped_goldens": dropped,
         }
     return out
 

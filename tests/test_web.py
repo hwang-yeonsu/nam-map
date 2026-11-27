@@ -28,16 +28,17 @@ def app(tmp_path):
     server.server_close()
 
 
-def _get(url):
+def _get(url, headers=None):
     try:
-        with urllib.request.urlopen(url) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {})) as r:
             return r.status, r.headers["Content-Type"], r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.headers["Content-Type"], e.read()
 
 
-def _post(url, data):
-    req = urllib.request.Request(url, urllib.parse.urlencode(data).encode(), method="POST")
+def _post(url, data, headers=None):
+    body = urllib.parse.urlencode(data).encode()
+    req = urllib.request.Request(url, body, headers=headers or {}, method="POST")
     try:
         with urllib.request.urlopen(req) as r:
             return r.status, r.read().decode()
@@ -184,3 +185,54 @@ def test_qtech_listen_submits_ranks(app, tmp_path):
 def test_unknown_path_is_404(app):
     _, _, base, _ = app
     assert _get(base + "/nope")[0] == 404
+
+
+def test_cross_origin_post_and_foreign_host_are_rejected(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    pid = by_name(entries)["cal-near"].profile_id
+    form = {"profile_id": pid, "decision": "pass"}
+    status, _ = _post(base + "/gate0/decide", form, {"Origin": "http://evil.example"})
+    assert status == 403
+    port = base.rsplit(":", 1)[1]
+    assert _get(base + "/", {"Host": f"evil.example:{port}"})[0] == 403  # DNS rebinding
+    assert pipeline.gate0_decisions(store) == {}
+    status, _ = _post(base + "/gate0/decide", form, {"Origin": base})
+    assert status == 200
+    assert pipeline.gate0_decisions(store) == {pid: "pass"}
+
+
+def test_bad_blind_audio_index_is_400(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _make_blind(store, tmp_path, monkeypatch)
+    assert _get(f"{base}/blind-audio?method=baseline&trial=99&option=0")[0] == 400
+    assert _get(f"{base}/blind-audio?method=baseline&trial=0&option=x")[0] == 400
+
+
+def _make_blind(store, tmp_path, monkeypatch, seed=2):
+    _configure_audio(store, tmp_path)
+    lb = recommend.load_library(store, W)
+    for g in lb.ids[:2]:
+        if g not in [x.profile_id for x in archetypes.get(store, "Blues_EoB_Vocal").goldens]:
+            archetypes.set_golden(store, "Blues_EoB_Vocal", g)
+    monkeypatch.setattr(
+        recommend,
+        "hidden_golden",
+        lambda lb, g: {m: {"trials": 10, "hits": 10, "rate": 1.0} for m in recommend.METHODS},
+    )
+    return verify.blind_make(store, "baseline", seed, W)
+
+
+def test_new_blind_set_resets_answers(app, monkeypatch):
+    store, _, base, tmp_path = app
+    ts = _make_blind(store, tmp_path, monkeypatch)
+    for i in range(3):
+        _post(base + "/blind", {"method": "baseline", "trial": i, "choice": 0})
+    ts2 = _make_blind(store, tmp_path, monkeypatch, seed=3)  # 새 시행 → 답 초기화
+    assert verify.blind_answers(store, "baseline") == []
+    html = _get(base + "/blind?method=baseline")[2].decode()
+    assert "시행 1/10" in html
+    for i in range(10):
+        _post(base + "/blind", {"method": "baseline", "trial": i, "choice": 1})
+    assert verify.blind_answers(store, "baseline") == [t.options[1] for t in ts2.trials]
+    assert ts != ts2

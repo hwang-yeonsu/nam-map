@@ -225,12 +225,18 @@ def _load_consumed(path: Path) -> dict:
 
 
 def score_once(
-    path: Path, scoring_set_fp: str, threshold_fp: str, compute: Callable[[], dict]
+    path: Path,
+    scoring_set_fp: str,
+    threshold_fp: str,
+    compute: Callable[[], dict],
+    profile_ids: Sequence[str],
 ) -> dict:
     """채점 세트를 1회만 소모한다. 같은 (세트, 임계값) 지문이면 기록을 돌려주고 다시 계산하지
-    않는다. 같은 세트를 다른 임계값으로 채점하려 하면 ScoringSetConsumed."""
+    않는다. 같은 세트를 — 또는 라벨·파일을 바꿔 구성만 달라진 세트라도 소모된 프로파일과 겹치면 —
+    다른 임계값으로 채점하려 할 때 ScoringSetConsumed."""
     path = Path(path)
     data = _load_consumed(path)
+    members = set(profile_ids)
     for rec in data["records"]:
         if rec["scoring_set_fingerprint"] == scoring_set_fp:
             if rec["threshold_fingerprint"] != threshold_fp:
@@ -240,11 +246,19 @@ def score_once(
                     "재조정 뒤에는 다시 채점할 수 없다"
                 )
             return rec["results"]
+    for rec in data["records"]:
+        overlap = members & set(rec["profile_ids"])
+        if overlap and rec["threshold_fingerprint"] != threshold_fp:
+            raise ScoringSetConsumed(
+                f"겹치는 프로파일 {len(overlap)}개가 임계값 {rec['threshold_fingerprint'][:12]}로 "
+                "이미 채점됐다 — 구성을 바꿔도 다른 임계값으로 다시 채점할 수 없다"
+            )
     results = compute()
     data["records"].append(
         {
             "scoring_set_fingerprint": scoring_set_fp,
             "threshold_fingerprint": threshold_fp,
+            "profile_ids": sorted(members),
             "results": results,
         }
     )

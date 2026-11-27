@@ -35,13 +35,13 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 �
 | 검증 | `verify hidden` · `verify proxy` · `verify blind-make --method …` · `verify spearman --sample` |
 | 로컬 화면(청취·결정) | `set-di <wav>` 후 `serve` → `http://127.0.0.1:8765/` |
 | 리포트(집계만) | `report` |
-| TONE3000 | `t3k search --query … --archetype …` → **사용자 승인** → `t3k approve` → `t3k download` |
+| TONE3000 | `t3k search --query … --archetype … --candidates <file>` → **사용자 승인** → `t3k approve --candidates <file>` → `t3k download --candidates <file>` |
 
 ## 3. 규칙
 
 - `recommend`가 종료 코드 3이면 그 아키타입에 골든이 없다. 추천을 지어내지 말고 "골든 캡처 지정 필요"를 그대로 전하고, `serve`의 /archetypes 화면에서 기준 IR로 듣고 지정하도록 안내한다.
 - 골든 지정·블라인드 청취·Q_tech 청취 순위·Gate 0 확인 필요 결정은 **사람이 듣고** 한다. 에이전트가 대신 답하지 않는다.
-- 다운로드: `t3k approve <candidates.json>`은 사용자가 후보 목록을 직접 확인한 뒤, 사용자가 실행하거나 명시적으로 허락했을 때만 한다. 승인 없이 `t3k download`를 부르지 않는다(엔진도 막는다). 후보는 아키타입당 최대 20개.
+- 다운로드: `t3k approve --candidates <file>`은 사용자가 후보 목록을 직접 확인한 뒤, 사용자가 실행하거나 명시적으로 허락했을 때만 한다. 승인 없이 `t3k download`를 부르지 않는다(엔진도 막는다). 후보는 아키타입당 최대 20개.
 - 기준 IR이 설정되지 않았으면 청취 관련 명령은 에러다. 아무 IR로나 대신하지 않는다(#23: 710022/710024/710732 중 무엇이 69Mars412 GRN인지 사용자 확인 필요).
 - 모델·IR·모델별 결과는 `local/`에만 둔다. 사용자에게 보여 주는 것은 괜찮지만, 커밋·PR에는 집계만 넣는다.
 

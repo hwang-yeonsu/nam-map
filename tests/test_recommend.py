@@ -100,15 +100,32 @@ def test_top5_format_and_values_match_direct_computation(lib, tmp_path):
         assert res["verification"].status is VerificationStatus.NEEDS_USER
 
 
-def test_golden_outside_library_is_error(lib):
+def test_golden_that_left_library_blocks_only_its_archetype(lib):
     store, entries = lib
-    near = by_name(entries)["cal-near"].profile_id
-    archetypes.set_golden(store, "Vintage_Plexi_Roar", near)
+    tones = sorted({e.spec.tone for e in entries if e.spec.gear_type == "amp"})
+    stale, other = (
+        _tone_members(store, entries, tones[0])[:2],
+        _tone_members(store, entries, tones[1])[:2],
+    )
+    for g in stale:
+        archetypes.set_golden(store, "Vintage_Plexi_Roar", g)
+    for g in other:
+        archetypes.set_golden(store, "Blues_EoB_Vocal", g)
+    store.write_state("labels", {stale[0]: "pedal"})  # 지정 뒤 라이브러리에서 빠짐
     try:
         with pytest.raises(ValueError, match="Gate 0 pass"):
             recommend.recommend(store, "Vintage_Plexi_Roar", W)
+        out = recommend.recommend(store, "Blues_EoB_Vocal", W)
+        assert [len(out["methods"][m]["top5"]) for m in recommend.METHODS] == [5, 5]
+        lb = recommend.load_library(store, W)
+        res = recommend.hidden_golden(lb, {"V": stale, "B": other})
+        assert (res["baseline"]["dropped_goldens"], res["baseline"]["trials"]) == (1, 2)
     finally:
-        archetypes.remove_golden(store, "Vintage_Plexi_Roar", near)
+        store.write_state("labels", {})
+        for g in stale:
+            archetypes.remove_golden(store, "Vintage_Plexi_Roar", g)
+        for g in other:
+            archetypes.remove_golden(store, "Blues_EoB_Vocal", g)
 
 
 def test_hidden_golden_leave_one_out_counts(lib):

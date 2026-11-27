@@ -5,7 +5,7 @@
 
 from pydantic import TypeAdapter
 
-from nam_map import render
+from nam_map import pipeline, render
 from nam_map.models import Archetype, Golden
 from nam_map.store import Store
 
@@ -82,8 +82,12 @@ def edit(store: Store, name: str, description: str) -> None:
 def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0) -> None:
     a = get(store, name)
     _, ir_sha = render.reference_ir(store)
-    if not store.has_result(profile_id):
-        raise ValueError(f"측정 결과가 없는 프로파일: {profile_id} — `nam-map evaluate` 먼저")
+    j = pipeline.gate0_judgments(store, pipeline.list_profiles(store)).get(profile_id)
+    if j is None or j.verdict != "pass":
+        raise ValueError(
+            f"골든은 포함·측정된 앰프 전용 Gate 0 pass 프로파일이어야 한다: {profile_id} "
+            f"(현재 {'측정 없음·제외' if j is None else j.verdict})"
+        )
     if profile_id in {g.profile_id for g in a.goldens}:
         raise ValueError(f"이미 {name}의 골든이다: {profile_id}")
     g = Golden(profile_id=profile_id, max_value=max_value, reference_ir_sha256=ir_sha)

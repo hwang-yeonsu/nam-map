@@ -6,7 +6,6 @@
 """
 
 import html
-import json
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 from nam_map import archetypes, listening, pipeline, recommend, render, verify
-from nam_map.store import Store, write_json_atomic
+from nam_map.store import Store
 
 HOST = "127.0.0.1"
 NAV = ("/", "/gate0", "/archetypes", "/blind?method=baseline", "/blind?method=high_dim", "/qtech")
@@ -148,17 +147,10 @@ class App:
 
     # ---- 블라인드 ----
 
-    def _answers_path(self, method: str):
-        return self.store.state_dir / f"blind_{method}_answers.json"
-
-    def _answers(self, method: str) -> list[str]:
-        p = self._answers_path(method)
-        return json.loads(p.read_text()) if p.exists() else []
-
     def blind(self, q: dict) -> bytes:
         method = _one(q, "method")
         verify.load_blind(self.store, method)  # 시행이 없으면 여기서 에러
-        done = self._answers(method)
+        done = verify.blind_answers(self.store, method)
         if len(done) == listening.N_TRIALS:
             return _page(f"블라인드 {method}", "<p>10회 완료 — 채점 기록됨</p>")
         i = len(done)
@@ -178,15 +170,8 @@ class App:
 
     def blind_post(self, form: dict) -> bytes:
         method = _one(form, "method")
-        ts = verify.load_blind(self.store, method)
-        done = self._answers(method)
-        trial, choice = int(_one(form, "trial")), int(_one(form, "choice"))
-        if trial != len(done) or not 0 <= choice < 3:
-            raise HttpError(HTTPStatus.BAD_REQUEST, f"시행 {trial}/보기 {choice}: 순서 오류")
-        done.append(ts.trials[trial].options[choice])
-        write_json_atomic(self._answers_path(method), done)
-        if len(done) == listening.N_TRIALS:
-            g = verify.blind_grade(self.store, method, done)
+        g = verify.blind_answer(self.store, method, _int(form, "trial"), _int(form, "choice"))
+        if g is not None:
             return _page("채점", f"<p>{g.n_correct}/{listening.N_TRIALS} — 통과 {g.passed}</p>")
         return _page("저장", f'<a href="/blind?method={_e(method)}">다음 시행</a>')
 
@@ -222,12 +207,13 @@ class App:
         return rec.path.read_bytes()
 
     def blind_audio(self, q: dict) -> bytes:
-        t = verify.load_blind(self.store, _one(q, "method")).trials[int(_one(q, "trial"))]
-        opt = _one(q, "option")
-        return self._wav(t.golden if opt == "golden" else t.options[int(opt)])
+        t = _pick(verify.load_blind(self.store, _one(q, "method")).trials, _int(q, "trial"))
+        if _one(q, "option") == "golden":
+            return self._wav(t.golden)
+        return self._wav(_pick(t.options, _int(q, "option")))
 
     def qtech_audio(self, q: dict) -> bytes:
-        return self._wav(verify.load_qtech_sample(self.store)[int(_one(q, "index"))])
+        return self._wav(_pick(verify.load_qtech_sample(self.store), _int(q, "index")))
 
 
 def _one(d: dict, key: str) -> str:
@@ -235,6 +221,19 @@ def _one(d: dict, key: str) -> str:
     if not v:
         raise HttpError(HTTPStatus.BAD_REQUEST, f"{key} 필요")
     return v[0]
+
+
+def _int(d: dict, key: str) -> int:
+    v = _one(d, key)
+    if not v.isdigit():
+        raise HttpError(HTTPStatus.BAD_REQUEST, f"{key}는 0 이상 정수: {v!r}")
+    return int(v)
+
+
+def _pick(seq, i: int):
+    if i >= len(seq):
+        raise HttpError(HTTPStatus.BAD_REQUEST, f"범위 밖 인덱스 {i} (0~{len(seq) - 1})")
+    return seq[i]
 
 
 def _breakdown(br: dict[str, float]) -> str:
@@ -277,7 +276,15 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
                 # 설정 누락(기준 IR·DI·시행 없음)은 409, 입력 오류도 본문에 사유를 남긴다
                 self._send(409, "text/plain; charset=utf-8", str(e).encode())
 
+        def _trusted(self) -> bool:
+            """DNS rebinding(Host)과 다른 사이트의 폼 제출(Origin)을 막는다."""
+            own = f"{HOST}:{self.server.server_address[1]}"
+            origin = self.headers.get("Origin")
+            return self.headers.get("Host") == own and origin in (None, f"http://{own}")
+
         def do_GET(self) -> None:
+            if not self._trusted():
+                return self._send(403, "text/plain; charset=utf-8", b"forbidden")
             u = urlsplit(self.path)
             q = parse_qs(u.query)
             if u.path.startswith("/audio/"):
@@ -291,6 +298,8 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
                 self._send(404, "text/plain; charset=utf-8", b"not found")
 
         def do_POST(self) -> None:
+            if not self._trusted():
+                return self._send(403, "text/plain; charset=utf-8", b"forbidden")
             u = urlsplit(self.path)
             n = int(self.headers.get("Content-Length", 0))
             form = parse_qs(self.rfile.read(n).decode())

@@ -198,32 +198,39 @@ def test_score_once_records_and_guards(tmp_path):
         calls.append(1)
         return {"false_reject_rate": 0.0, "n_amp": 3}
 
-    r1 = gate0.score_once(path, "set-A", "thr-1", compute)
+    r1 = gate0.score_once(path, "set-A", "thr-1", compute, ["p2", "p1"])
     assert r1 == {"false_reject_rate": 0.0, "n_amp": 3}
     expected = {
         "records": [
             {
                 "scoring_set_fingerprint": "set-A",
                 "threshold_fingerprint": "thr-1",
+                "profile_ids": ["p1", "p2"],
                 "results": {"false_reject_rate": 0.0, "n_amp": 3},
             }
         ]
     }
     assert json.loads(path.read_text()) == expected
     # 같은 지문 → 다시 계산하지 않고 기록을 돌려준다
-    assert gate0.score_once(path, "set-A", "thr-1", compute) == r1
+    assert gate0.score_once(path, "set-A", "thr-1", compute, ["p1", "p2"]) == r1
     assert len(calls) == 1
     # 같은 세트, 다른 임계값 → 에러, 파일 그대로
     with pytest.raises(gate0.ScoringSetConsumed):
-        gate0.score_once(path, "set-A", "thr-2", compute)
+        gate0.score_once(path, "set-A", "thr-2", compute, ["p1", "p2"])
+    # 구성을 바꾼 세트라도 소모된 프로파일과 겹치면 다른 임계값으로는 채점 불가
+    with pytest.raises(gate0.ScoringSetConsumed, match="겹치는"):
+        gate0.score_once(path, "set-B", "thr-2", compute, ["p2", "p3"])
     assert json.loads(path.read_text()) == expected
     assert len(calls) == 1
+    # 겹치지 않는 세트는 새 임계값으로 채점된다
+    gate0.score_once(path, "set-C", "thr-2", compute, ["p9"])
+    assert len(calls) == 2
 
 
 def test_read_scoring_only_from_record(tmp_path):
     path = tmp_path / "consumed.json"
     assert gate0.read_scoring(path, "set-A", "thr-1") == {"status": "not_scored"}
-    gate0.score_once(path, "set-A", "thr-1", lambda: {"detection_rate": 0.5})
+    gate0.score_once(path, "set-A", "thr-1", lambda: {"detection_rate": 0.5}, ["p1"])
     assert gate0.read_scoring(path, "set-A", "thr-1") == {
         "status": "scored",
         "results": {"detection_rate": 0.5},

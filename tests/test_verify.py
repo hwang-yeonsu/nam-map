@@ -58,6 +58,7 @@ def test_gate0_score_once_then_rethreshold_errors(tmp_path):
             {
                 "scoring_set_fingerprint": gate0.fingerprint({"amp": amp_ids, "amp_cab": cab_ids}),
                 "threshold_fingerprint": gate0.fingerprint(th),
+                "profile_ids": sorted(amp_ids + cab_ids),
                 "results": expected,
             }
         ]
@@ -68,6 +69,10 @@ def test_gate0_score_once_then_rethreshold_errors(tmp_path):
 
     write_gate0_thresholds(store, theta_slope=-25.0)
     with pytest.raises(gate0.ScoringSetConsumed):
+        verify.score_gate0(store)
+    # 라벨을 바꿔 세트 구성을 달리해도 겹치는 프로파일이 있으면 막힌다
+    store.write_state("labels", {cab_ids[0]: "pedal"})
+    with pytest.raises(gate0.ScoringSetConsumed, match="겹치는"):
         verify.score_gate0(store)
     assert json.loads(consumed_path.read_text()) == want_file
 
