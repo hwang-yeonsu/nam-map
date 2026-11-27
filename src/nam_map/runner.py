@@ -1,0 +1,119 @@
+"""서브모델 로드·추론과 배치 평가(계획 3.1)."""
+
+import multiprocessing
+import time
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from nam.models._from_nam import init_from_nam
+
+from nam_map.models import Admission, AdmissionStatus
+from nam_map.nam_file import NamFile, read_nam
+from nam_map.store import Store
+
+DEFAULT_WORKERS = 12
+HEARTBEAT_S = 60.0
+
+# 포함 판정을 받은 파일 하나를 측정한다: (스칼라, 배열).
+# 워커에서 돌므로 pickle 가능한 최상위 함수(또는 그 partial)여야 한다.
+Measure = Callable[[NamFile], tuple[dict[str, Any], dict[str, np.ndarray]]]
+
+
+def load_submodel(model: dict[str, Any]) -> torch.nn.Module:
+    """WaveNet `.nam` dict(서브모델 하나)를 eval 모드로 로드한다."""
+    net = init_from_nam(model)
+    net.eval()
+    return net
+
+
+def run(model: torch.nn.Module, x: np.ndarray) -> np.ndarray:
+    """48 kHz float32 1-D 신호 전체를 한 번에 추론한다. 출력 길이 = 입력 길이."""
+    if x.dtype != np.float32 or x.ndim != 1 or x.size == 0:
+        raise ValueError(f"입력은 비어 있지 않은 1-D float32여야 한다: {x.dtype}, {x.shape}")
+    with torch.no_grad():
+        return model(torch.from_numpy(x)[None])[0].numpy().astype(np.float32, copy=False)
+
+
+def run_stimuli(model: torch.nn.Module, stimuli: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """자극마다 따로 추론한다(이어 붙이지 않음 — 메모리)."""
+    return {name: run(model, x) for name, x in stimuli.items()}
+
+
+@dataclass(frozen=True)
+class BatchRecord:
+    file: NamFile  # submodels는 비운다(메모리)
+    admission: Admission  # 측정 중 예외가 나면 failed("추론 실패: …")
+    cached: bool  # 같은 hash·엔진 버전 결과가 있어 측정을 건너뜀
+
+
+def _init_worker() -> None:
+    torch.set_num_threads(1)
+
+
+def _measure_one(measure: Measure, nf: NamFile):
+    try:
+        return measure(nf)
+    except Exception as e:  # 한 파일의 실패가 배치를 멈추지 않게 사유로 바꾼다
+        return f"추론 실패: {type(e).__name__}: {e}"
+
+
+def evaluate_batch(
+    paths: Sequence[Path],
+    root: Path,
+    store: Store,
+    measure: Measure,
+    labels: Mapping[str, str] | None = None,
+    workers: int = DEFAULT_WORKERS,
+    heartbeat_s: float = HEARTBEAT_S,
+) -> list[BatchRecord]:
+    """모든 파일을 판정하고, 포함된 파일 중 캐시가 없는 것만 프로세스 풀에서 측정해 저장한다.
+
+    실패는 캐시하지 않는다(다음 실행에서 다시 시도). 결과는 `paths` 순서.
+    """
+    if workers < 1:
+        raise ValueError(f"workers는 1 이상이어야 한다: {workers}")
+    records: list[BatchRecord] = []
+    todo: list[tuple[int, NamFile]] = []
+    for i, path in enumerate(paths):
+        nf = read_nam(path, root, labels)
+        hit = nf.admission.status is AdmissionStatus.INCLUDED and store.has_result(nf.profile_id)
+        records.append(BatchRecord(replace(nf, submodels=[]), nf.admission, hit))
+        if nf.admission.status is AdmissionStatus.INCLUDED and not hit:
+            todo.append((i, nf))
+    if not todo:
+        return records
+
+    start = time.monotonic()
+    next_beat = start + heartbeat_s
+    n_done = n_failed = 0
+    # fork는 부모가 이미 torch를 쓴 뒤라 멈출 수 있어 spawn을 쓴다
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(min(workers, len(todo)), ctx, _init_worker) as pool:
+        pending: dict[Future, tuple[int, NamFile]] = {
+            pool.submit(_measure_one, measure, nf): (i, nf) for i, nf in todo
+        }
+        while pending:
+            timeout = max(0.0, next_beat - time.monotonic())
+            done, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+            for fut in done:
+                i, nf = pending.pop(fut)
+                out = fut.result()
+                n_done += 1
+                if isinstance(out, str):
+                    n_failed += 1
+                    records[i] = replace(records[i], admission=Admission.failed(out))
+                else:
+                    store.save_result(nf.profile_id, *out)
+            if time.monotonic() >= next_beat:
+                print(
+                    f"[heartbeat] {time.monotonic() - start:.0f}s elapsed, "
+                    f"측정 {n_done}/{len(todo)}, 실패 {n_failed}",
+                    flush=True,
+                )
+                next_beat = time.monotonic() + heartbeat_s
+    return records

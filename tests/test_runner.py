@@ -1,0 +1,181 @@
+import hashlib
+import uuid
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from fixtures import a2_dict, wavenet_submodel, write_nam
+
+from nam_map.models import Admission
+from nam_map.nam_file import NamFile
+from nam_map.runner import evaluate_batch, load_submodel, run, run_stimuli
+from nam_map.store import Store
+
+AMP_META = {"gear_type": "amp", "gear_make": "Acme", "gear_model": "Test 100"}
+N = 4800
+
+
+def _noise(seed: int, n: int = N) -> np.ndarray:
+    return (0.1 * np.random.default_rng(seed).standard_normal(n)).astype(np.float32)
+
+
+# --- 단일 모델 추론 ---
+
+
+def test_load_submodel_is_eval_mode():
+    assert load_submodel(wavenet_submodel()).training is False
+
+
+def test_run_returns_float32_same_length_matching_direct_call():
+    sub = wavenet_submodel()
+    x = _noise(0)
+    y = run(load_submodel(sub), x)
+    assert (y.dtype, y.shape) == (np.float32, x.shape)
+    assert np.isfinite(y).all()
+    model = load_submodel(sub)
+    with torch.no_grad():
+        expected = model(torch.from_numpy(x)[None])[0].numpy()
+    np.testing.assert_array_equal(y, expected)
+
+
+@pytest.mark.parametrize(
+    "x",
+    [np.zeros(10, dtype=np.float64), np.zeros((1, 10), dtype=np.float32), np.zeros(0, np.float32)],
+    ids=["float64", "2d", "empty"],
+)
+def test_run_rejects_bad_input(x):
+    with pytest.raises(ValueError, match="1-D float32"):
+        run(load_submodel(wavenet_submodel()), x)
+
+
+def test_run_stimuli_runs_each_separately():
+    model = load_submodel(wavenet_submodel())
+    stimuli = {"a": _noise(1, 3000), "b": _noise(2, 5000)}
+    out = run_stimuli(model, stimuli)
+    assert list(out) == ["a", "b"]
+    for k, x in stimuli.items():
+        np.testing.assert_array_equal(out[k], run(model, x))
+    assert run_stimuli(model, {}) == {}
+
+
+# --- 배치 ---
+
+
+def _measure(marker_dir: Path, nf: NamFile):
+    """워커에서 실행된다. 호출마다 마커 파일을 남겨 프로세스 간 호출 수를 센다."""
+    (marker_dir / f"{nf.profile_id}-{uuid.uuid4().hex}").touch()
+    arrays = {f"out_{mv}": run(load_submodel(m), _noise(0)) for mv, m in nf.submodels}
+    return {"n_submodels": len(nf.submodels)}, arrays
+
+
+def _library(root: Path) -> dict[str, Path]:
+    bad_weights = a2_dict(metadata=AMP_META, seed=7)
+    bad_weights["config"]["submodels"][1]["model"]["weights"] = [0.0]  # 추론 단계에서 실패
+    specs = {
+        "amp": a2_dict(metadata=AMP_META),
+        "amp_cab": a2_dict(metadata={**AMP_META, "gear_type": "amp_cab"}, seed=2),
+        "a1": wavenet_submodel(),
+        "sr44k": a2_dict(metadata=AMP_META, sample_rate=44100),
+        "pedal": a2_dict(metadata={**AMP_META, "gear_type": "pedal"}),
+        "studio": a2_dict(metadata={**AMP_META, "gear_type": "studio"}),
+        "no_gear_type": a2_dict(metadata={"gear_make": "Acme", "gear_model": "X"}),
+        "broken_json": '{"architecture": "Slimm',
+        "empty": "",
+        "empty_submodels": {**a2_dict(metadata=AMP_META), "config": {"submodels": []}},
+        "bad_weights": bad_weights,
+    }
+    return {
+        k: write_nam(root, v, tone_id=f"t{i}", name=f"{k}.nam")
+        for i, (k, v) in enumerate(specs.items())
+    }
+
+
+def _by_name(records):
+    return {r.file.path.stem: r for r in records}
+
+
+def test_evaluate_batch_judges_every_file_and_skips_cached(tmp_path):
+    lib_root, markers = tmp_path / "lib", tmp_path / "markers"
+    markers.mkdir()
+    paths = _library(lib_root)
+    store = Store(root=tmp_path / "local")
+    measure = partial(_measure, markers)
+
+    records = _by_name(evaluate_batch(sorted(paths.values()), lib_root, store, measure, workers=2))
+
+    assert sorted(records) == sorted(paths)
+    expected = {
+        "amp": Admission.included("amp"),
+        "amp_cab": Admission.included("amp_cab"),
+        "a1": Admission.excluded("A2 아님: WaveNet"),
+        "sr44k": Admission.excluded("sample_rate=44100"),
+        "pedal": Admission.excluded("gear_type=pedal"),
+        "studio": Admission.excluded("gear_type=studio"),
+        "no_gear_type": Admission.excluded("gear_type 없음 — 라벨 지정 필요"),
+        "empty": Admission.failed("빈 파일"),
+        "empty_submodels": Admission.failed("submodels 비어 있음"),
+    }
+    assert {k: records[k].admission for k in expected} == expected
+    assert records["broken_json"].admission.reason.startswith("JSON 파싱 실패: ")
+    assert records["bad_weights"].admission.status == "failed"
+    assert records["bad_weights"].admission.reason.startswith("추론 실패: ")
+
+    measured = ["amp", "amp_cab", "bad_weights"]  # 포함 판정을 받은 파일만 추론한다
+    first_calls = sorted(p.name.split("-")[0] for p in markers.iterdir())
+    assert first_calls == sorted(records[k].file.profile_id for k in measured)
+    assert {k: r.cached for k, r in records.items() if r.admission.status == "included"} == {
+        "amp": False,
+        "amp_cab": False,
+    }
+
+    scalars, arrays = store.load_result(records["amp"].file.profile_id)
+    assert scalars == {"n_submodels": 2}
+    assert sorted(arrays) == ["out_0.5", "out_1.0"]
+    assert all(a.shape == (N,) and np.isfinite(a).all() for a in arrays.values())
+    assert store.has_result(records["bad_weights"].file.profile_id) is False
+
+    # 재실행: 같은 hash는 건너뛰고, 실패는 캐시하지 않으므로 다시 시도한다
+    again = _by_name(evaluate_batch(sorted(paths.values()), lib_root, store, measure, workers=2))
+    second_calls = sorted(p.name.split("-")[0] for p in markers.iterdir())
+    assert second_calls == sorted(first_calls + [records["bad_weights"].file.profile_id])
+    assert (again["amp"].cached, again["amp_cab"].cached) == (True, True)
+    assert {k: r.admission for k, r in again.items()} == {
+        k: r.admission for k, r in records.items()
+    }
+
+
+def test_evaluate_batch_uses_labels(tmp_path):
+    lib_root, markers = tmp_path / "lib", tmp_path / "markers"
+    markers.mkdir()
+    path = write_nam(lib_root, a2_dict(metadata={"gear_make": "A", "gear_model": "B"}))
+    labels = {hashlib.sha256(path.read_bytes()).hexdigest(): "amp"}
+    store = Store(root=tmp_path / "local")
+    (rec,) = evaluate_batch([path], lib_root, store, partial(_measure, markers), labels=labels)
+    assert rec.admission == Admission.included("amp")
+    assert len(list(markers.iterdir())) == 1
+
+
+def test_evaluate_batch_empty_input(tmp_path, capsys):
+    store = Store(root=tmp_path)
+    assert evaluate_batch([], tmp_path, store, partial(_measure, tmp_path)) == []
+
+
+def test_evaluate_batch_prints_heartbeat(tmp_path, capsys):
+    lib_root, markers = tmp_path / "lib", tmp_path / "markers"
+    markers.mkdir()
+    paths = [
+        write_nam(lib_root, a2_dict(metadata=AMP_META, seed=s), name=f"m{s}.nam") for s in (0, 2)
+    ]
+    store = Store(root=tmp_path / "local")
+    evaluate_batch(paths, lib_root, store, partial(_measure, markers), workers=2, heartbeat_s=0.0)
+    lines = capsys.readouterr().out.splitlines()
+    beats = [ln for ln in lines if ln.startswith("[heartbeat]")]
+    assert len(beats) >= 1
+    assert beats[-1].endswith(f"측정 {len(paths)}/{len(paths)}, 실패 0")
+
+
+def test_evaluate_batch_rejects_zero_workers(tmp_path):
+    with pytest.raises(ValueError, match="workers"):
+        evaluate_batch([], tmp_path, Store(root=tmp_path), partial(_measure, tmp_path), workers=0)
