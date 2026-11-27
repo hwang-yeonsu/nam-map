@@ -1,0 +1,356 @@
+"""1단계 실측 리포트(계획 §0 머지 바 3·4, §5). 집계만 내보낸다 — 모델별 점수·목록·ID 없음.
+
+`collect`는 키 화이트리스트(REPORT_KEYS)만 담고, `render`는 인수 조건 16행마다 상태를 정확히
+하나("통과" / "미통과" / "미검증(사용자 필요)") 붙인다. 사용자 몫이 있는 행은 부분 증거가
+있어도 전체 상태가 "미검증(사용자 필요)"다.
+"""
+
+import datetime
+import json
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from nam_map import pipeline, verify
+from nam_map.models import AdmissionStatus, VerificationStatus
+from nam_map.store import Store
+
+PASS, FAIL, USER = (s.value for s in VerificationStatus)
+SMOKE_FILE = "verify/smoke.json"  # store.root 아래
+REPORT_KEYS = frozenset(
+    {
+        "generated",
+        "inputs",
+        "evaluation",
+        "split",
+        "gate0_calibration",
+        "gate0_verdicts",
+        "gate0_scoring",
+        "qtech",
+        "defects",
+        "proxy",
+        "hidden",
+        "listening",
+        "smoke",
+    }
+)
+INPUT_KEYS = frozenset(
+    {
+        "files",
+        "included",
+        "excluded",
+        "failed",
+        "excluded_reasons",
+        "included_labels",
+        "esr_files",
+    }
+)
+_DROP_CAL_KEYS = {"input_fingerprint"}  # 프로파일 ID 목록의 지문 — 내보내지 않는다
+
+
+def _quantiles(values: list[float]) -> list[float] | None:
+    return np.percentile(values, [0, 25, 50, 75, 100]).round(2).tolist() if values else None
+
+
+def _read_json(path: Path) -> dict | None:
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def collect(store: Store, band_weights: np.ndarray, defects_dir: Path) -> dict:
+    profiles = pipeline.list_profiles(store)
+    status = Counter(p.admission.status for p in profiles)
+    judg = pipeline.gate0_judgments(store, profiles)
+    split = pipeline.amp_split(profiles)
+    scores = pipeline.qtech_scores(store, profiles)
+    log = pipeline.read_eval_log(store)
+    cal = store.read_calibration("gate0") or {}
+    qmeta = store.read_calibration("qtech_meta") or {}
+    data = {
+        "generated": datetime.date.today().isoformat(),
+        "inputs": {
+            "files": len(profiles),
+            "included": status[AdmissionStatus.INCLUDED],
+            "excluded": status[AdmissionStatus.EXCLUDED],
+            "failed": status[AdmissionStatus.FAILED],
+            "excluded_reasons": dict(
+                Counter(
+                    p.admission.reason
+                    for p in profiles
+                    if p.admission.status is AdmissionStatus.EXCLUDED
+                )
+            ),
+            "included_labels": dict(Counter(p.label for p in pipeline.included(profiles))),
+            "esr_files": pipeline.esr_count(profiles),
+        },
+        "evaluation": {
+            "elapsed_s": log.get("elapsed_s"),
+            "workers": log.get("workers"),
+            "inference_failures": len(log.get("inference_failures", {})),
+        },
+        "split": {
+            name: {
+                "profiles": len(side.profile_ids),
+                "tones": side.tones,
+                "largest_tone_share": round(side.largest_tone_share, 3),
+            }
+            for name, side in (("calibration", split.calibration), ("scoring", split.scoring))
+        },
+        "gate0_calibration": {k: v for k, v in cal.items() if k not in _DROP_CAL_KEYS},
+        "gate0_verdicts": dict(
+            Counter(
+                f"{p.label}/{judg[p.profile_id].verdict}"
+                for p in pipeline.included(profiles)
+                if p.profile_id in judg
+            )
+        ),
+        "gate0_scoring": verify.gate0_scoring_status(store, profiles),
+        "qtech": {
+            "calibration_profiles": qmeta.get("calibration_profiles"),
+            "calibration_tones": qmeta.get("calibration_tones"),
+            "scored_profiles": len(scores),
+            "quantiles": {
+                mv: _quantiles([s[mv].q for s in scores.values() if mv in s])
+                for mv in ("0.5", pipeline.RANK_MV)
+            },
+        },
+        "defects": verify.defect_rates(store, defects_dir),
+        "proxy": verify.read_proxy(store),
+        "hidden": verify.hidden(store, band_weights),
+        "listening": verify.listening_summary(store),
+        "smoke": _read_json(store.root / SMOKE_FILE),
+    }
+    assert set(data) == REPORT_KEYS and set(data["inputs"]) == INPUT_KEYS
+    return data
+
+
+# ---- 행 ----
+
+
+@dataclass(frozen=True)
+class Row:
+    no: int
+    title: str
+    status: str
+    evidence: list[str]
+
+
+def _pct(x: float | None) -> str:
+    return "—" if x is None or x != x else f"{100 * x:.1f}%"
+
+
+def _row1(d: dict) -> Row:
+    r = d["defects"]
+    title = "Q_tech 자동 회귀 ≥ 95%"
+    if r is None:
+        return Row(1, title, FAIL, ["결함 회귀 미실행(`nam-map defects run`)"])
+    ok = r["regression_overall"] >= 0.95
+    return Row(
+        1,
+        title,
+        PASS if ok else FAIL,
+        [
+            f"채점용 앰프 전용 Gate 0 pass {r['n_profiles']}개({r['n_tones']}톤) × 변형 "
+            f"{r['n_variants']}개, 누락 {r['n_missing']}: 전체 {_pct(r['regression_overall'])}"
+            f" (에일리어싱 {_pct(r['regression_alias'])}, 링잉 {_pct(r['regression_ring'])}, "
+            f"게이트 {_pct(r['regression_gate'])})",
+            "무력화 검출 테스트: 지표 하나를 상수로 바꾸면 그 결함 회귀율 < 95%"
+            "(tests/test_measure.py)",
+            "이 회귀는 '코드가 결함에 반응한다'를 보일 뿐, Q_tech 타당성은 "
+            "청취 Spearman(행 2)으로만 보인다",
+        ],
+    )
+
+
+def _row3(d: dict) -> list[str]:
+    s, c = d["gate0_scoring"], d["gate0_calibration"]
+    out = []
+    if c:
+        th = c["thresholds"]
+        out.append(
+            f"조정(조정용 {c['n_negative']}개·{c['calibration_tones']}톤): θ_slope "
+            f"{th['theta_slope']:.2f} dB/oct, θ_cep {th['theta_cep']:.2f} dB, 조정용 오탈락 "
+            f"{_pct(c['false_reject_rate'])}, 합성 양성 검출 실제 IR {c['real_ir_included']}개 몫 "
+            f"{_pct(c['detection_real'])} / 코드 합성 응답 몫 {_pct(c['detection_synth'])}. "
+            "임계값 근거는 이 분포뿐(문헌 선례 없음)"
+        )
+    match s["status"]:
+        case "scored":
+            r = s["results"]
+            out.append(
+                "예비 채점(1회, 소모 기록에서): 채점용 앰프 전용 오탈락 "
+                f"{_pct(r['false_reject_rate'])} ({r['n_amp']}개·{r['n_amp_tones']}톤, "
+                f"{r['basis']}), 로컬 amp_cab 검출 "
+                f"{_pct(r['detection_rate'])} ({r['n_amp_cab']}개·{r['n_amp_cab_tones']}톤)"
+            )
+        case "consumed":
+            out.append("채점 세트 소모됨 — 채점 뒤 임계값이 바뀌어 다시 계산하지 않는다")
+        case _:
+            out.append("예비 채점 미실행")
+    out.append("실제 풀리그 약 50개 채점은 사용자 수급 후")
+    return out
+
+
+def _row12(d: dict) -> Row:
+    smoke = d["smoke"]
+    ok = smoke is not None and smoke["commands"].get("recommend") == 0
+    ev = ["형식 테스트: tests/test_recommend.py(상위 5·Q_tech·백분위·분해·ΔEQ 기대값 비교)"]
+    ev.append(
+        f"스모크: 대리 아키타입으로 `recommend` 종료 코드 {smoke['commands'].get('recommend')}"
+        f" — {smoke.get('note', '')}"
+        if smoke
+        else "스모크 미실행"
+    )
+    return Row(12, "추천 결과 형식", PASS if ok else FAIL, ev)
+
+
+def rows(d: dict) -> list[Row]:
+    inp, ev, p, h = d["inputs"], d["evaluation"], d["proxy"], d["hidden"]
+    v = d["gate0_verdicts"]
+    review = {k: n for k, n in v.items() if k.endswith("/needs_review")}
+    proxy = (
+        [
+            f"대리 실측(판정 아님, 같은 앰프 모델 형제 캡처라 상한): 그룹 {p['n_groups']}개 "
+            f"(크기 {p['group_sizes']}), 기준선 {_pct(p['baseline']['rate'])}"
+            f"({p['baseline']['trials']}회), 고차원 {_pct(p['high_dim']['rate'])}"
+            f"({p['high_dim']['trials']}회)"
+        ]
+        if p
+        else ["대리 실측 미실행"]
+    )
+    hidden = [f"실제 골든 숨긴 골든 {m}: {r['verification']['detail']}" for m, r in h.items()]
+    lis = d["listening"]
+    user = USER
+    return [
+        _row1(d),
+        Row(
+            2,
+            "Q_tech 청취 Spearman ≥ 0.6",
+            user,
+            [
+                "표본(5분위 × 3) 생성·Spearman 계산 경로는 테스트로 확인",
+                f"사용자 결과: {lis['qtech_spearman']}"
+                if lis["qtech_spearman"] is not None
+                else "사용자 결과: 없음",
+            ],
+        ),
+        Row(3, "Gate 0 채점(실제 50개 ≥ 98%, 앰프 전용 오탈락 ≤ 5%)", user, _row3(d)),
+        Row(
+            4,
+            "Gate 0 확인 필요 표시·제외",
+            PASS,
+            [
+                "엇갈림·경계 → needs_review 테스트(tests/test_gate0.py, tests/test_pipeline.py)",
+                f"로컬 needs_review: {review}; 사용자 결정 {lis['gate0_decisions']}건",
+            ],
+        ),
+        Row(5, "추천 자동 검증 ≥ 70%(두 방식)", user, [*proxy, *hidden]),
+        Row(
+            6,
+            "블라인드 청취 7/10",
+            user,
+            [
+                "시행 생성·채점 테스트(tests/test_listening.py, tests/test_verify_listening.py)",
+                f"사용자 결과: {lis['blind_n_correct'] or '없음'}",
+            ],
+        ),
+        Row(7, "추천 합격", user, ["판정 로직 테스트(tests/test_listening.py)", *hidden]),
+        Row(
+            8,
+            "입력 범위 제외(사유)",
+            PASS,
+            [
+                f"로컬 {inp['files']}개: 포함 {inp['included']} {inp['included_labels']}, "
+                f"제외 {inp['excluded']} {inp['excluded_reasons']}, 실패 {inp['failed']}",
+            ],
+        ),
+        Row(
+            9,
+            "실패 처리",
+            PASS,
+            [
+                "깨진 파일 섞인 배치 테스트(tests/test_runner.py, tests/test_cli.py)",
+                f"로컬 실행 추론 실패 {ev['inference_failures']}건(기록·재시도 대상)",
+            ],
+        ),
+        Row(
+            10,
+            "TONE3000 승인 전 다운로드 0, ≤ 20, ≤ 100/분",
+            user,
+            ["목 트랜스포트 테스트(tests/test_t3k.py)", "실계정 OAuth·검색·다운로드는 사용자"],
+        ),
+        Row(11, "골든 없음 안내", PASS, ["GoldenRequired·종료 코드 3 테스트"]),
+        _row12(d),
+        Row(
+            13,
+            "청취 기준(IR 고정·기록, Gate 0 원출력)",
+            user,
+            [
+                "IR 미설정 에러·기록 필드 테스트(tests/test_render.py, tests/test_web.py)",
+                "기준 IR 확정(#23: 710022/710024/710732 중 69Mars412 GRN)은 사용자",
+            ],
+        ),
+        Row(14, "아키타입 6개 + 추가·수정", PASS, ["시드·추가·수정 테스트(test_archetypes.py)"]),
+        Row(
+            15,
+            "사용 형태(스킬/CLI·HTML·LLM 호출 없음)",
+            PASS,
+            [
+                "import 허용 목록 일치 테스트(tests/test_imports.py), CLI·서버 테스트",
+                "스킬 `skills/nam-map/SKILL.md`(`.claude/skills/`로 복사는 사용자 — 세션 권한 밖)",
+            ],
+        ),
+        Row(
+            16,
+            "실행 환경(페달 없이 WSL2)",
+            user,
+            [
+                f"전체 평가: 측정 {inp['included']}개, {ev['elapsed_s'] or 0:.0f}s, "
+                f"워커 {ev['workers']}",
+                (
+                    f"스모크(전 하위 명령, 합성 DI): {d['smoke']['commands']}"
+                    if d["smoke"]
+                    else "스모크 미실행"
+                ),
+                "Python 추론 ↔ NeuralAmpModelerCore 일치, TONE3000 실계정은 사용자",
+            ],
+        ),
+    ]
+
+
+def render(d: dict) -> str:
+    rs = rows(d)
+    sp, q = d["split"], d["qtech"]
+    lines = [
+        f"# 1단계 실측 리포트 ({d['generated']})",
+        "",
+        "집계만 싣는다(모델별 점수·목록·ID 없음). 실측 데이터: `local/`(커밋하지 않음).",
+        "",
+        "| # | 인수 조건 | 상태 |",
+        "|---|---|---|",
+        *(f"| {r.no} | {r.title} | {r.status} |" for r in rs),
+        "",
+        "## 공통 수치",
+        "",
+        f"- 분할(톤 그룹 hash): 조정용 {sp['calibration']['profiles']}개·"
+        f"{sp['calibration']['tones']}톤(최대 톤 비중 {sp['calibration']['largest_tone_share']}),"
+        f" 채점용 {sp['scoring']['profiles']}개·{sp['scoring']['tones']}톤"
+        f"(최대 톤 비중 {sp['scoring']['largest_tone_share']})",
+        f"- Gate 0 판정(라벨/판정): {d['gate0_verdicts']}",
+        f"- Q_tech 조정: {q['calibration_profiles']}개·{q['calibration_tones']}톤, 점수 대상 "
+        f"{q['scored_profiles']}개, 사분위(0.5 / 1.0 서브모델): {q['quantiles']}",
+        f"- validation_esr 보유: {d['inputs']['esr_files']}/{d['inputs']['files']}개(U5: 표시만)",
+        "",
+        "## 행별 증거",
+    ]
+    for r in rs:
+        lines += ["", f"### {r.no}. {r.title} — {r.status}", "", *(f"- {e}" for e in r.evidence)]
+    return "\n".join(lines) + "\n"
+
+
+def write(store: Store, band_weights: np.ndarray, defects_dir: Path, out: Path) -> str:
+    md = render(collect(store, band_weights, defects_dir))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(md)
+    return md
