@@ -1,6 +1,7 @@
 """리포트 생성기(머지 바 3·4): 집계 키 화이트리스트, 16행 × 상태 정확히 하나, 모델별 정보 없음."""
 
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -10,7 +11,8 @@ from nam_map import gate0, pipeline, report, verify
 from nam_map.models import VerificationStatus
 
 W = np.linspace(0.1, 1.0, 32)
-USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 15, 16}  # 15: 스킬 배치(.claude/skills/)가 사용자 몫
+USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 16}
+SKILL = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "nam-map" / "SKILL.md"
 STATUSES = {s.value for s in VerificationStatus}
 
 
@@ -47,6 +49,19 @@ def test_markdown_has_16_rows_with_exactly_one_status(built):
     assert [n for n, _ in rows] == list(range(1, 17))
     assert all(s in STATUSES for _, s in rows)
     assert {n for n, s in rows if s == VerificationStatus.NEEDS_USER.value} == USER_ROWS
+
+
+def test_row15_passes_and_cites_the_placed_skill(built):
+    store, _, tmp = built
+    md = report.render(report.collect(store, W, tmp / "defects"))
+    assert dict(_rows(md))[15] == VerificationStatus.PASSED.value
+    section = md.split("### 15.")[1].split("### 16.")[0]
+    assert ".claude/skills/nam-map/SKILL.md" in section
+
+
+def test_skill_is_placed_where_claude_code_reads_it():
+    assert SKILL.is_file()
+    assert SKILL.read_text(encoding="utf-8").splitlines()[:2] == ["---", "name: nam-map"]
 
 
 def test_markdown_has_no_profile_ids_or_file_names(built):

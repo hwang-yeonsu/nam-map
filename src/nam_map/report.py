@@ -336,11 +336,13 @@ def rows(d: dict) -> list[Row]:
         Row(
             15,
             "사용 형태(스킬/CLI·HTML·LLM 호출 없음)",
-            user,
+            PASS,
             [
-                "부분 증거: import 허용 목록 일치 테스트(tests/test_imports.py), CLI·서버 테스트",
-                "스킬은 `skills/nam-map/SKILL.md`에 있다. Claude Code가 읽는 `.claude/skills/`로 "
-                "배치하는 것은 이 세션 권한 밖이라 사용자 몫 — 스킬 경로는 아직 실행해 보지 않았다",
+                "import 허용 목록 일치 테스트(tests/test_imports.py), CLI·서버 테스트",
+                "스킬 `.claude/skills/nam-map/SKILL.md`: 헤드리스 에이전트가 자연어 요청을 "
+                "스킬로 받아 `uv run nam-map archetype list`를 실행했다"
+                "(2026-11-28 실측, 권한 거부 0건)",
+                "MCP 서버는 만들지 않았다(U11, 사용자 확인 대상)",
             ],
         ),
         Row(

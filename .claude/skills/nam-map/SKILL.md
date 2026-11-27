@@ -5,8 +5,6 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 �
 
 # nam-map 스킬
 
-> 배치: 이 파일을 `.claude/skills/nam-map/SKILL.md`로 복사하거나 링크하면 Claude Code 스킬로 잡힌다.
-
 엔진은 `uv run nam-map …` CLI다. 엔진 안에는 LLM 호출이 없다 — 자연어 해석은 이 스킬(에이전트) 몫이고, 엔진에는 정해진 하위 명령과 인자만 넘긴다.
 
 ## 1. 자연어 → 아키타입
