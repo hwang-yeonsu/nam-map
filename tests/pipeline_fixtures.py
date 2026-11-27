@@ -135,5 +135,7 @@ def fake_defect_measure(nf):
     from nam_map import defects
 
     worse = {**FAKE_BASE, "asr_db": FAKE_BASE["asr_db"] + 10.0}
-    variants = {v.name: (dict(FAKE_BASE) if v.name == "gate_0" else worse) for v in defects.VARIANTS}
+    variants = {
+        v.name: (dict(FAKE_BASE) if v.name == "gate_0" else worse) for v in defects.VARIANTS
+    }
     return {"base": dict(FAKE_BASE), "variants": variants}, {}

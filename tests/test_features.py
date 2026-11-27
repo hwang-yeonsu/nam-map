@@ -140,7 +140,9 @@ def test_baseline_layout_matches_components(tanh8):
             stims[f"feat_noise_{lv}"].signal[a:b].astype(np.float64),
         )
         np.testing.assert_allclose(bl[32 * j : 32 * (j + 1)], want)
-    want_h = [hd[_idx(f"harm_{lv}dB_h{k}")] for lv in features.BASELINE_SINE_DBFS for k in (2, 3, 4, 5)]
+    want_h = [
+        hd[_idx(f"harm_{lv}dB_h{k}")] for lv in features.BASELINE_SINE_DBFS for k in (2, 3, 4, 5)
+    ]
     np.testing.assert_allclose(bl[64:], want_h)
     assert features.BASELINE_NAMES[64] == f"base_harm_{features.BASELINE_SINE_DBFS[0]}dB_h2"
 

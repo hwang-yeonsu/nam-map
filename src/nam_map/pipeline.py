@@ -1,8 +1,8 @@
 """라이브러리 평가와 읽기 시점 판정 조립(계획 3.1~3.4, M3).
 
-저장하는 것은 원시 측정값(results/)·조정 결과(calibration/)·평가 기록뿐이다. Gate 0 판정, σ, Q_tech는
-저장하지 않고 호출할 때마다 현재 calibration 파일로 다시 계산한다. 입력 판정도 매번 라이브러리를
-다시 읽어(현재 labels.json 반영) 구한다.
+저장하는 것은 원시 측정값(results/)·조정 결과(calibration/)·평가 기록뿐이다.
+Gate 0 판정, σ, Q_tech는 저장하지 않고 호출할 때마다 현재 calibration 파일로 다시 계산한다.
+입력 판정도 매번 라이브러리를 다시 읽어(현재 labels.json 반영) 구한다.
 
 모집단(계획 3.3, M3):
 - `gate0 calibrate`: 조정용 앰프 전용 전체(판정 전이므로 거르지 않음)
@@ -90,7 +90,9 @@ def evaluate(
     records = runner.evaluate_batch(
         paths, library_dir, store, partial(measure_file, irs), labels, workers, heartbeat_s
     )
-    store.write_state("config", {**(store.read_state("config") or {}), "library_dir": str(library_dir)})
+    store.write_state(
+        "config", {**(store.read_state("config") or {}), "library_dir": str(library_dir)}
+    )
     failures = {
         r.file.profile_id: r.admission.reason
         for r in records
@@ -104,7 +106,9 @@ def evaluate(
             "elapsed_s": time.monotonic() - start,
             "workers": workers,
             "measured": sum(
-                1 for r in records if r.admission.status is AdmissionStatus.INCLUDED and not r.cached
+                1
+                for r in records
+                if r.admission.status is AdmissionStatus.INCLUDED and not r.cached
             ),
         },
     )
@@ -230,7 +234,10 @@ def calibrate_gate0(
         pos_real += [cab_positive(s2, h) for h in real_irs]
         pos_synth += [cab_positive(s2, h) for h in synth_irs]
         if time.monotonic() - next_beat >= heartbeat_s:
-            print(f"[heartbeat] {time.monotonic() - start:.0f}s elapsed, {i + 1}/{len(ids)}", flush=True)
+            print(
+                f"[heartbeat] {time.monotonic() - start:.0f}s elapsed, {i + 1}/{len(ids)}",
+                flush=True,
+            )
             next_beat = time.monotonic()
     cal = gate0.calibrate(neg, pos_real, pos_synth)
     store.write_calibration(
@@ -310,7 +317,9 @@ def qtech_calibration(store: Store) -> qtech.Calibration:
     if meta is None:
         raise ValueError("Q_tech 조정 없음 — `nam-map qtech calibrate`를 먼저 실행해야 한다")
     if meta["gate0_fingerprint"] != thresholds_fingerprint(gate0_thresholds(store)):
-        raise ValueError("Gate 0 임계값이 바뀌었다 — `nam-map qtech calibrate`를 다시 실행해야 한다")
+        raise ValueError(
+            "Gate 0 임계값이 바뀌었다 — `nam-map qtech calibrate`를 다시 실행해야 한다"
+        )
     return qtech.load_calibration(store.calibration_dir / "qtech.json")
 
 
@@ -331,4 +340,3 @@ def qtech_scores(
 
 def esr_count(profiles: Sequence[Profile]) -> int:
     return sum(p.has_esr for p in profiles)
-

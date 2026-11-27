@@ -100,7 +100,9 @@ def test_gate0_rehearsal_uses_calibration_half_and_never_touches_state(tmp_path)
     assert r["n_amp_cab"] == len(cal_amp) * len(irs)
     assert r["n_amp_tones"] == r["n_amp_cab_tones"] == len({e.spec.tone for e in cal_amp})
     assert r["positive_source"] == "rehearsal_calibration_synthetic"
-    assert r["false_reject_rate"] == 1 / len(cal_amp)  # cal-cab-like 하나(cal-near은 δ 안이지만 θ 밖)
+    assert r["false_reject_rate"] == 1 / len(
+        cal_amp
+    )  # cal-cab-like 하나(cal-near은 δ 안이지만 θ 밖)
     assert [p.name for p in reh.iterdir()] == ["consumed.json"]
     assert not (store.state_dir / "consumed.json").exists()
 

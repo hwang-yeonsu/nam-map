@@ -156,9 +156,7 @@ def recovery_log10_tau(g_db: np.ndarray) -> float:
 
 
 def _crest_db(seg: np.ndarray) -> float:
-    return float(
-        20 * np.log10((np.max(np.abs(seg)) + _EPS) / (np.sqrt(np.mean(seg**2)) + _EPS))
-    )
+    return float(20 * np.log10((np.max(np.abs(seg)) + _EPS) / (np.sqrt(np.mean(seg**2)) + _EPS)))
 
 
 def _rms_db(seg: np.ndarray) -> float:
@@ -205,7 +203,9 @@ def _touch(y: np.ndarray, notes: tuple[st.Note, ...], art: str) -> list[float]:
     thd, cen = [], []
     for n in ns[1:]:
         yn = y[n.start : n.end] / 10 ** (n.level_dbfs / 20)
-        thd.append(10 * np.log10(np.sum((yn - yr) ** 2) / max(np.sum(yn**2), _EPS**2) + RATIO_FLOOR))
+        thd.append(
+            10 * np.log10(np.sum((yn - yr) ** 2) / max(np.sum(yn**2), _EPS**2) + RATIO_FLOOR)
+        )
         p = np.abs(np.fft.rfft(yn)) ** 2
         cen.append(np.log2(max(np.sum(f[m] * p[m]) / max(np.sum(p[m]), _EPS**2), f[m][0])))
     thd = np.array(thd)
@@ -236,8 +236,10 @@ def extract(outputs: Mapping[str, np.ndarray], gain_db: float) -> dict[str, list
         a, b = stims[name].segments["analysis"]
         return y[name][a:b], dsp.check_signal(stims[name].signal[a:b], name)
 
-    harm = {lv: harmonics_db(window(f"feat_sine_{lv}")[0], st.FEATURE_SINE_HZ)
-            for lv in st.FEATURE_SINE_LEVELS_DBFS}
+    harm = {
+        lv: harmonics_db(window(f"feat_sine_{lv}")[0], st.FEATURE_SINE_HZ)
+        for lv in st.FEATURE_SINE_LEVELS_DBFS
+    }
     lin = {lv: erb_transfer_db(*window(f"feat_noise_{lv}")) for lv in st.FEATURE_NOISE_LEVELS_DBFS}
 
     y3, x3 = y["s3"], dsp.check_signal(stims["s3"].signal, "s3")
@@ -249,8 +251,12 @@ def extract(outputs: Mapping[str, np.ndarray], gain_db: float) -> dict[str, list
     touch = [v for art in st.S3_ARTICULATIONS for v in _touch(y3, notes, art)]
 
     high = np.concatenate(
-        [np.concatenate([harm[lv] for lv in st.FEATURE_SINE_LEVELS_DBFS]), dyn, touch,
-         lin[LIN_NOISE_DBFS]]
+        [
+            np.concatenate([harm[lv] for lv in st.FEATURE_SINE_LEVELS_DBFS]),
+            dyn,
+            touch,
+            lin[LIN_NOISE_DBFS],
+        ]
     )
     base = np.concatenate(
         [lin[lv] for lv in BASELINE_NOISE_DBFS]

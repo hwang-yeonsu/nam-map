@@ -1,0 +1,196 @@
+"""Gate 0 1회 채점과 결함 주입 회귀(계획 3.3, 3.5, M3).
+
+블라인드·Spearman 등 청취 절차는 `listening.py`에 있다.
+"""
+
+import json
+from collections.abc import Sequence
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+
+from nam_map import defects, gate0, measure, pipeline, qtech, runner
+from nam_map.nam_file import NamFile
+from nam_map.store import Store, write_json_atomic
+
+SCORING_BASIS = "라벨 기준 잠정(엇갈림은 사용자 청취 확정 전) — 예비 실측"
+CONSUMED = "consumed.json"
+NORMAL_SET = "normal_set.json"
+HALVES = ("calibration", "scoring")
+
+
+# ---- Gate 0 채점 ----
+
+
+def _scoring_sets(store: Store, profiles: Sequence[pipeline.Profile]):
+    """(채점용 앰프 전용 id, 로컬 amp_cab id). 둘 다 정렬."""
+    pipeline.require_measured(profiles)
+    amp = sorted(pipeline.amp_split(profiles).scoring.profile_ids)
+    cab = sorted(p.profile_id for p in pipeline.included(profiles, "amp_cab"))
+    return amp, cab
+
+
+def _fingerprints(store: Store, amp: list[str], cab: list[str]) -> tuple[str, str]:
+    th = pipeline.gate0_thresholds(store)
+    return gate0.fingerprint({"amp": amp, "amp_cab": cab}), pipeline.thresholds_fingerprint(th)
+
+
+def score_gate0(
+    store: Store,
+    rehearsal_dir: Path | None = None,
+    real_irs: Sequence[np.ndarray] | None = None,
+) -> dict:
+    """채점용 앰프 전용 오탈락률 + 로컬 amp_cab 검출률(예비). 세트당 1회만 소모한다.
+
+    rehearsal_dir가 있으면 리허설: 조정용 앰프 전용을 음성, 그 S2 ⊛ real_irs를 양성으로 채점하고
+    소모 기록은 rehearsal_dir에만 쓴다(실제 채점 세트와 state는 건드리지 않는다).
+    """
+    th = pipeline.gate0_thresholds(store)
+    profiles = pipeline.list_profiles(store)
+    if rehearsal_dir is not None:
+        if not real_irs:
+            raise ValueError("리허설에는 캐비넷 IR이 하나 이상 필요하다")
+        amp = sorted(pipeline.amp_split(profiles).calibration.profile_ids)
+        pipeline.require_measured(profiles)
+
+        def compute() -> dict:
+            neg = [pipeline.gate0_measurement(store, pid) for pid in amp]
+            pos = [
+                pipeline.cab_positive(store.load_result(pid)[1][pipeline.S2_ARRAY], h)
+                for pid in amp
+                for h in real_irs
+            ]
+            tones = pipeline.tone_count(profiles, amp)
+            return {
+                **gate0.score(neg, pos, th),
+                "n_amp_tones": tones,
+                "n_amp_cab_tones": tones,
+                "positive_source": "rehearsal_calibration_synthetic",
+                "basis": SCORING_BASIS,
+            }
+
+        rehearsal_dir = Path(rehearsal_dir)
+        rehearsal_dir.mkdir(parents=True, exist_ok=True)
+        set_fp = gate0.fingerprint({"rehearsal_amp": amp, "n_irs": len(real_irs)})
+        return gate0.score_once(
+            rehearsal_dir / CONSUMED, set_fp, pipeline.thresholds_fingerprint(th), compute
+        )
+
+    amp, cab = _scoring_sets(store, profiles)
+
+    def compute() -> dict:
+        return {
+            **gate0.score(
+                [pipeline.gate0_measurement(store, pid) for pid in amp],
+                [pipeline.gate0_measurement(store, pid) for pid in cab],
+                th,
+            ),
+            "n_amp_tones": pipeline.tone_count(profiles, amp),
+            "n_amp_cab_tones": pipeline.tone_count(profiles, cab),
+            "positive_source": "local_amp_cab",
+            "basis": SCORING_BASIS,
+        }
+
+    store.state_dir.mkdir(parents=True, exist_ok=True)
+    set_fp, th_fp = _fingerprints(store, amp, cab)
+    return gate0.score_once(store.state_dir / CONSUMED, set_fp, th_fp, compute)
+
+
+def gate0_scoring_status(store: Store, profiles: Sequence[pipeline.Profile]) -> dict:
+    """리포트용: 채점 수치는 소모 기록에서만 읽는다(다시 계산하지 않음)."""
+    amp, cab = _scoring_sets(store, profiles)
+    return gate0.read_scoring(store.state_dir / CONSUMED, *_fingerprints(store, amp, cab))
+
+
+# ---- 결함 주입 회귀 ----
+
+
+def measure_defects(irs: Sequence[np.ndarray], nf: NamFile):
+    """워커 측정 함수: max_value=1.0 서브모델 원본·변형 9개의 Q_tech 원시 지표."""
+    models = [m for mv, m in nf.submodels if pipeline.mv_key(mv) == pipeline.RANK_MV]
+    if len(models) != 1:
+        raise ValueError(f"max_value={pipeline.RANK_MV} 서브모델이 정확히 하나여야 한다")
+    net = runner.load_submodel(models[0])
+    outputs = measure.run_stimuli(partial(runner.run, net))
+    base = measure.measure_outputs(outputs, irs, with_features=False)
+    variants = measure.measure_variants(outputs, base["loudness_gain_db"])
+    return {"base": base["qtech"], "variants": {k: v["qtech"] for k, v in variants.items()}}, {}
+
+
+def normal_set(store: Store, half: str) -> list[str]:
+    """정상 프로파일(측정 전 고정): 그 쪽 앰프 전용 중 Gate 0 pass 전부. Q_tech로 고르지 않는다."""
+    if half not in HALVES:
+        raise ValueError(f"half는 {HALVES} 중 하나: {half!r}")
+    profiles = pipeline.list_profiles(store)
+    pipeline.require_measured(profiles)
+    split = pipeline.amp_split(profiles)
+    side = split.calibration if half == "calibration" else split.scoring
+    return pipeline.gate0_pass_ids(store, profiles, side.profile_ids)
+
+
+def run_defects(
+    store: Store,
+    half: str,
+    out_dir: Path,
+    measure_fn: runner.Measure,
+    workers: int = runner.DEFAULT_WORKERS,
+    heartbeat_s: float = runner.HEARTBEAT_S,
+) -> dict:
+    """정상 세트를 고정·저장한 뒤 변형을 측정(out_dir/results, 증분)하고 회귀율을 돌려준다."""
+    out_dir = Path(out_dir)
+    ids = normal_set(store, half)
+    saved_path = out_dir / NORMAL_SET
+    want = {"half": half, "profile_ids": ids}
+    if saved_path.exists():
+        saved = json.loads(saved_path.read_text())
+        if saved != want:
+            raise ValueError(
+                f"정상 세트가 고정 기록({saved_path})과 다르다 — 결과를 본 뒤 바꿀 수 없다. "
+                "새 출력 경로를 쓰거나 기록을 직접 지워야 한다"
+            )
+    else:
+        write_json_atomic(saved_path, want)
+    by_id = {p.profile_id: p.path for p in pipeline.list_profiles(store)}
+    root = pipeline.library_dir(store)
+    labels = store.read_state("labels") or {}
+    runner.evaluate_batch(
+        [by_id[pid] for pid in ids], root, Store(root=out_dir), measure_fn, labels, workers,
+        heartbeat_s,
+    )  # fmt: skip
+    rates = defect_rates(store, out_dir)
+    assert rates is not None
+    return rates
+
+
+def defect_rates(store: Store, out_dir: Path) -> dict | None:
+    """읽기 시점 회귀율: Q_tech(변형) < Q_tech(원본)(엄격)인 비율. 현재 Q_tech 조정으로 계산."""
+    saved_path = Path(out_dir) / NORMAL_SET
+    if not saved_path.exists():
+        return None
+    saved = json.loads(saved_path.read_text())
+    cal = pipeline.qtech_calibration(store)
+    results = Store(root=Path(out_dir))
+    hits: dict[str, list[bool]] = {k: [] for k in ("alias", "ring", "gate")}
+    kinds = {v.name: v.kind for v in defects.VARIANTS}
+    present = [pid for pid in saved["profile_ids"] if results.has_result(pid)]
+    for pid in present:
+        r = results.load_result(pid)[0]
+        q0 = qtech.score(r["base"], cal).log_q
+        for name, kind in kinds.items():
+            hits[kind].append(qtech.score(r["variants"][name], cal).log_q < q0)
+    flat = [h for hs in hits.values() for h in hs]
+    profiles = pipeline.list_profiles(store)
+
+    def rate(h: list[bool]) -> float:
+        return sum(h) / len(h) if h else float("nan")
+
+    return {
+        "regression_overall": rate(flat),
+        **{f"regression_{k}": rate(h) for k, h in hits.items()},
+        "n_profiles": len(saved["profile_ids"]),
+        "n_tones": pipeline.tone_count(profiles, saved["profile_ids"]),
+        "n_variants": len(defects.VARIANTS),
+        "n_missing": len(saved["profile_ids"]) - len(present),
+        "half": saved["half"],
+    }

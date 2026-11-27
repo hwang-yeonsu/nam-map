@@ -85,7 +85,9 @@ def test_esr_flag_reads_training_metadata(tmp_path):
     store, _ = build_library(tmp_path, specs=[], measure=False)
     lib_dir = tmp_path / "lib"
     meta = {"gear_type": "amp", "gear_make": "A", "gear_model": "B"}
-    write_nam(lib_dir, a2_dict(metadata={**meta, "training": {"validation_esr": 0.01}}), "t", "a.nam")
+    write_nam(
+        lib_dir, a2_dict(metadata={**meta, "training": {"validation_esr": 0.01}}), "t", "a.nam"
+    )
     write_nam(lib_dir, a2_dict(metadata=meta, seed=3), "t", "b.nam")
     flags = sorted(p.has_esr for p in pipeline.list_profiles(store))
     assert flags == [False, True]
@@ -170,7 +172,9 @@ def test_qtech_calibrate_input_is_calibration_half_gate0_pass(tmp_path, monkeypa
         if e.spec.gear_type == "amp" and e.side == 0 and e.spec.slope not in (CAB_SLOPE, NEAR_SLOPE)
     ]
     assert names["cal-near"] not in expected and names["cal-cab-like"] not in expected
-    assert sorted(r["asr_db"] for r in seen) == sorted(qtech_raw(e.index)["asr_db"] for e in expected)
+    assert sorted(r["asr_db"] for r in seen) == sorted(
+        qtech_raw(e.index)["asr_db"] for e in expected
+    )
     meta = store.read_calibration("qtech_meta")
     assert meta["input_fingerprint"] == gate0.fingerprint(sorted(e.profile_id for e in expected))
     assert meta["calibration_profiles"] == len(expected)
