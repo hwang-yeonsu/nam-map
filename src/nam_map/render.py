@@ -1,0 +1,148 @@
+"""청취 렌더(계획 3.1, 3.9, U4): DI → 서브모델 → 기준 IR 컨볼루션 → −18 LUFS 맞춤.
+
+기준 IR·DI는 `config` state에 경로와 sha256으로 저장한다. 없거나 파일이 바뀌었으면 에러다
+(어떤 IR로도 대신하지 않는다). 렌더 결과는 `<store.root>/render/<cache_key>.wav`에 두고,
+캐시 키 = sha256(profile hash, max_value, DI sha256, IR sha256)이다.
+"""
+
+import hashlib
+import json
+from math import gcd, isfinite, log10
+from pathlib import Path
+
+import numpy as np
+import pyloudnorm as pyln
+import soundfile as sf
+from pydantic import BaseModel, ConfigDict
+from scipy.signal import fftconvolve, resample_poly
+
+from nam_map import runner
+from nam_map.models import MaxValue, Sha256
+from nam_map.nam_file import read_nam
+from nam_map.store import Store, write_json_atomic
+
+SAMPLE_RATE = 48000
+TARGET_LUFS = -18.0
+RENDER_DIR = "render"
+_IR_KEY = "reference_ir"
+_DI_KEY = "di"
+
+
+class RenderRecord(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    profile_id: Sha256
+    max_value: MaxValue
+    di_sha256: Sha256
+    ir_sha256: Sha256
+    cache_key: Sha256
+    path: Path
+    loudness_lufs: float  # 최종 WAV의 통합 라우드니스
+    # 피크가 0 dBFS를 넘어 전체를 줄인 양. 0이 아니면 −18 LUFS 맞춤이 그만큼 깨진 것이다
+    peak_reduction_db: float
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _read_mono(path: Path, what: str) -> tuple[np.ndarray, int]:
+    data, sr = sf.read(path, dtype="float64", always_2d=True)
+    if data.shape[1] != 1:
+        raise ValueError(f"{what}는 mono여야 한다: 채널 {data.shape[1]}개 ({path})")
+    if data.shape[0] == 0:
+        raise ValueError(f"{what} 파일이 비어 있다: {path}")
+    if not np.isfinite(data).all():
+        raise ValueError(f"{what}에 유한하지 않은 샘플이 있다: {path}")
+    if not data.any():
+        raise ValueError(f"{what}가 무음이다: {path}")
+    return data[:, 0], sr
+
+
+def _set_input(store: Store, key: str, path: Path, what: str) -> None:
+    path = Path(path).resolve()
+    sha = _sha256(path)  # 없는 파일은 여기서 FileNotFoundError
+    _, sr = _read_mono(path, what)
+    if key == _DI_KEY and sr != SAMPLE_RATE:
+        raise ValueError(f"DI는 {SAMPLE_RATE} Hz여야 한다: {sr} Hz ({path})")
+    config = store.read_state("config") or {}
+    config[key] = {"path": str(path), "sha256": sha}
+    store.write_state("config", config)
+
+
+def set_reference_ir(store: Store, path: Path) -> None:
+    """기준 IR(mono, 샘플레이트 무관 — 렌더 때 48 kHz로 리샘플)을 설정한다."""
+    _set_input(store, _IR_KEY, path, "기준 IR")
+
+
+def set_di(store: Store, path: Path) -> None:
+    """청취용 DI 클립(48 kHz mono, 사용자가 `local/di/`에 둔 실제 기타 DI)을 설정한다."""
+    _set_input(store, _DI_KEY, path, "DI")
+
+
+def _configured(store: Store, key: str, missing: str) -> tuple[Path, str]:
+    entry = (store.read_state("config") or {}).get(key)
+    if entry is None:
+        raise ValueError(missing)
+    path, sha = Path(entry["path"]), entry["sha256"]
+    if _sha256(path) != sha:
+        raise ValueError(f"설정 후 파일이 바뀌었다(sha256 불일치): {path} — 다시 설정할 것")
+    return path, sha
+
+
+def render(profile_path: Path, max_value: float, store: Store) -> RenderRecord:
+    ir_path, ir_sha = _configured(
+        store, _IR_KEY, "기준 IR 미설정 — `nam-map set-reference-ir <path>`로 먼저 지정할 것"
+    )
+    di_path, di_sha = _configured(
+        store, _DI_KEY, "청취용 DI 미설정 — `local/di/`의 48 kHz mono 클립을 먼저 지정할 것"
+    )
+    max_value = float(max_value)
+    nf = read_nam(profile_path, profile_path.parent)
+    key = hashlib.sha256(
+        json.dumps([nf.profile_id, max_value, di_sha, ir_sha]).encode()
+    ).hexdigest()
+    out_dir = store.root / RENDER_DIR
+    wav, meta = out_dir / f"{key}.wav", out_dir / f"{key}.json"
+    if meta.exists() and wav.exists():
+        return RenderRecord.model_validate_json(meta.read_text())
+
+    if not nf.submodels:
+        raise ValueError(f"렌더 불가({profile_path}): {nf.admission.reason}")
+    models = dict(nf.submodels)
+    if max_value not in models:
+        raise ValueError(f"max_value={max_value} 서브모델 없음 (있는 값: {sorted(models)})")
+
+    di, _ = _read_mono(di_path, "DI")
+    ir, ir_sr = _read_mono(ir_path, "기준 IR")
+    if ir_sr != SAMPLE_RATE:
+        g = gcd(SAMPLE_RATE, ir_sr)
+        ir = resample_poly(ir, SAMPLE_RATE // g, ir_sr // g)
+    amp = runner.run(runner.load_submodel(models[max_value]), di.astype(np.float32))
+    y = fftconvolve(amp.astype(np.float64), ir)
+
+    meter = pyln.Meter(SAMPLE_RATE)
+    loudness = meter.integrated_loudness(y)
+    if not isfinite(loudness):
+        raise ValueError(f"렌더 출력이 무음이라 라우드니스를 잴 수 없다: {profile_path}")
+    y *= 10 ** ((TARGET_LUFS - loudness) / 20)
+    peak = float(np.abs(y).max())
+    reduction = 0.0
+    if peak > 1.0:
+        y /= peak
+        reduction = 20 * log10(peak)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sf.write(wav, y, SAMPLE_RATE, subtype="FLOAT")
+    record = RenderRecord(
+        profile_id=nf.profile_id,
+        max_value=max_value,
+        di_sha256=di_sha,
+        ir_sha256=ir_sha,
+        cache_key=key,
+        path=wav,
+        loudness_lufs=meter.integrated_loudness(y),
+        peak_reduction_db=reduction,
+    )
+    write_json_atomic(meta, record.model_dump(mode="json"))  # JSON이 커밋 표시(마지막에 쓴다)
+    return record
