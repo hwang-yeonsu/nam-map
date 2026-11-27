@@ -336,7 +336,9 @@ def rows(d: dict) -> list[Row]:
             [
                 _last_run(inp, ev["last_measuring_run"]),
                 (
-                    f"스모크(전 하위 명령, 합성 DI): {d['smoke']['commands']}"
+                    f"스모크(전 하위 명령, 합성 DI): {d['smoke']['commands']}; 기대한 비0 종료 "
+                    f"{d['smoke'].get('expected_nonzero', {})}(골든 없음 3, 자동 검증 미통과 방식의"
+                    " 블라인드 생성 거부 1)"
                     if d["smoke"]
                     else "스모크 미실행"
                 ),
