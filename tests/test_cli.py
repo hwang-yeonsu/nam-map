@@ -1,0 +1,50 @@
+"""`nam-map` CLI: 하위 명령이 엔진 함수에 닿고, 사용 오류·골든 없음이 종료 코드로 구분된다."""
+
+import hashlib
+import json
+
+import numpy as np
+import pytest
+import soundfile as sf
+from fixtures import a2_dict, write_nam
+
+from nam_map import cli, gate0, pipeline
+from nam_map.store import Store
+
+
+def _ir_dir(tmp_path):
+    d = tmp_path / "irs"
+    for i, h in enumerate(gate0.synth_cab_responses(2)):
+        (d / pipeline.REFERENCE_TONE).mkdir(parents=True, exist_ok=True)
+        sf.write(d / pipeline.REFERENCE_TONE / f"{i}.wav", h.astype(np.float32), 48000)
+    return d
+
+
+def test_evaluate_measures_included_and_reports_counts(tmp_path, capsys):
+    lib = tmp_path / "lib"
+    amp = write_nam(lib, a2_dict(metadata={"gear_type": "amp", "gear_make": "A"}), "t1", "a.nam")
+    write_nam(lib, a2_dict(metadata={"gear_type": "pedal"}, seed=5), "t2", "p.nam")
+    write_nam(lib, "{broken", "t3", "x.nam")
+    root = tmp_path / "local"
+    argv = ["--root", str(root), "evaluate", str(lib), "--ir-dir", str(_ir_dir(tmp_path))]
+    assert cli.main([*argv, "--workers", "1"]) == 0
+    pid = hashlib.sha256(amp.read_bytes()).hexdigest()
+    store = Store(root=root)
+    assert sorted(p.stem for p in store.results_dir.glob("*.json")) == [pid]
+    scalars, arrays = store.load_result(pid)
+    assert sorted(scalars["submodels"]) == ["0.5", "1.0"]
+    assert sorted(scalars["submodels"]["1.0"]) == ["features", "gate0", "loudness_gain_db", "qtech"]
+    assert list(arrays) == [pipeline.S2_ARRAY]
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"included": 1, "excluded": 1, "failed": 1, "measured": 1, "cached": 0}
+
+
+def test_usage_error_exit_code_is_2(capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["no-such-command"])
+    assert e.value.code == 2
+
+
+def test_domain_error_exit_code_is_1_with_message(tmp_path, capsys):
+    assert cli.main(["--root", str(tmp_path), "gate0", "calibrate"]) == 1
+    assert "evaluate" in capsys.readouterr().err

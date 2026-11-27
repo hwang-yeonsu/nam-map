@@ -1,0 +1,164 @@
+"""추천(계획 3.7, C1/U3/U8): 방식별 거리 오름차순 상위 5 + Q_tech·백분위·거리 분해·ΔEQ.
+
+- 라이브러리 = 포함된 앰프 전용 중 Gate 0 pass(needs_review 제외), max_value=1.0 특징.
+- 후보 풀 = 라이브러리 − 그 아키타입의 기준 골든. 골든이 없으면 GoldenRequired.
+- 숨긴 골든: 골든 ≥ 2인 묶음에서 골든마다 한 번씩 숨긴다(leave-one-out). 숨긴 것은 풀에 남는다.
+- 대리 실측: 같은 gear_make+gear_model 캡처 ≥ 3인 묶음 — 대부분 한 톤의 형제라 상한이다.
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from nam_map import archetypes, listening, matching, pipeline
+from nam_map.models import Recommendation, VerificationResult
+from nam_map.nam_file import read_nam
+from nam_map.store import Store
+
+METHODS = ("baseline", "high_dim")
+TOP_K = listening.TOP_K
+PROXY_MIN = 3
+
+
+class GoldenRequired(Exception):
+    """아키타입에 골든이 없어 추천할 수 없다."""
+
+
+@dataclass(frozen=True)
+class Library:
+    ids: list[str]
+    high: np.ndarray
+    base: np.ndarray
+    q: np.ndarray  # Q_tech(max_value=1.0), ids 순서
+    space: matching.Space
+
+    def index(self, ids: Sequence[str]) -> list[int]:
+        pos = {p: i for i, p in enumerate(self.ids)}
+        missing = [p for p in ids if p not in pos]
+        if missing:
+            raise ValueError(
+                f"라이브러리(포함된 앰프 전용, Gate 0 pass, 측정됨) 밖 프로파일: {missing}"
+            )
+        return [pos[p] for p in ids]
+
+
+def load_library(store: Store, band_weights: np.ndarray) -> Library:
+    profiles = pipeline.list_profiles(store)
+    scores = pipeline.qtech_scores(store, profiles)
+    ids = sorted(scores)
+    feats = [pipeline.rank_measurement(store, p)["features"] for p in ids]
+    high = np.array([f["high_dim"] for f in feats], dtype=np.float64)
+    base = np.array([f["baseline"] for f in feats], dtype=np.float64)
+    q = np.array([scores[p][pipeline.RANK_MV].q for p in ids])
+    return Library(ids, high, base, q, matching.Space.fit(high, base, band_weights))
+
+
+def ranked(
+    lb: Library, golden_ids: Sequence[str], pool: Sequence[int], method: str, eq: bool = True
+):
+    """풀(라이브러리 인덱스)의 순위: (인덱스 순서 — 앞 TOP_K는 정확, [(D, 분해, ΔEQ)] × TOP_K).
+
+    기준선 방식의 ΔEQ는 고차원 선형 블록에서 푼다. eq=False면 기준선 ΔEQ를 생략한다(검증용).
+    """
+    gi = lb.index(golden_ids)
+    pool = np.asarray(pool)
+    if method == "baseline":
+        d = [lb.space.baseline(lb.base[i], lb.base[gi]) for i in pool]
+        order = sorted(range(len(pool)), key=lambda j: (d[j][0], lb.ids[pool[j]]))
+        top = [
+            (*d[j], lb.space.high(lb.high[pool[j]], lb.high[gi])[2] if eq else [])
+            for j in order[:TOP_K]
+        ]
+        return pool[order], top
+    if method == "high_dim":
+        order, top = lb.space.top_high(lb.high[pool], lb.high[gi], TOP_K)
+        return pool[order], top
+    raise ValueError(f"알 수 없는 방식: {method}")
+
+
+def recommend(store: Store, name: str, band_weights: np.ndarray) -> dict:
+    a = archetypes.get(store, name)
+    if not a.goldens:
+        raise GoldenRequired(f"골든 캡처 지정 필요: {name}")
+    lb = load_library(store, band_weights)
+    golden_ids = [g.profile_id for g in a.goldens]
+    lb.index(golden_ids)  # 골든도 라이브러리 안이어야 한다(Gate 0 pass)
+    pool = [i for i, p in enumerate(lb.ids) if p not in set(golden_ids)]
+    groups = {x.name: [g.profile_id for g in x.goldens] for x in archetypes.load(store)}
+    status = verdicts(hidden_golden(lb, groups), store)
+    methods = {}
+    for method in METHODS:
+        order, top = ranked(lb, golden_ids, pool, method)
+        recs = [
+            Recommendation(
+                archetype=name,
+                method=method,
+                rank=r + 1,
+                profile_id=lb.ids[i],
+                distance=d,
+                distance_breakdown=br,
+                q_tech=float(lb.q[i]),
+                q_tech_percentile=float(100 * np.mean(lb.q <= lb.q[i])),
+                delta_eq=eq,
+            )
+            for r, (i, (d, br, eq)) in enumerate(zip(order[:TOP_K], top, strict=True))
+        ]
+        methods[method] = {"top5": recs, "verification": status[method]}
+    return {"archetype": name, "reference_goldens": golden_ids, "methods": methods}
+
+
+def hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str, dict]:
+    """방식별 {"trials", "hits", "rate"}. 골든 < 2인 묶음은 건너뛴다."""
+    out = {}
+    for method in METHODS:
+        hits = []
+        for gids in groups.values():
+            if len(gids) < 2:
+                continue
+            for g in gids:
+                rest = [x for x in gids if x != g]
+                drop = set(lb.index(rest))
+                pool = [i for i in range(len(lb.ids)) if i not in drop]
+                order, _ = ranked(lb, rest, pool, method, eq=False)
+                hits.append(lb.ids.index(g) in order[:TOP_K])
+        out[method] = {
+            "trials": len(hits),
+            "hits": sum(hits),
+            "rate": sum(hits) / len(hits) if hits else float("nan"),
+        }
+    return out
+
+
+def proxy_groups(store: Store, lb: Library) -> dict[str, list[str]]:
+    """대리 아키타입: 라이브러리에서 gear_make+gear_model 캡처가 PROXY_MIN개 이상인 묶음."""
+    root = pipeline.library_dir(store)
+    ids = set(lb.ids)
+    groups: dict[str, list[str]] = {}
+    for p in pipeline.list_profiles(store):
+        if p.profile_id in ids:
+            m = read_nam(p.path, root).metadata
+            key = f"{m.get('gear_make', '')} {m.get('gear_model', '')}".strip()
+            groups.setdefault(key, []).append(p.profile_id)
+    return {k: sorted(v) for k, v in sorted(groups.items()) if len(v) >= PROXY_MIN}
+
+
+def _blind_passes(store: Store, method: str) -> int | None:
+    grades = [
+        r
+        for r in store.read_state("listening") or []
+        if r["kind"] == "blind_grade" and r["method"] == method
+    ]
+    return grades[-1]["n_correct"] if grades else None
+
+
+def verdicts(hidden: Mapping[str, dict], store: Store) -> dict[str, VerificationResult]:
+    return {
+        m: listening.recommendation_verdict(
+            0.0 if r["trials"] == 0 else r["rate"],
+            r["trials"],
+            _blind_passes(store, m),
+            method=m,
+        )
+        for m, r in hidden.items()
+    }

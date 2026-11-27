@@ -90,10 +90,15 @@ def _configured(store: Store, key: str, missing: str) -> tuple[Path, str]:
     return path, sha
 
 
-def render(profile_path: Path, max_value: float, store: Store) -> RenderRecord:
-    ir_path, ir_sha = _configured(
+def reference_ir(store: Store) -> tuple[Path, str]:
+    """설정된 기준 IR (경로, sha256). 미설정·변경은 에러."""
+    return _configured(
         store, _IR_KEY, "기준 IR 미설정 — `nam-map set-reference-ir <path>`로 먼저 지정할 것"
     )
+
+
+def render(profile_path: Path, max_value: float, store: Store) -> RenderRecord:
+    ir_path, ir_sha = reference_ir(store)
     di_path, di_sha = _configured(
         store, _DI_KEY, "청취용 DI 미설정 — `local/di/`의 48 kHz mono 클립을 먼저 지정할 것"
     )

@@ -87,8 +87,23 @@ def gate0_raw(spec: Spec, i: int) -> dict[str, float]:
     return {"slope_db_per_oct": spec.slope + 1e-3 * i, "cep_peak_db": spec.cep + 1e-4 * i}
 
 
+def features_raw(spec: Spec, i: int) -> dict[str, list[float]]:
+    """톤마다 중심이 다르고(톤 이름 시드) 프로파일마다 작은 잡음(i 시드)이 붙은 특징."""
+    center = np.random.default_rng(int.from_bytes(spec.tone.encode()[-4:], "big"))
+    noise = np.random.default_rng(1000 + i)
+    return {
+        "high_dim": (center.normal(0, 5, 96) + noise.normal(0, 1, 96)).tolist(),
+        "baseline": (center.normal(0, 5, 72) + noise.normal(0, 1, 72)).tolist(),
+    }
+
+
 def measurement(spec: Spec, i: int) -> dict:
-    return {"loudness_gain_db": 0.0, "gate0": gate0_raw(spec, i), "qtech": qtech_raw(i)}
+    return {
+        "loudness_gain_db": 0.0,
+        "gate0": gate0_raw(spec, i),
+        "qtech": qtech_raw(i),
+        "features": features_raw(spec, i),
+    }
 
 
 S2_LEN = len(st.build_stimuli()["s2"].signal)
