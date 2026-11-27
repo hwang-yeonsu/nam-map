@@ -1,0 +1,18 @@
+# idea-to-pr 드라이버 상태와 중첩 세션 훅 산출물 (.omc/plans/ 는 커밋 대상)
+.idea-to-pr/
+.omc/state/
+.omc/*
+!.omc/plans/
+.claude/settings.local.json
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# 약관·라이선스: 받은 모델, IR, 측정 결과는 로컬에만 둔다 (재배포 금지)
+local/
+*.nam
+*.wav
+*.duckdb
+*.duckdb.wal
+*.parquet

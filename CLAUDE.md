@@ -1,0 +1,34 @@
+# nam-map 실행 브리프
+
+idea-to-pr 파이프라인의 모든 헤드리스 세션이 읽는 **실행 환경 사실과 사용자 지시**다. 요구사항의 SSOT는 `.amplified/` 스펙이며, 이 파일은 요구사항을 바꾸지 않는다.
+
+## 사용자 지시 (2026-11-28)
+- **가능한 범위에서 실측한다.** 합성 신호 단위 테스트에 더해, 아래 `local/` 데이터로 엔진을 실제로 돌려 인수 조건별 수치를 낸다.
+- 에이전트가 실측할 수 없는 항목(사람 청취 — 골든 지정·청취 순위상관·블라인드 청취·Gate 0 확인 필요 청취, TONE3000 실계정 OAuth·검색·다운로드)은 리포트에 **"미검증(사용자 필요)"**으로 남기고 통과로 주장하지 않는다.
+
+## 로컬 실측 데이터 — `local/` (gitignore, 커밋·푸시 금지)
+- `local/t3k/neural-models-t3k/<tone_id>/<model_id>.nam` — 428개. 사용자가 Darkglass Suite로 받은 TONE3000 캐시의 로컬 복사본.
+  - 전부 `architecture: "SlimmableContainer"`(A2), `version: "0.7.0"`, `sample_rate: 48000`.
+  - `metadata.gear_type`: amp 237 · pedal 165 · amp_cab 16 · studio 10. metadata 키: date, gain, gear_make, gear_model, gear_type, loudness, tone_type.
+- `local/t3k/irs-t3k/<tone_id>/<model_id>.wav` — 11개.
+  - 톤 82871(TJ3 Gen 3 IR Pack): 710022 · 710024 · 710732 (48 kHz, mono, 24-bit, 24000 샘플). 기존 프리셋 캐비넷 블록이 쓰는 파일은 710732.
+  - **ID → IR 이름(69Mars412 GRN / 70ORNG412 H30 / 66AC30 SLVR) 매핑은 로컬(zip 목록·Suite 설정)에 없다.** #23은 열려 있다 — 710732를 마샬로 가정하지 말 것.
+  - 그 외 2129(2개), 27465(4개), 88860(2개, 10 s·20 s). 포맷·샘플레이트가 섞여 있다(float32, 32-bit PCM 44.1 kHz, WAVE_FORMAT_EXTENSIBLE, 24-bit 48 kHz).
+- `local/design/nam_a2_darkglass_anagram.md` — 스펙이 참조하는 설계서 v0.2.1 원문(§3 Q_tech·Gate 0, §4.2 특징 공간, §4.3 아키타입 6개). 스펙이 "미승인 제안"으로 표시한 항목은 그대로 제안으로 다룬다.
+
+## 미검증 가정 1 — 실측 결과 (2026-11-28, 래퍼 세션 스파이크)
+- 환경: `neural-amp-modeler` 0.13.0(PyPI), torch 2.15 CPU, Python 3.12.
+- `nam.models._from_nam.init_from_nam`은 코드상 `Linear`/`WaveNet`/`LSTM`만 받는다 — `SlimmableContainer`를 그대로 넣으면 KeyError.
+- A2 파일 구조: `config.submodels = [{max_value: 0.5, model: <WaveNet .nam dict>}, {max_value: 1.0, model: ...}]`, 최상위 `weights`는 빈 리스트. 서브모델마다 `init_from_nam(sub["model"])` 하면 로드된다. 0.5 ≈ Lite, 1.0 ≈ Full로 추정(미확인).
+- 로컬 428개 × 서브모델 2개 전부 로드·48 kHz 추론 성공(출력 길이 = 입력 길이, 전부 유한값). CPU 실시간 배율(처리 시간/오디오 길이) 중앙값 0.043, p90 0.055, 최대 0.105. 수용장 6347 샘플.
+- 남은 위험: 파이썬 구현의 출력이 페달(NeuralAmpModelerCore)과 같은지는 확인하지 않았다.
+
+## 규칙
+- 실측은 `local/` 데이터로만 한다. **어떤 세션도 TONE3000에서 모델·IR을 내려받지 않는다**(사용자 승인 전 다운로드 금지 인수 조건 + 약관). TONE3000 클라이언트는 실제 API의 실패 의미를 따르는 목으로 테스트한다.
+- 모델·IR·모델별 측정 결과는 `local/` 아래에만 쓴다. 커밋하는 리포트와 PR 본문에는 집계 수치만 넣는다(모델별 점수·목록 금지).
+- Gate 0: 로컬 amp_cab 16개는 스펙의 채점 세트(실제 풀리그 약 50개)가 아니다 — 예비 실측으로만 보고한다. 앰프 전용 조정용/채점용 분할은 임계값 조정 **전에** 결정적으로(예: content hash) 고정하고, 채점용은 조정에 쓰지 않는다.
+- 오디오 테스트 픽스처는 코드로 합성한다(`*.nam`·`*.wav`는 gitignore 대상).
+
+## 환경
+- WSL2 Linux, 20 cores, RAM 15 GB, GPU RTX 3060 Laptop 6 GB. 시스템 python은 3.10 → uv 관리 Python 3.12+를 쓴다.
+- 헤드리스 세션 허용 명령: `git add/commit/status/diff/log/show`, `uv run/sync/add/init/lock/remove/python`. 그 밖의 Bash는 무음 거부된다.
