@@ -29,12 +29,13 @@ def test_zscore_library_has_zero_mean_unit_std_and_constant_column_is_zero():
     np.testing.assert_allclose(np.delete(z, 3, axis=1).std(axis=0), 1, rtol=1e-12)
 
 
-def test_constant_library_column_is_zero_for_any_query_value():
+@pytest.mark.parametrize("const", [5.0, 0.1, 1 / 3])  # 0.1·1/3은 평균이 1 ulp 어긋나 std ≈ 1e-17
+def test_constant_library_column_is_zero_for_any_query_value(const):
     """표준편차 0인 열은 정보가 없다 — 질의 값이 달라도 z = 0이고 거리에 영향이 없다."""
     c = LIN.start + 1  # ΔEQ 피팅 경로(선형 블록)도 지난다
     high, base = HIGH.copy(), BASE.copy()
-    high[:, c] = 5.0
-    base[:, 2] = -1.0
+    high[:, c] = const
+    base[:, 2] = const
     sp = matching.Space.fit(high, base, W)
     q_high, q_base = high[0].copy(), base[0].copy()
     q_high[c], q_base[2] = 99.0, 99.0

@@ -52,7 +52,8 @@ def eq_response_db(bands: Sequence[tuple[float, float, float]], freqs: np.ndarra
 
 def _zscore_params(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     mean, std = x.mean(axis=0), x.std(axis=0)
-    return mean, np.where(std > 0, std, np.inf)  # 상수 열은 질의 값과 무관하게 z = 0
+    # 상수 열은 질의 값과 무관하게 z = 0. 평균이 1 ulp 어긋나 std가 1e-17이 되는 열도 상수다.
+    return mean, np.where(np.ptp(x, axis=0) > 0, std, np.inf)
 
 
 def _precision(z: np.ndarray) -> np.ndarray:

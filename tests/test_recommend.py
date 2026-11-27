@@ -174,6 +174,46 @@ def test_hidden_golden_is_computed_once_for_same_inputs(lib, loo_calls):
     assert loo_calls["loo"] == n
 
 
+@pytest.mark.parametrize("extra_keys", [0, 4])
+def test_hidden_golden_cache_is_safe_under_concurrent_requests(monkeypatch, extra_keys):
+    """같은 입력의 동시 요청은 한 번만 계산한다. 퇴출이 겹쳐도 예외가 없고 크기가 유지된다."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(recommend, "_HIDDEN_CACHE", {})
+    computed = []
+
+    def slow(lb, groups):
+        time.sleep(0.02)  # 경쟁 구간을 넓힌다
+        computed.append(next(iter(groups)))
+        return {"baseline": {"trials": 0}}
+
+    monkeypatch.setattr(recommend, "_hidden_golden", slow)
+    lb = SimpleNamespace(
+        high=np.zeros((2, 3)), base=np.zeros((2, 3)), ids=["a", "b"],
+        space=SimpleNamespace(prec_lin_w=np.eye(2)),
+    )  # fmt: skip
+    n_keys = recommend._HIDDEN_CACHE_MAX + extra_keys
+    errors = []
+    barrier = threading.Barrier(n_keys * 3)
+
+    def call(k):
+        barrier.wait()
+        try:
+            recommend.hidden_golden(lb, {f"g{k}": ["a"]})
+        except Exception as e:  # noqa: BLE001 — 어떤 예외든 실패로 센다
+            errors.append(e)
+
+    threads = [threading.Thread(target=call, args=(i % n_keys,)) for i in range(n_keys * 3)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []
+    assert len(recommend._HIDDEN_CACHE) == recommend._HIDDEN_CACHE_MAX
+    if not extra_keys:  # 퇴출이 없으면 키마다 정확히 한 번
+        assert sorted(computed) == sorted(f"g{k}" for k in range(n_keys))
+
+
 def test_hidden_golden_cache_returns_copies(lib, loo_calls):
     store, entries = lib
     lb = recommend.load_library(store, W)

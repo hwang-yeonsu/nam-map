@@ -8,6 +8,7 @@
 
 import hashlib
 import json
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -111,6 +112,7 @@ def recommend(store: Store, name: str, band_weights: np.ndarray) -> dict:
 
 _HIDDEN_CACHE: dict[str, dict[str, dict]] = {}  # 프로세스 안에서만 유지(입력 해시 → 결과)
 _HIDDEN_CACHE_MAX = 8
+_HIDDEN_LOCK = threading.Lock()
 
 
 def _hidden_key(lb: Library, groups: Mapping[str, Sequence[str]]) -> str:
@@ -125,11 +127,12 @@ def _hidden_key(lb: Library, groups: Mapping[str, Sequence[str]]) -> str:
 def hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str, dict]:
     """방식별 {"trials", "hits", "rate", "dropped_goldens"}. 입력이 같으면 다시 계산하지 않는다."""
     key = _hidden_key(lb, groups)
-    if key not in _HIDDEN_CACHE:
-        if len(_HIDDEN_CACHE) >= _HIDDEN_CACHE_MAX:
-            _HIDDEN_CACHE.pop(next(iter(_HIDDEN_CACHE)))
-        _HIDDEN_CACHE[key] = _hidden_golden(lb, groups)
-    return {m: dict(r) for m, r in _HIDDEN_CACHE[key].items()}
+    with _HIDDEN_LOCK:  # ThreadingHTTPServer: 같은 계산 중복·퇴출 경쟁을 막는다
+        if key not in _HIDDEN_CACHE:
+            if len(_HIDDEN_CACHE) >= _HIDDEN_CACHE_MAX:
+                _HIDDEN_CACHE.pop(next(iter(_HIDDEN_CACHE)))
+            _HIDDEN_CACHE[key] = _hidden_golden(lb, groups)
+        return {m: dict(r) for m, r in _HIDDEN_CACHE[key].items()}
 
 
 def _hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str, dict]:
