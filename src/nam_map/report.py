@@ -194,6 +194,14 @@ def _row3(d: dict) -> list[str]:
                 f"{r['basis']}), 로컬 amp_cab 검출 "
                 f"{_pct(r['detection_rate'])} ({r['n_amp_cab']}개·{r['n_amp_cab_tones']}톤)"
             )
+            miss = []
+            if r["false_reject_rate"] > 0.05:
+                miss.append(f"오탈락 {_pct(r['false_reject_rate'])} > 5%")
+            if r["detection_rate"] < 0.98:
+                miss.append(f"검출 {_pct(r['detection_rate'])} < 98%")
+            out.append(
+                f"예비 수치가 합격선 미달: {', '.join(miss)}" if miss else "예비 수치는 합격선 안"
+            )
         case "consumed":
             out.append("채점 세트 소모됨 — 채점 뒤 임계값이 바뀌어 다시 계산하지 않는다")
         case _:
@@ -241,6 +249,11 @@ def rows(d: dict) -> list[Row]:
             f"(크기 {p['group_sizes']}), 기준선 {_pct(p['baseline']['rate'])}"
             f"({p['baseline']['trials']}회), 고차원 {_pct(p['high_dim']['rate'])}"
             f"({p['high_dim']['trials']}회)",
+            *[
+                f"대리 수치가 합격선(70%) 미달: {m} {_pct(p[m]['rate'])}"
+                for m in ("baseline", "high_dim")
+                if p[m]["rate"] < 0.7
+            ],
             "계획은 대리 비율을 낙관적 상한으로 가정했다. 같은 모델 묶음에는 게인·노브 설정이 "
             "다른 캡처가 섞여 톤 아키타입 대리로 맞지 않을 수 있다 — 실제 판정은 골든 지정 뒤",
         ]
@@ -323,10 +336,11 @@ def rows(d: dict) -> list[Row]:
         Row(
             15,
             "사용 형태(스킬/CLI·HTML·LLM 호출 없음)",
-            PASS,
+            user,
             [
-                "import 허용 목록 일치 테스트(tests/test_imports.py), CLI·서버 테스트",
-                "스킬 `skills/nam-map/SKILL.md`(`.claude/skills/`로 복사는 사용자 — 세션 권한 밖)",
+                "부분 증거: import 허용 목록 일치 테스트(tests/test_imports.py), CLI·서버 테스트",
+                "스킬은 `skills/nam-map/SKILL.md`에 있다. Claude Code가 읽는 `.claude/skills/`로 "
+                "배치하는 것은 이 세션 권한 밖이라 사용자 몫 — 스킬 경로는 아직 실행해 보지 않았다",
             ],
         ),
         Row(

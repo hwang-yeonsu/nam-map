@@ -10,7 +10,7 @@ from nam_map import gate0, pipeline, report, verify
 from nam_map.models import VerificationStatus
 
 W = np.linspace(0.1, 1.0, 32)
-USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 16}
+USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 15, 16}  # 15: 스킬 배치(.claude/skills/)가 사용자 몫
 STATUSES = {s.value for s in VerificationStatus}
 
 
