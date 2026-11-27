@@ -1,0 +1,334 @@
+"""라이브러리 평가와 읽기 시점 판정 조립(계획 3.1~3.4, M3).
+
+저장하는 것은 원시 측정값(results/)·조정 결과(calibration/)·평가 기록뿐이다. Gate 0 판정, σ, Q_tech는
+저장하지 않고 호출할 때마다 현재 calibration 파일로 다시 계산한다. 입력 판정도 매번 라이브러리를
+다시 읽어(현재 labels.json 반영) 구한다.
+
+모집단(계획 3.3, M3):
+- `gate0 calibrate`: 조정용 앰프 전용 전체(판정 전이므로 거르지 않음)
+- `qtech calibrate`: 조정용 앰프 전용 중 Gate 0 pass(needs_review 제외)
+- 순위·조정 기준은 `max_value=1.0` 서브모델(U2). Gate 0 판정도 1.0 서브모델 측정값으로 한다.
+"""
+
+import json
+import time
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+from scipy.signal import fftconvolve
+
+from nam_map import dsp, gate0, measure, qtech, runner
+from nam_map import stimuli as st
+from nam_map.models import Admission, AdmissionStatus
+from nam_map.nam_file import NamFile, read_nam
+from nam_map.split import Split, split_profiles
+from nam_map.store import Store, write_json_atomic
+
+RANK_MV = "1.0"  # 순위·조정 기준 서브모델 키(U2)
+S2_ARRAY = "s2_out_1.0"  # Gate 0 합성 양성용 S2 원출력 전체(max_value=1.0)
+REFERENCE_TONE = "82871"  # 라우드니스·대역 가중 기준 IR 3개(U7)
+DEFAULT_IR_DIR = Path("local/t3k/irs-t3k")
+EVAL_LOG = "evaluate_log.json"  # store.root 아래: 추론 실패·실행 시간
+HEARTBEAT_S = runner.HEARTBEAT_S
+
+
+def mv_key(mv: float) -> str:
+    return str(float(mv))
+
+
+# ---- 평가 ----
+
+
+def reference_irs(ir_dir: Path) -> list[np.ndarray]:
+    paths = sorted((Path(ir_dir) / REFERENCE_TONE).glob("*.wav"))
+    if not paths:
+        raise FileNotFoundError(f"기준 IR 없음: {Path(ir_dir) / REFERENCE_TONE}/*.wav (U7)")
+    return dsp.load_irs(paths)
+
+
+def cab_irs(ir_dir: Path) -> tuple[list[np.ndarray], int]:
+    """Gate 0 합성 양성용 실제 IR: `dsp.is_cab_ir` 통과분, 제외 개수."""
+    paths = sorted(Path(ir_dir).rglob("*.wav"))
+    if not paths:
+        raise FileNotFoundError(f"IR 없음: {ir_dir}")
+    irs = dsp.load_irs(paths)
+    included = [h for h in irs if dsp.is_cab_ir(h)]
+    return included, len(irs) - len(included)
+
+
+def measure_file(irs: Sequence[np.ndarray], nf: NamFile):
+    """워커 측정 함수: 서브모델마다 전체 자극 추론 → 원시 측정값. 1.0의 S2 원출력도 저장."""
+    subs, arrays = {}, {}
+    for mv, model in nf.submodels:
+        net = runner.load_submodel(model)
+        outputs = measure.run_stimuli(partial(runner.run, net))
+        subs[mv_key(mv)] = measure.measure_outputs(outputs, irs)
+        if mv_key(mv) == RANK_MV:
+            arrays[S2_ARRAY] = outputs["s2"]
+    if RANK_MV not in subs:
+        raise ValueError(f"max_value={RANK_MV} 서브모델 없음: {sorted(subs)}")
+    return {"submodels": subs}, arrays
+
+
+def evaluate(
+    library_dir: Path,
+    store: Store,
+    ir_dir: Path = DEFAULT_IR_DIR,
+    workers: int = runner.DEFAULT_WORKERS,
+    heartbeat_s: float = HEARTBEAT_S,
+) -> list[runner.BatchRecord]:
+    library_dir = Path(library_dir).resolve()
+    paths = sorted(library_dir.rglob("*.nam"))
+    if not paths:
+        raise FileNotFoundError(f".nam 파일 없음: {library_dir}")
+    irs = tuple(reference_irs(ir_dir))
+    labels = store.read_state("labels") or {}
+    start = time.monotonic()
+    records = runner.evaluate_batch(
+        paths, library_dir, store, partial(measure_file, irs), labels, workers, heartbeat_s
+    )
+    store.write_state("config", {**(store.read_state("config") or {}), "library_dir": str(library_dir)})
+    failures = {
+        r.file.profile_id: r.admission.reason
+        for r in records
+        if r.admission.status is AdmissionStatus.FAILED
+        and r.admission.reason.startswith("추론 실패")
+    }
+    write_json_atomic(
+        store.root / EVAL_LOG,
+        {
+            "inference_failures": failures,
+            "elapsed_s": time.monotonic() - start,
+            "workers": workers,
+            "measured": sum(
+                1 for r in records if r.admission.status is AdmissionStatus.INCLUDED and not r.cached
+            ),
+        },
+    )
+    return records
+
+
+def read_eval_log(store: Store) -> dict:
+    path = store.root / EVAL_LOG
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+# ---- 프로파일 목록 ----
+
+
+@dataclass(frozen=True)
+class Profile:
+    profile_id: str
+    path: Path
+    admission: Admission
+    group_key: str | None
+    group_key_is_fallback: bool
+    has_esr: bool
+    measured: bool
+
+    @property
+    def label(self) -> str | None:
+        return self.admission.label
+
+
+def library_dir(store: Store) -> Path:
+    cfg = store.read_state("config") or {}
+    if "library_dir" not in cfg:
+        raise ValueError("라이브러리 경로가 없다 — `nam-map evaluate <dir>`를 먼저 실행해야 한다")
+    return Path(cfg["library_dir"])
+
+
+def list_profiles(store: Store) -> list[Profile]:
+    """라이브러리를 다시 읽어 현재 라벨로 판정한다. 추론 실패는 평가 기록에서 가져온다."""
+    root = library_dir(store)
+    labels = store.read_state("labels") or {}
+    failures = read_eval_log(store).get("inference_failures", {})
+    out = []
+    for path in sorted(root.rglob("*.nam")):
+        nf = read_nam(path, root, labels)
+        adm = nf.admission
+        included = adm.status is AdmissionStatus.INCLUDED
+        measured = included and store.has_result(nf.profile_id)
+        if included and not measured and nf.profile_id in failures:
+            adm = Admission.failed(failures[nf.profile_id])
+        training = nf.metadata.get("training")
+        out.append(
+            Profile(
+                profile_id=nf.profile_id,
+                path=path,
+                admission=adm,
+                group_key=nf.group_key,
+                group_key_is_fallback=nf.group_key_is_fallback,
+                has_esr=isinstance(training, dict) and "validation_esr" in training,
+                measured=measured,
+            )
+        )
+    return out
+
+
+def included(profiles: Sequence[Profile], label: str | None = None) -> list[Profile]:
+    return [
+        p
+        for p in profiles
+        if p.admission.status is AdmissionStatus.INCLUDED and (label is None or p.label == label)
+    ]
+
+
+def require_measured(profiles: Sequence[Profile]) -> None:
+    missing = [p for p in included(profiles) if not p.measured]
+    if missing:
+        raise ValueError(
+            f"측정 안 된 포함 프로파일 {len(missing)}개 — `nam-map evaluate`를 다시 실행해야 한다"
+        )
+
+
+def amp_split(profiles: Sequence[Profile]) -> Split:
+    return split_profiles([(p.profile_id, p.group_key) for p in included(profiles, "amp")])
+
+
+def tone_count(profiles: Sequence[Profile], ids) -> int:
+    ids = set(ids)
+    return len({p.group_key for p in profiles if p.profile_id in ids})
+
+
+def rank_measurement(store: Store, profile_id: str) -> dict:
+    return store.load_result(profile_id)[0]["submodels"][RANK_MV]
+
+
+def gate0_measurement(store: Store, profile_id: str) -> gate0.Gate0Measurement:
+    return gate0.Gate0Measurement(**rank_measurement(store, profile_id)["gate0"])
+
+
+# ---- Gate 0 ----
+
+
+def cab_positive(s2: np.ndarray, h: np.ndarray) -> gate0.Gate0Measurement:
+    """S2 원출력 전체 ⊛ 캐비넷 응답 → 버스트 분석 구간 측정(음성과 같은 구간)."""
+    a, b = st.build_stimuli()["s2"].segments["burst"]
+    return gate0.measure(fftconvolve(np.asarray(s2, dtype=np.float64)[:b], h)[a + st.RF : b])
+
+
+def calibrate_gate0(
+    store: Store,
+    real_irs: Sequence[np.ndarray],
+    synth_irs: Sequence[np.ndarray],
+    real_ir_excluded: int = 0,
+    heartbeat_s: float = HEARTBEAT_S,
+) -> gate0.Gate0Calibration:
+    profiles = list_profiles(store)
+    require_measured(profiles)
+    ids = sorted(amp_split(profiles).calibration.profile_ids)
+    neg, pos_real, pos_synth = [], [], []
+    start = next_beat = time.monotonic()
+    for i, pid in enumerate(ids):
+        scalars, arrays = store.load_result(pid)
+        neg.append(gate0.Gate0Measurement(**scalars["submodels"][RANK_MV]["gate0"]))
+        s2 = arrays[S2_ARRAY]
+        pos_real += [cab_positive(s2, h) for h in real_irs]
+        pos_synth += [cab_positive(s2, h) for h in synth_irs]
+        if time.monotonic() - next_beat >= heartbeat_s:
+            print(f"[heartbeat] {time.monotonic() - start:.0f}s elapsed, {i + 1}/{len(ids)}", flush=True)
+            next_beat = time.monotonic()
+    cal = gate0.calibrate(neg, pos_real, pos_synth)
+    store.write_calibration(
+        "gate0",
+        {
+            "thresholds": asdict(cal.thresholds),
+            "false_reject_rate": cal.false_reject_rate,
+            "detection_real": cal.detection_real,
+            "detection_synth": cal.detection_synth,
+            "n_negative": cal.n_negative,
+            "n_positive_real": cal.n_positive_real,
+            "n_positive_synth": cal.n_positive_synth,
+            "real_ir_included": len(real_irs),
+            "real_ir_excluded": real_ir_excluded,
+            "calibration_tones": tone_count(profiles, ids),
+            "input_fingerprint": gate0.fingerprint(ids),
+        },
+    )
+    return cal
+
+
+def gate0_thresholds(store: Store) -> gate0.Gate0Thresholds:
+    data = store.read_calibration("gate0")
+    if data is None:
+        raise ValueError("Gate 0 조정 없음 — `nam-map gate0 calibrate`를 먼저 실행해야 한다")
+    return gate0.Gate0Thresholds(**data["thresholds"])
+
+
+def thresholds_fingerprint(th: gate0.Gate0Thresholds) -> str:
+    return gate0.fingerprint(asdict(th))
+
+
+def gate0_judgments(store: Store, profiles: Sequence[Profile]) -> dict[str, gate0.Gate0Decision]:
+    """포함·측정된 amp/amp_cab 프로파일의 층층이 판정. 현재 calibration으로 매번 계산."""
+    th = gate0_thresholds(store)
+    return {
+        p.profile_id: gate0.judge(p.label, gate0_measurement(store, p.profile_id), th)
+        for p in included(profiles)
+        if p.measured
+    }
+
+
+def gate0_pass_ids(store: Store, profiles: Sequence[Profile], ids) -> list[str]:
+    j = gate0_judgments(store, profiles)
+    return sorted(pid for pid in ids if j[pid].verdict == "pass")
+
+
+# ---- Q_tech ----
+
+
+def qtech_calibration_ids(store: Store, profiles: Sequence[Profile]) -> list[str]:
+    return gate0_pass_ids(store, profiles, amp_split(profiles).calibration.profile_ids)
+
+
+def calibrate_qtech(store: Store) -> qtech.Calibration:
+    th = gate0_thresholds(store)
+    profiles = list_profiles(store)
+    require_measured(profiles)
+    ids = qtech_calibration_ids(store, profiles)
+    cal = qtech.calibrate([rank_measurement(store, pid)["qtech"] for pid in ids])
+    store.write_calibration("qtech", {k: asdict(cal[k]) for k in qtech.METRICS})
+    store.write_calibration(
+        "qtech_meta",
+        {
+            "calibration_profiles": len(ids),
+            "calibration_tones": tone_count(profiles, ids),
+            "input_fingerprint": gate0.fingerprint(ids),
+            "gate0_fingerprint": thresholds_fingerprint(th),
+        },
+    )
+    return cal
+
+
+def qtech_calibration(store: Store) -> qtech.Calibration:
+    """현재 Q_tech 조정. Gate 0를 다시 조정한 뒤라면 모집단이 달라졌으므로 에러."""
+    meta = store.read_calibration("qtech_meta")
+    if meta is None:
+        raise ValueError("Q_tech 조정 없음 — `nam-map qtech calibrate`를 먼저 실행해야 한다")
+    if meta["gate0_fingerprint"] != thresholds_fingerprint(gate0_thresholds(store)):
+        raise ValueError("Gate 0 임계값이 바뀌었다 — `nam-map qtech calibrate`를 다시 실행해야 한다")
+    return qtech.load_calibration(store.calibration_dir / "qtech.json")
+
+
+def qtech_scores(
+    store: Store, profiles: Sequence[Profile]
+) -> dict[str, dict[str, qtech.QtechScore]]:
+    """Gate 0 pass 프로파일만, 서브모델별 Q_tech(순위는 RANK_MV 기준)."""
+    cal = qtech_calibration(store)
+    j = gate0_judgments(store, profiles)
+    out = {}
+    for pid, d in j.items():
+        if d.verdict != "pass":
+            continue
+        subs = store.load_result(pid)[0]["submodels"]
+        out[pid] = {mv: qtech.score(m["qtech"], cal) for mv, m in subs.items()}
+    return out
+
+
+def esr_count(profiles: Sequence[Profile]) -> int:
+    return sum(p.has_esr for p in profiles)
+

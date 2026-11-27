@@ -7,7 +7,7 @@ import pytest
 from scipy.signal import butter, sosfilt
 
 from nam_map import defects as df
-from nam_map import gate0, measure, qtech
+from nam_map import features, gate0, measure, qtech
 from nam_map import stimuli as st
 
 FS = st.FS
@@ -113,7 +113,7 @@ def library_measurements(library_outputs):
 
 def test_measurement_structure_and_values(library_outputs, library_measurements):
     m = library_measurements["tanh4"]
-    assert set(m) == {"loudness_gain_db", "gate0", "qtech"}
+    assert set(m) == {"loudness_gain_db", "gate0", "qtech", "features"}
     assert set(m["gate0"]) == {"slope_db_per_oct", "cep_peak_db"}
     assert set(m["qtech"]) == set(qtech.METRICS)
     o = library_outputs["tanh4"]
@@ -125,6 +125,20 @@ def test_measurement_structure_and_values(library_outputs, library_measurements)
     a, b = STIMS["s2"].segments["burst"]
     g0 = gate0.measure(o["s2"][a + st.RF : b])
     assert m["gate0"] == {"slope_db_per_oct": g0.slope_db_per_oct, "cep_peak_db": g0.cep_peak_db}
+    assert m["features"] == features.extract(o, gain)
+
+
+def test_features_finite_for_whole_library(library_measurements):
+    for name, m in library_measurements.items():
+        f = m["features"]
+        assert (len(f["high_dim"]), len(f["baseline"])) == (96, 72), name
+        assert all(math.isfinite(v) for v in f["high_dim"] + f["baseline"]), name
+
+
+def test_variants_skip_features(library_variants):
+    for vs in library_variants.values():
+        for m in vs.values():
+            assert set(m) == {"loudness_gain_db", "gate0", "qtech"}
 
 
 def test_measure_model_equals_outputs_path(library_outputs, library_measurements):
