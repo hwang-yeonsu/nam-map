@@ -1,0 +1,446 @@
+"""TONE3000 클라이언트: OAuth 2.0 + PKCE, 검색, 승인 게이트, 요청률 제한, 다운로드.
+
+문서(조사 Q1)로 확인된 것: PKCE(S256) 흐름,
+`GET /api/v1/tones/search`의 `gears`·`sort`·`page_size ≤ 25`, 분당 100 요청 한도,
+1시간 만료 다운로드 URL(저장 금지), 톤 zip 403(파트너 전용).
+그 밖의 경로·응답 모양은 "가정(문서 미확인)"으로 표시했다.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import time
+import webbrowser
+from collections import deque
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any, Literal, get_args
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import httpx
+from pydantic import BaseModel, Field, ValidationError
+
+API_BASE = "https://www.tone3000.com"
+API_HOST = httpx.URL(API_BASE).host
+AUTHORIZE_URL = f"{API_BASE}/api/v1/oauth/authorize"  # 가정(문서 미확인)
+TOKEN_URL = f"{API_BASE}/api/v1/oauth/token"  # 가정(문서 미확인)
+SEARCH_PATH = "/api/v1/tones/search"
+TONE_PATH = "/api/v1/tones/{tone_id}"  # 가정(문서 미확인)
+
+RATE_LIMIT_MAX = 90  # 공식 한도 100/분보다 여유를 둔다
+RATE_LIMIT_WINDOW_S = 60.0
+MAX_429_RETRIES = 3
+MAX_CANDIDATES = 20
+MAX_PAGE_SIZE = 25
+PARTNER_ONLY = "파트너 전용"
+DEFAULT_TOKEN_PATH = Path("local/secrets/t3k_token.json")
+DEFAULT_ROOT = Path("local/t3k")
+DEFAULT_LOGIN_PORT = 8976  # 가정(문서 미확인): 앱에 등록한 루프백 리디렉트 포트
+
+Gear = Literal["amp", "amp-cab"]
+
+
+class T3kError(Exception):
+    """TONE3000 클라이언트 오류의 기반."""
+
+
+class ApprovalError(T3kError):
+    """승인 기록이 없거나 후보 목록·ID가 승인과 맞지 않는다. 네트워크 호출 전에 난다."""
+
+
+class AuthError(T3kError):
+    """토큰이 없거나 갱신해도 인증이 안 된다."""
+
+
+class ResponseError(T3kError):
+    """응답 본문이 기대한 형식이 아니다."""
+
+
+class StatusError(T3kError):
+    def __init__(self, status: int, reason: str | None = None) -> None:
+        self.status = status
+        super().__init__(reason or f"HTTP {status}")
+
+
+class Token(BaseModel):
+    access_token: str
+    refresh_token: str
+    expires_in: int
+    token_type: str
+
+
+class ToneSummary(BaseModel):
+    id: int
+
+
+class SearchPage(BaseModel):
+    # 가정(문서 미확인): 검색 결과는 {"data": [{"id": ...}, ...]} 봉투에 담긴다
+    data: list[ToneSummary]
+
+
+class ModelRef(BaseModel):
+    id: int
+    model_url: str
+
+
+class ToneMeta(BaseModel):
+    # 가정(문서 미확인): 톤 상세에 license 문자열과 models[].model_url이 들어 있다
+    license: str
+    models: list[ModelRef] = Field(min_length=1)
+
+
+class Candidates(BaseModel):
+    archetype: str
+    source: Literal["search", "user"]
+    tone_ids: list[int] = Field(min_length=1, max_length=MAX_CANDIDATES)
+
+
+class ApprovalRecord(BaseModel):
+    candidates_sha256: str
+    archetype: str
+    tone_ids: list[int]
+
+
+class Approvals(BaseModel):
+    approvals: list[ApprovalRecord]
+
+
+class ItemResult(BaseModel):
+    tone_id: int
+    status: Literal["downloaded", "failed"]
+    reason: str | None = None
+
+
+def _parse[M: BaseModel](resp: httpx.Response, model: type[M]) -> M:
+    try:
+        return model.model_validate_json(resp.content)
+    except ValidationError as exc:
+        # 입력값(다운로드 URL이 들어 있을 수 있음)은 메시지에 넣지 않는다
+        detail = "; ".join(
+            f"{'.'.join(map(str, e['loc'])) or '<본문>'}: {e['type']}" for e in exc.errors()
+        )
+        raise ResponseError(f"응답 형식 오류: {detail}") from None
+
+
+# ---------- OAuth 2.0 + PKCE ----------
+
+
+def make_pkce_pair() -> tuple[str, str]:
+    """(verifier, challenge). verifier는 86자 URL-safe, challenge = base64url(sha256) 패딩 없음."""
+    verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def authorization_url(client_id: str, redirect_uri: str, challenge: str, state: str) -> str:
+    query = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": state,
+    }
+    return f"{AUTHORIZE_URL}?{urlencode(query)}"
+
+
+def save_token(token: Token, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)  # 이미 있던 파일은 os.open의 mode가 적용되지 않는다
+    with os.fdopen(fd, "w") as f:
+        f.write(token.model_dump_json())
+
+
+def load_token(path: Path) -> Token:
+    if not path.exists():
+        raise AuthError(f"토큰 파일 없음: {path}. 먼저 `nam-map t3k login`을 실행하세요")
+    return Token.model_validate_json(path.read_bytes())
+
+
+def _token_from(resp: httpx.Response, path: Path) -> Token:
+    if resp.status_code != 200:
+        raise AuthError(f"토큰 요청 실패: HTTP {resp.status_code}")
+    token = _parse(resp, Token)
+    save_token(token, path)
+    return token
+
+
+def exchange_code(
+    http: httpx.Client,
+    client_id: str,
+    code: str,
+    verifier: str,
+    redirect_uri: str,
+    token_path: Path = DEFAULT_TOKEN_PATH,
+) -> Token:
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "code_verifier": verifier,
+        "redirect_uri": redirect_uri,
+        "client_id": client_id,
+    }
+    return _token_from(http.post(TOKEN_URL, data=data), token_path)
+
+
+def login(
+    http: httpx.Client,
+    client_id: str,
+    token_path: Path = DEFAULT_TOKEN_PATH,
+    port: int = DEFAULT_LOGIN_PORT,
+    open_browser: Callable[[str], Any] = webbrowser.open,
+) -> Token:
+    """브라우저 로그인 → 127.0.0.1 루프백으로 code 수신 → 토큰 교환. 사람이 직접 돌린다."""
+    verifier, challenge = make_pkce_pair()
+    state = secrets.token_urlsafe(16)
+    redirect_uri = f"http://127.0.0.1:{port}/callback"
+    received: dict[str, str] = {}
+
+    class Callback(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            query = parse_qs(urlsplit(self.path).query)
+            received.update({k: v[0] for k, v in query.items()})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write("로그인 처리됨. 이 창을 닫아도 됩니다.".encode())
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    # shortcut: 시간 제한 없이 콜백을 기다린다, 무인 실행이 필요해지면 deadline 추가
+    with HTTPServer(("127.0.0.1", port), Callback) as server:
+        open_browser(authorization_url(client_id, redirect_uri, challenge, state))
+        while not received.keys() & {"code", "error"}:
+            server.handle_request()
+    if received.get("state") != state:
+        raise AuthError("OAuth state 불일치")
+    if "code" not in received:
+        raise AuthError(f"인가 거부: {received.get('error')}")
+    return exchange_code(http, client_id, received["code"], verifier, redirect_uri, token_path)
+
+
+# ---------- 요청률 제한 ----------
+
+
+class RateLimiter:
+    """슬라이딩 윈도: 어떤 window_s 구간에서도 max_requests를 넘지 않는다."""
+
+    def __init__(
+        self,
+        max_requests: int = RATE_LIMIT_MAX,
+        window_s: float = RATE_LIMIT_WINDOW_S,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._max = max_requests
+        self._window = window_s
+        self._clock = clock
+        self._sleep = sleep
+        self._stamps: deque[float] = deque()
+
+    def acquire(self) -> None:
+        while True:
+            now = self._clock()
+            while self._stamps and self._stamps[0] <= now - self._window:
+                self._stamps.popleft()
+            if len(self._stamps) < self._max:
+                self._stamps.append(now)
+                return
+            self._sleep(self._stamps[0] + self._window - now)
+
+
+# ---------- 클라이언트 ----------
+
+
+def _retry_after(resp: httpx.Response) -> int:
+    value = resp.headers.get("Retry-After")
+    if value is None:
+        raise StatusError(429, "429 응답에 Retry-After 없음")
+    if not re.fullmatch(r"[0-9]+", value):
+        raise StatusError(429, f"429 응답의 Retry-After 해석 불가: {value!r}")
+    return int(value)
+
+
+class T3kClient:
+    """모든 요청(재시도·토큰 갱신 포함)이 하나의 제한기를 거친다."""
+
+    def __init__(
+        self,
+        http: httpx.Client,
+        client_id: str,
+        token_path: Path = DEFAULT_TOKEN_PATH,
+        limiter: RateLimiter | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._http = http
+        self._client_id = client_id
+        self._token_path = token_path
+        self._limiter = limiter or RateLimiter()
+        self._sleep = sleep
+        self._token: Token | None = None
+
+    def _send(self, url: str, params: dict[str, str] | None) -> httpx.Response:
+        if self._token is None:
+            self._token = load_token(self._token_path)
+        # 토큰은 API 호스트에만 보낸다(model_url이 다른 호스트일 수 있음)
+        headers = {}
+        if httpx.URL(url).host == API_HOST:
+            headers["Authorization"] = f"Bearer {self._token.access_token}"
+        self._limiter.acquire()
+        return self._http.get(url, params=params, headers=headers)
+
+    def _refresh(self) -> None:
+        assert self._token is not None  # _send가 먼저 불러 둔다
+        data = {
+            "grant_type": "refresh_token",
+            "refresh_token": self._token.refresh_token,
+            "client_id": self._client_id,
+        }
+        self._limiter.acquire()
+        self._token = _token_from(self._http.post(TOKEN_URL, data=data), self._token_path)
+
+    def get(self, url: str, params: dict[str, str] | None = None) -> httpx.Response:
+        refreshed = False
+        retries = 0
+        while True:
+            resp = self._send(url, params)
+            match resp.status_code:
+                case 401 if not refreshed:
+                    self._refresh()
+                    refreshed = True
+                case 401:
+                    raise AuthError("토큰을 갱신한 뒤에도 401")
+                case 429 if retries < MAX_429_RETRIES:
+                    self._sleep(_retry_after(resp))
+                    retries += 1
+                case 429:
+                    raise StatusError(429, "요청 한도 초과(429)")
+                # 3xx도 실패로 본다: 리디렉트를 따라가면 빈 본문을 모델로 저장할 수 있다
+                case status if status >= 300:
+                    raise StatusError(status)
+                case _:
+                    return resp
+
+
+# ---------- 검색 · 후보 · 승인 ----------
+
+
+def search(client: T3kClient, query: str, gear: Gear, page_size: int = MAX_CANDIDATES) -> list[int]:
+    """다운로드순 검색 결과의 tone ID.
+
+    `architecture` 필터는 쓰지 않는다(A2 여부는 받은 뒤 로컬 판정).
+    """
+    if gear not in get_args(Gear):
+        raise ValueError(f"gear는 {get_args(Gear)} 중 하나여야 함: {gear!r}")
+    if not 1 <= page_size <= MAX_PAGE_SIZE:
+        raise ValueError(f"page_size는 1~{MAX_PAGE_SIZE}: {page_size}")
+    params = {
+        "query": query,  # 가정(문서 미확인): 검색어 파라미터 이름
+        "gears": gear,
+        "sort": "downloads-all-time",
+        "page_size": str(page_size),
+    }
+    page = _parse(client.get(f"{API_BASE}{SEARCH_PATH}", params=params), SearchPage)
+    return [tone.id for tone in page.data]
+
+
+def make_candidates(
+    archetype: str, tone_ids: list[int], source: Literal["search", "user"]
+) -> Candidates:
+    """검색 결과나 사용자가 고른 ID 목록을 아키타입당 최대 20개로 자른다. 빈 목록은 에러."""
+    return Candidates(archetype=archetype, source=source, tone_ids=tone_ids[:MAX_CANDIDATES])
+
+
+def _load_approvals(path: Path) -> Approvals:
+    if not path.exists():
+        return Approvals(approvals=[])
+    return Approvals.model_validate_json(path.read_bytes())
+
+
+def approve(candidates_path: Path, approvals_path: Path) -> ApprovalRecord:
+    """후보 파일의 sha256과 ID를 승인 기록에 덧붙인다."""
+    raw = candidates_path.read_bytes()
+    candidates = Candidates.model_validate_json(raw)
+    record = ApprovalRecord(
+        candidates_sha256=hashlib.sha256(raw).hexdigest(),
+        archetype=candidates.archetype,
+        tone_ids=candidates.tone_ids,
+    )
+    approvals = _load_approvals(approvals_path)
+    approvals.approvals.append(record)
+    approvals_path.parent.mkdir(parents=True, exist_ok=True)
+    approvals_path.write_text(approvals.model_dump_json(indent=2))
+    return record
+
+
+# ---------- 다운로드 ----------
+
+
+def _strip_urls(value: Any) -> Any:
+    # shortcut: 키 이름이 *url인 항목만 지운다,
+    # URL이 다른 키에 실리는 응답이 확인되면 값 검사로 넓힐 것
+    match value:
+        case dict():
+            return {k: _strip_urls(v) for k, v in value.items() if not k.lower().endswith("url")}
+        case list():
+            return [_strip_urls(v) for v in value]
+        case _:
+            return value
+
+
+def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
+    try:
+        resp = client.get(f"{API_BASE}{TONE_PATH.format(tone_id=tone_id)}")
+        meta = _parse(resp, ToneMeta)
+        models = {m.id: client.get(m.model_url).content for m in meta.models}
+    except StatusError as exc:
+        reason = PARTNER_ONLY if exc.status == 403 else str(exc)
+        return ItemResult(tone_id=tone_id, status="failed", reason=reason)
+    except ResponseError as exc:
+        return ItemResult(tone_id=tone_id, status="failed", reason=str(exc))
+    # 전부 받은 뒤에만 쓴다: 실패한 톤은 파일을 남기지 않는다
+    tone_dir = root / "neural-models-t3k" / str(tone_id)
+    tone_dir.mkdir(parents=True, exist_ok=True)
+    for model_id, content in models.items():
+        (tone_dir / f"{model_id}.nam").write_bytes(content)
+    tone_json = json.dumps(_strip_urls(resp.json()), ensure_ascii=False, indent=2)
+    (tone_dir / "tone.json").write_text(tone_json)
+    (tone_dir / "license.txt").write_text(meta.license)
+    return ItemResult(tone_id=tone_id, status="downloaded")
+
+
+def download(
+    client: T3kClient,
+    candidates_path: Path,
+    approvals_path: Path,
+    root: Path = DEFAULT_ROOT,
+    tone_ids: list[int] | None = None,
+) -> list[ItemResult]:
+    """승인된 후보 목록의 ID만 받는다. 승인 검사는 어떤 요청보다 먼저 한다.
+
+    톤마다 `root/neural-models-t3k/<tone_id>/`에
+    `<model_id>.nam`, `tone.json`(URL 제거), `license.txt`를 쓴다.
+    401(갱신 후)은 AuthError로 전체를 멈추고, 그 밖의 항목 실패는 failed로 남기고 계속한다.
+    """
+    digest = hashlib.sha256(candidates_path.read_bytes()).hexdigest()
+    if not approvals_path.exists():
+        raise ApprovalError(f"승인 기록 없음: {approvals_path}. 먼저 `nam-map t3k approve`")
+    records = [
+        r for r in _load_approvals(approvals_path).approvals if r.candidates_sha256 == digest
+    ]
+    if not records:
+        raise ApprovalError("이 후보 목록(sha256)에 대한 승인 없음: 승인 뒤 바뀌었거나 미승인")
+    approved = records[-1].tone_ids
+    wanted = approved if tone_ids is None else tone_ids
+    if not wanted:
+        raise ValueError("받을 tone ID가 비어 있음")
+    outside = [t for t in wanted if t not in approved]
+    if outside:
+        raise ApprovalError(f"승인 목록 밖의 ID: {outside}")
+    return [_download_tone(client, t, root) for t in wanted]
