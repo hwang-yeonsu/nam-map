@@ -37,6 +37,17 @@ def test_evaluate_measures_included_and_reports_counts(tmp_path, capsys):
     assert list(arrays) == [pipeline.S2_ARRAY]
     out = json.loads(capsys.readouterr().out)
     assert out == {"included": 1, "excluded": 1, "failed": 1, "measured": 1, "cached": 0}
+    first = pipeline.read_eval_log(store)
+    assert first["last_measuring_run"] == {
+        "elapsed_s": first["elapsed_s"],
+        "workers": 1,
+        "measured": 1,
+    }
+    # 전부 캐시인 재실행은 측정 실행 기록을 덮어쓰지 않는다
+    assert cli.main([*argv, "--workers", "2"]) == 0
+    again = pipeline.read_eval_log(store)
+    assert (again["measured"], again["workers"]) == (0, 2)
+    assert again["last_measuring_run"] == first["last_measuring_run"]
 
 
 def test_usage_error_exit_code_is_2(capsys):

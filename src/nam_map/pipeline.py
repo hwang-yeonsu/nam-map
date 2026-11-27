@@ -99,18 +99,18 @@ def evaluate(
         if r.admission.status is AdmissionStatus.FAILED
         and r.admission.reason.startswith("추론 실패")
     }
+    run = {
+        "elapsed_s": time.monotonic() - start,
+        "workers": workers,
+        "measured": sum(
+            1 for r in records if r.admission.status is AdmissionStatus.INCLUDED and not r.cached
+        ),
+    }
+    # 전부 캐시인 실행이 실제 측정 실행의 시간 기록을 지우지 않게 따로 보존한다
+    last = run if run["measured"] else read_eval_log(store).get("last_measuring_run")
     write_json_atomic(
         store.root / EVAL_LOG,
-        {
-            "inference_failures": failures,
-            "elapsed_s": time.monotonic() - start,
-            "workers": workers,
-            "measured": sum(
-                1
-                for r in records
-                if r.admission.status is AdmissionStatus.INCLUDED and not r.cached
-            ),
-        },
+        {"inference_failures": failures, **run, "last_measuring_run": last},
     )
     return records
 

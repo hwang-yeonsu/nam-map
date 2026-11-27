@@ -27,6 +27,7 @@ REPORT_KEYS = frozenset(
         "split",
         "gate0_calibration",
         "gate0_verdicts",
+        "gate0_slopes",
         "gate0_scoring",
         "qtech",
         "defects",
@@ -85,8 +86,7 @@ def collect(store: Store, band_weights: np.ndarray, defects_dir: Path) -> dict:
             "esr_files": pipeline.esr_count(profiles),
         },
         "evaluation": {
-            "elapsed_s": log.get("elapsed_s"),
-            "workers": log.get("workers"),
+            "last_measuring_run": log.get("last_measuring_run"),
             "inference_failures": len(log.get("inference_failures", {})),
         },
         "split": {
@@ -105,6 +105,16 @@ def collect(store: Store, band_weights: np.ndarray, defects_dir: Path) -> dict:
                 if p.profile_id in judg
             )
         ),
+        # 5.5~14 kHz 기울기 사분위(dB/oct): 로컬 amp_cab vs 조정용 앰프 전용
+        "gate0_slopes": {
+            name: _quantiles(
+                [pipeline.gate0_measurement(store, pid).slope_db_per_oct for pid in ids]
+            )
+            for name, ids in (
+                ("amp_cab", [p.profile_id for p in pipeline.included(profiles, "amp_cab")]),
+                ("calibration_amp", split.calibration.profile_ids),
+            )
+        },
         "gate0_scoring": verify.gate0_scoring_status(store, profiles),
         "qtech": {
             "calibration_profiles": qmeta.get("calibration_profiles"),
@@ -188,8 +198,24 @@ def _row3(d: dict) -> list[str]:
             out.append("채점 세트 소모됨 — 채점 뒤 임계값이 바뀌어 다시 계산하지 않는다")
         case _:
             out.append("예비 채점 미실행")
+    sl = d["gate0_slopes"]
+    out.append(
+        f"5.5~14 kHz 기울기 사분위(dB/oct): 로컬 amp_cab {sl['amp_cab']}, 조정용 앰프 전용 "
+        f"{sl['calibration_amp']} — amp_cab이 더 평탄하면 캐비넷 롤오프가 관측되지 않는 것이라 "
+        "라벨·캡처 방식을 사용자가 청취로 확인해야 한다(임계값은 이 결과를 보고 바꾸지 않음)"
+    )
     out.append("실제 풀리그 약 50개 채점은 사용자 수급 후")
     return out
+
+
+def _last_run(inp: dict, run: dict | None) -> str:
+    head = f"포함 {inp['included']}개 측정(현재 엔진 버전 결과), 추론 실패 {inp['failed']}"
+    if run is None:
+        return f"{head}; 측정 실행 시간 기록 없음(기록 도입 전 측정)"
+    return (
+        f"{head}; 마지막 측정 실행 {run['measured']}개, {run['elapsed_s']:.0f}s, "
+        f"워커 {run['workers']}"
+    )
 
 
 def _row12(d: dict) -> Row:
@@ -211,10 +237,12 @@ def rows(d: dict) -> list[Row]:
     review = {k: n for k, n in v.items() if k.endswith("/needs_review")}
     proxy = (
         [
-            f"대리 실측(판정 아님, 같은 앰프 모델 형제 캡처라 상한): 그룹 {p['n_groups']}개 "
+            f"대리 실측(판정 아님): 같은 gear_make+gear_model ≥ 3 그룹 {p['n_groups']}개 "
             f"(크기 {p['group_sizes']}), 기준선 {_pct(p['baseline']['rate'])}"
             f"({p['baseline']['trials']}회), 고차원 {_pct(p['high_dim']['rate'])}"
-            f"({p['high_dim']['trials']}회)"
+            f"({p['high_dim']['trials']}회)",
+            "계획은 대리 비율을 낙관적 상한으로 가정했다. 같은 모델 묶음에는 게인·노브 설정이 "
+            "다른 캡처가 섞여 톤 아키타입 대리로 맞지 않을 수 있다 — 실제 판정은 골든 지정 뒤",
         ]
         if p
         else ["대리 실측 미실행"]
@@ -306,8 +334,7 @@ def rows(d: dict) -> list[Row]:
             "실행 환경(페달 없이 WSL2)",
             user,
             [
-                f"전체 평가: 측정 {inp['included']}개, {ev['elapsed_s'] or 0:.0f}s, "
-                f"워커 {ev['workers']}",
+                _last_run(inp, ev["last_measuring_run"]),
                 (
                     f"스모크(전 하위 명령, 합성 DI): {d['smoke']['commands']}"
                     if d["smoke"]
