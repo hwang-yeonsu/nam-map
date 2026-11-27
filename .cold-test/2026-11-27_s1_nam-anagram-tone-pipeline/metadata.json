@@ -1,0 +1,14 @@
+{
+  "tool": "cold-test",
+  "mode": "embed",
+  "branch": "feature/nam-anagram-tone-pipeline",
+  "base": "main (merge-base d15649a705bbea4da91c58a81471db7873ef2db1)",
+  "scope": "git diff <merge-base>...HEAD (src/, scripts/, .claude/skills/, pyproject.toml; tests는 Phase 2에서만 열람)",
+  "requirements_source": ".amplified/2026-11-27_s1_nam-anagram-tone-pipeline.md",
+  "requirements_provenance": "[PROVIDED] = 스펙 문서에서 분해한 R1~R18, [INFERRED] = 코드에서만 추론한 I1~I4",
+  "date": "2026-11-28",
+  "output_dir": ".cold-test/2026-11-27_s1_nam-anagram-tone-pipeline/",
+  "artifacts": ["blind-review.md", "informed-review.md", "final-review.md", "suggested-tests.md", "metadata.json"],
+  "skipped": ["commit-message.md (--embed)"],
+  "notes": "Phase 1 템플릿 파일은 읽기 권한이 없어 SKILL.md에 적힌 구조를 따랐다. 문서에는 집계·코드 위치만 싣고 local/ 의 모델별 값·해시는 싣지 않는다."
+}
