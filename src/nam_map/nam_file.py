@@ -27,7 +27,7 @@ class NamFile:
     submodels: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
 
 
-def _validate_labels(labels: Mapping[str, str]) -> None:
+def validate_labels(labels: Mapping[str, str]) -> None:
     allowed = get_args(UserLabel)
     for key, value in labels.items():
         if not _SHA256.match(key) or value not in allowed:
@@ -50,7 +50,7 @@ def _group_key(path: Path, root: Path, metadata: dict[str, Any]) -> tuple[str | 
 def read_nam(path: Path, root: Path, labels: Mapping[str, str] | None = None) -> NamFile:
     """`path`를 읽어 판정한다. `root`는 스캔 루트(그룹 키 결정용), `labels`는 hash → 사용자 라벨."""
     labels = labels or {}
-    _validate_labels(labels)
+    validate_labels(labels)
     raw = path.read_bytes()
     pid = hashlib.sha256(raw).hexdigest()
 

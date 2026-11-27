@@ -22,7 +22,7 @@ from nam_map import (
     render,
     runner,
 )
-from nam_map.nam_file import NamFile, read_nam
+from nam_map.nam_file import NamFile
 from nam_map.store import Store, write_json_atomic
 
 SCORING_BASIS = "라벨 기준 잠정(엇갈림은 사용자 청취 확정 전) — 예비 실측"
@@ -273,10 +273,9 @@ def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
         )
         for g in gids:
             rankings[(name, g)] = [lb.ids[i] for i in order]
-    root = pipeline.library_dir(store)
     gains = {}
     for p in pipeline.list_profiles(store):
-        gain = read_nam(p.path, root).metadata.get("gain") if p.profile_id in lb.ids else None
+        gain = p.metadata.get("gain") if p.profile_id in lb.ids else None
         if isinstance(gain, int | float):
             gains[p.profile_id] = float(gain)
     ts = listening.make_blind_trials(

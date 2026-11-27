@@ -1,5 +1,6 @@
 """판정 조립(pipeline): 모집단 정의, 조정 입력 집합, 읽을 때마다 재계산."""
 
+import hashlib
 import json
 
 import numpy as np
@@ -91,6 +92,74 @@ def test_esr_flag_reads_training_metadata(tmp_path):
     write_nam(lib_dir, a2_dict(metadata=meta, seed=3), "t", "b.nam")
     flags = sorted(p.has_esr for p in pipeline.list_profiles(store))
     assert flags == [False, True]
+
+
+def _count_reads(monkeypatch):
+    """pipeline.read_nam이 읽은 파일 이름을 모은다."""
+    seen: list[str] = []
+    real = pipeline.read_nam
+
+    def counting(path, *a, **kw):
+        seen.append(path.name)
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(pipeline, "read_nam", counting)
+    return seen
+
+
+def test_list_profiles_does_not_reread_unchanged_files(tmp_path, monkeypatch):
+    store, entries = build_library(tmp_path)
+    seen = _count_reads(monkeypatch)
+    first = pipeline.list_profiles(store)
+    assert sorted(seen) == sorted(e.path.name for e in entries)  # 처음엔 전부 읽는다
+    seen.clear()
+    assert pipeline.list_profiles(store) == first
+    assert seen == []  # 두 번째는 stat만
+
+
+def test_list_profiles_reparses_only_the_changed_file(tmp_path, monkeypatch):
+    store, entries = build_library(tmp_path)
+    pipeline.list_profiles(store)
+    target = entries[0]
+    data = json.loads(target.path.read_text())
+    data["metadata"]["note"] = "edited"  # 크기가 바뀐다
+    target.path.write_text(json.dumps(data))
+    seen = _count_reads(monkeypatch)
+    ids = {p.profile_id for p in pipeline.list_profiles(store)}
+    assert seen == [target.path.name]
+    assert target.profile_id not in ids
+    assert hashlib.sha256(target.path.read_bytes()).hexdigest() in ids
+
+
+def test_list_profiles_applies_label_changes_without_rereading_other_files(tmp_path, monkeypatch):
+    store, entries = build_library(tmp_path)
+    pipeline.list_profiles(store)
+    pedal = by_name(entries)["pedal"]
+    store.write_state("labels", {pedal.profile_id: "amp"})
+    seen = _count_reads(monkeypatch)
+    profiles = {p.profile_id: p for p in pipeline.list_profiles(store)}
+    assert seen == [pedal.path.name]  # 라벨된 파일만 다시 판정
+    assert profiles[pedal.profile_id].admission == Admission.included("amp")
+    store.write_state("labels", {})  # 라벨을 지우면 gear_type 판정으로 돌아간다
+    back = {p.profile_id: p for p in pipeline.list_profiles(store)}
+    assert back[pedal.profile_id].admission == Admission.excluded("gear_type=pedal")
+
+
+def test_list_profiles_rejects_invalid_labels_even_when_cached(tmp_path):
+    store, entries = build_library(tmp_path)
+    pipeline.list_profiles(store)
+    store.write_state("labels", {entries[0].profile_id: "bogus"})
+    with pytest.raises(ValueError, match="labels 항목 오류"):
+        pipeline.list_profiles(store)
+
+
+def test_profile_keeps_nam_metadata(tmp_path):
+    store, entries = build_library(tmp_path)
+    for p in pipeline.list_profiles(store):
+        e = next(e for e in entries if e.profile_id == p.profile_id)
+        assert p.metadata["gear_make"] == "Acme"
+        assert p.metadata["gear_model"] == e.spec.tone
+        assert p.metadata["gear_type"] == e.spec.gear_type
 
 
 # ---- 분할 배선 ----

@@ -13,9 +13,10 @@ Gate 0 판정, σ, Q_tech는 저장하지 않고 호출할 때마다 현재 cali
 import json
 import time
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from scipy.signal import fftconvolve
@@ -23,7 +24,7 @@ from scipy.signal import fftconvolve
 from nam_map import dsp, gate0, listening, measure, qtech, runner
 from nam_map import stimuli as st
 from nam_map.models import Admission, AdmissionStatus
-from nam_map.nam_file import NamFile, read_nam
+from nam_map.nam_file import NamFile, read_nam, validate_labels
 from nam_map.split import Split, split_profiles
 from nam_map.store import Store, write_json_atomic
 
@@ -132,6 +133,7 @@ class Profile:
     group_key_is_fallback: bool
     has_esr: bool
     measured: bool
+    metadata: dict[str, Any] = field(compare=False)  # .nam metadata — 다시 파싱하지 않게 보관
 
     @property
     def label(self) -> str | None:
@@ -145,14 +147,32 @@ def library_dir(store: Store) -> Path:
     return Path(cfg["library_dir"])
 
 
+# (경로, 루트) → ((mtime_ns, size), 라벨 없이 읽은 NamFile — 가중치는 버린다).
+# shortcut: mtime·크기가 같은 채 내용만 바뀐 파일은 못 잡는다. 프로세스 안에서만 유지한다.
+_CATALOG: dict[tuple[Path, Path], tuple[tuple[int, int], NamFile]] = {}
+
+
+def _catalog_entry(path: Path, root: Path) -> NamFile:
+    st_ = path.stat()
+    sig = (st_.st_mtime_ns, st_.st_size)
+    hit = _CATALOG.get((path, root))
+    if hit is None or hit[0] != sig:
+        hit = (sig, replace(read_nam(path, root), submodels=[]))
+        _CATALOG[path, root] = hit
+    return hit[1]
+
+
 def list_profiles(store: Store) -> list[Profile]:
-    """라이브러리를 다시 읽어 현재 라벨로 판정한다. 추론 실패는 평가 기록에서 가져온다."""
+    """현재 라벨로 판정한다. 바뀐 `.nam`만 다시 읽는다. 추론 실패는 평가 기록에서 가져온다."""
     root = library_dir(store)
     labels = store.read_state("labels") or {}
+    validate_labels(labels)
     failures = read_eval_log(store).get("inference_failures", {})
     out = []
     for path in sorted(root.rglob("*.nam")):
-        nf = read_nam(path, root, labels)
+        nf = _catalog_entry(path, root)
+        if nf.profile_id in labels:  # 라벨은 gear_type보다 우선하므로 그 파일만 다시 판정한다
+            nf = read_nam(path, root, labels)
         adm = nf.admission
         included = adm.status is AdmissionStatus.INCLUDED
         measured = included and store.has_result(nf.profile_id)
@@ -168,6 +188,7 @@ def list_profiles(store: Store) -> list[Profile]:
                 group_key_is_fallback=nf.group_key_is_fallback,
                 has_esr=isinstance(training, dict) and "validation_esr" in training,
                 measured=measured,
+                metadata=nf.metadata,
             )
         )
     return out

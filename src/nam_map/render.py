@@ -104,19 +104,27 @@ def di_clip(store: Store) -> tuple[Path, str]:
     )
 
 
-def render(profile_path: Path, max_value: float, store: Store) -> RenderRecord:
+def render(
+    profile_path: Path, max_value: float, store: Store, profile_id: str | None = None
+) -> RenderRecord:
+    """`profile_id`(파일 sha256)를 아는 호출자는 넘겨라 — 캐시 히트에서 `.nam`을 읽지 않는다."""
     ir_path, ir_sha = reference_ir(store)
     di_path, di_sha = di_clip(store)
     max_value = float(max_value)
-    nf = read_nam(profile_path, profile_path.parent)
-    key = hashlib.sha256(
-        json.dumps([nf.profile_id, max_value, di_sha, ir_sha]).encode()
-    ).hexdigest()
+    nf = None
+    if profile_id is None:
+        nf = read_nam(profile_path, profile_path.parent)
+        profile_id = nf.profile_id
+    key = hashlib.sha256(json.dumps([profile_id, max_value, di_sha, ir_sha]).encode()).hexdigest()
     out_dir = store.root / RENDER_DIR
     wav, meta = out_dir / f"{key}.wav", out_dir / f"{key}.json"
     if meta.exists() and wav.exists():
         return RenderRecord.model_validate_json(meta.read_text())
 
+    if nf is None:
+        nf = read_nam(profile_path, profile_path.parent)
+        if nf.profile_id != profile_id:
+            raise ValueError(f"프로파일 파일이 바뀌었다(sha256 불일치): {profile_path}")
     if not nf.submodels:
         raise ValueError(f"렌더 불가({profile_path}): {nf.admission.reason}")
     models = dict(nf.submodels)

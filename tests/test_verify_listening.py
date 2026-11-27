@@ -94,6 +94,21 @@ def test_blind_make_and_grade_records(lib, monkeypatch):
     assert status.value == "통과"
 
 
+def test_blind_make_reads_gain_from_catalog_not_nam_files(lib, monkeypatch):
+    import nam_map.nam_file as nam_file_mod
+
+    store, _ = lib
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    expected = verify.blind_make(store, "baseline", 5, W)
+
+    def boom(*a, **kw):
+        raise AssertionError("카탈로그 밖에서 .nam을 다시 읽었다")
+
+    for mod in (nam_file_mod, pipeline, recommend, verify):
+        monkeypatch.setattr(mod, "read_nam", boom, raising=False)
+    assert verify.blind_make(store, "baseline", 5, W) == expected
+
+
 def test_blind_grade_without_trials_is_error(lib):
     store, _ = lib
     with pytest.raises(FileNotFoundError):

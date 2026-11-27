@@ -29,6 +29,23 @@ def test_zscore_library_has_zero_mean_unit_std_and_constant_column_is_zero():
     np.testing.assert_allclose(np.delete(z, 3, axis=1).std(axis=0), 1, rtol=1e-12)
 
 
+def test_constant_library_column_is_zero_for_any_query_value():
+    """표준편차 0인 열은 정보가 없다 — 질의 값이 달라도 z = 0이고 거리에 영향이 없다."""
+    c = LIN.start + 1  # ΔEQ 피팅 경로(선형 블록)도 지난다
+    high, base = HIGH.copy(), BASE.copy()
+    high[:, c] = 5.0
+    base[:, 2] = -1.0
+    sp = matching.Space.fit(high, base, W)
+    q_high, q_base = high[0].copy(), base[0].copy()
+    q_high[c], q_base[2] = 99.0, 99.0
+    assert sp.z_high(q_high)[c] == 0
+    assert sp.z_base(q_base)[2] == 0
+    assert sp.baseline(q_base, base[1:3])[0] == pytest.approx(sp.baseline(base[0], base[1:3])[0])
+    d, _, _ = sp.high(q_high, high[1:3])
+    d0, _, _ = sp.high(high[0], high[1:3])
+    assert d == pytest.approx(d0, rel=1e-6)
+
+
 def test_baseline_distance_is_weighted_euclidean_on_zscores(space):
     x, goldens = BASE[0], BASE[1:3]
     d, br = space.baseline(x, goldens)

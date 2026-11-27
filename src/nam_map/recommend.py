@@ -6,6 +6,8 @@
 - 대리 실측: 같은 gear_make+gear_model 캡처 ≥ 3인 묶음 — 대부분 한 톤의 형제라 상한이다.
 """
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -13,7 +15,6 @@ import numpy as np
 
 from nam_map import archetypes, listening, matching, pipeline
 from nam_map.models import Recommendation, VerificationResult
-from nam_map.nam_file import read_nam
 from nam_map.store import Store
 
 METHODS = ("baseline", "high_dim")
@@ -108,8 +109,31 @@ def recommend(store: Store, name: str, band_weights: np.ndarray) -> dict:
     return {"archetype": name, "reference_goldens": golden_ids, "methods": methods}
 
 
+_HIDDEN_CACHE: dict[str, dict[str, dict]] = {}  # 프로세스 안에서만 유지(입력 해시 → 결과)
+_HIDDEN_CACHE_MAX = 8
+
+
+def _hidden_key(lb: Library, groups: Mapping[str, Sequence[str]]) -> str:
+    """결과를 정하는 입력 전부: 라이브러리 특징·대역 가중(prec_lin_w에 들어 있다)·골든 묶음."""
+    h = hashlib.sha256()
+    for a in (lb.high, lb.base, lb.space.prec_lin_w):
+        h.update(np.ascontiguousarray(a).tobytes())
+    h.update(json.dumps([lb.ids, {k: list(v) for k, v in groups.items()}]).encode())
+    return h.hexdigest()
+
+
 def hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str, dict]:
-    """방식별 {"trials", "hits", "rate", "dropped_goldens"}. 골든 < 2인 묶음은 건너뛴다.
+    """방식별 {"trials", "hits", "rate", "dropped_goldens"}. 입력이 같으면 다시 계산하지 않는다."""
+    key = _hidden_key(lb, groups)
+    if key not in _HIDDEN_CACHE:
+        if len(_HIDDEN_CACHE) >= _HIDDEN_CACHE_MAX:
+            _HIDDEN_CACHE.pop(next(iter(_HIDDEN_CACHE)))
+        _HIDDEN_CACHE[key] = _hidden_golden(lb, groups)
+    return {m: dict(r) for m, r in _HIDDEN_CACHE[key].items()}
+
+
+def _hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str, dict]:
+    """골든 < 2인 묶음은 건너뛴다.
 
     지정 뒤 라이브러리에서 빠진 골든(재라벨·Gate 0 결정·재조정)은 시행에서 빼고 개수를 남긴다 —
     한 아키타입의 낡은 골든이 다른 아키타입의 추천·검증까지 멈추지 않게 하려는 것이다.
@@ -140,12 +164,11 @@ def hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str,
 
 def proxy_groups(store: Store, lb: Library) -> dict[str, list[str]]:
     """대리 아키타입: 라이브러리에서 gear_make+gear_model 캡처가 PROXY_MIN개 이상인 묶음."""
-    root = pipeline.library_dir(store)
     ids = set(lb.ids)
     groups: dict[str, list[str]] = {}
     for p in pipeline.list_profiles(store):
         if p.profile_id in ids:
-            m = read_nam(p.path, root).metadata
+            m = p.metadata
             key = f"{m.get('gear_make', '')} {m.get('gear_model', '')}".strip()
             groups.setdefault(key, []).append(p.profile_id)
     return {k: sorted(v) for k, v in sorted(groups.items()) if len(v) >= PROXY_MIN}

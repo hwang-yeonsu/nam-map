@@ -196,6 +196,23 @@ def test_cache_hit_skips_model(store, ready, profile, calls):
     assert second == first
 
 
+def test_cache_hit_with_known_profile_id_does_not_reread_nam(store, ready, profile, monkeypatch):
+    import nam_map.render as render_mod
+
+    first = render_profile(profile, 1.0, store)
+
+    def boom(*a, **kw):
+        raise AssertionError(".nam을 다시 읽었다")
+
+    monkeypatch.setattr(render_mod, "read_nam", boom)
+    assert render_profile(profile, 1.0, store, profile_id=_sha(profile)) == first
+
+
+def test_render_with_stale_profile_id_errors_on_cache_miss(store, ready, profile):
+    with pytest.raises(ValueError, match="바뀌었다"):
+        render_profile(profile, 1.0, store, profile_id="0" * 64)
+
+
 def test_ir_at_other_sample_rate_is_resampled(store, tmp_path, profile):
     di = _write_wav(tmp_path / "di.wav", _di())
     ir_441 = _ir(n=4410)

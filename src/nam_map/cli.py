@@ -28,7 +28,7 @@ from nam_map import (
     web,
 )
 from nam_map.models import AdmissionStatus
-from nam_map.nam_file import _validate_labels
+from nam_map.nam_file import validate_labels
 from nam_map.store import Store
 
 EXIT_ERROR, EXIT_GOLDEN_REQUIRED = 1, 3
@@ -165,7 +165,7 @@ def cmd_report(a, store: Store) -> None:
 
 def cmd_label(a, store: Store) -> None:
     labels = {**(store.read_state("labels") or {}), a.profile_id: a.label}
-    _validate_labels(labels)
+    validate_labels(labels)
     store.write_state("labels", labels)
     _print({a.profile_id: a.label})
 

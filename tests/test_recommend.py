@@ -142,6 +142,100 @@ def test_hidden_golden_leave_one_out_counts(lib):
         assert res[method]["rate"] == 1.0
 
 
+@pytest.fixture
+def loo_calls(monkeypatch):
+    """숨긴 골든 계산(eq=False 순위)만 센다. 캐시는 테스트마다 비운다."""
+    monkeypatch.setattr(recommend, "_HIDDEN_CACHE", {})
+    n = {"loo": 0}
+    real = recommend.ranked
+
+    def counting(lb, golden_ids, pool, method, eq=True):
+        n["loo"] += not eq
+        return real(lb, golden_ids, pool, method, eq)
+
+    monkeypatch.setattr(recommend, "ranked", counting)
+    return n
+
+
+def _two_tone_groups(store, entries):
+    tones = sorted({e.spec.tone for e in entries if e.spec.gear_type == "amp"})
+    return {t: _tone_members(store, entries, t)[:2] for t in tones[:2]}
+
+
+def test_hidden_golden_is_computed_once_for_same_inputs(lib, loo_calls):
+    store, entries = lib
+    lb = recommend.load_library(store, W)
+    groups = _two_tone_groups(store, entries)
+    first = recommend.hidden_golden(lb, groups)
+    n = loo_calls["loo"]
+    assert n == len(recommend.METHODS) * sum(len(v) for v in groups.values())
+    second = recommend.hidden_golden(recommend.load_library(store, W), groups)
+    assert second == first
+    assert loo_calls["loo"] == n
+
+
+def test_hidden_golden_cache_returns_copies(lib, loo_calls):
+    store, entries = lib
+    lb = recommend.load_library(store, W)
+    groups = _two_tone_groups(store, entries)
+    first = recommend.hidden_golden(lb, groups)
+    want = {m: dict(v) for m, v in first.items()}
+    first["baseline"]["hits"] = -1
+    assert recommend.hidden_golden(lb, groups) == want
+
+
+def test_hidden_golden_recomputes_when_goldens_or_weights_change(lib, loo_calls):
+    store, entries = lib
+    lb = recommend.load_library(store, W)
+    groups = _two_tone_groups(store, entries)
+    recommend.hidden_golden(lb, groups)
+    n = loo_calls["loo"]
+    one_tone = dict(list(groups.items())[:1])
+    recommend.hidden_golden(lb, one_tone)  # 골든 구성이 다르다
+    assert loo_calls["loo"] > n
+    n = loo_calls["loo"]
+    other_w = recommend.load_library(store, W[::-1].copy())  # 대역 가중이 다르다
+    recommend.hidden_golden(other_w, groups)
+    assert loo_calls["loo"] > n
+
+
+def test_hidden_golden_recomputes_when_library_changes(lib, loo_calls):
+    store, entries = lib
+    groups = _two_tone_groups(store, entries)
+    recommend.hidden_golden(recommend.load_library(store, W), groups)
+    n = loo_calls["loo"]
+    ids = set(_pass_ids(store))
+    drop = next(
+        e.profile_id
+        for e in entries
+        if e.spec.tone not in groups and e.spec.gear_type == "amp" and e.profile_id in ids
+    )
+    store.write_state("labels", {drop: "pedal"})  # 라이브러리에서 한 개가 빠진다
+    try:
+        recommend.hidden_golden(recommend.load_library(store, W), groups)
+    finally:
+        store.write_state("labels", {})
+    assert loo_calls["loo"] > n
+
+
+def test_recommend_twice_reuses_hidden_golden_and_gives_same_result(lib, loo_calls):
+    store, entries = lib
+    tone = next(e.spec.tone for e in entries if e.spec.gear_type == "amp")
+    goldens = _tone_members(store, entries, tone)[:2]
+    for g in goldens:
+        archetypes.set_golden(store, "Blues_EoB_Vocal", g)
+    try:
+        first = recommend.recommend(store, "Blues_EoB_Vocal", W)
+        n = loo_calls["loo"]
+        assert n == len(recommend.METHODS) * len(goldens)
+        second = recommend.recommend(store, "Blues_EoB_Vocal", W)
+    finally:
+        for g in goldens:
+            archetypes.remove_golden(store, "Blues_EoB_Vocal", g)
+    assert loo_calls["loo"] == n
+    assert second == first
+
+
 def test_proxy_groups_are_gear_model_with_at_least_three(lib):
     store, entries = lib
     lb = recommend.load_library(store, W)
@@ -152,6 +246,26 @@ def test_proxy_groups_are_gear_model_with_at_least_three(lib):
         if e.profile_id in ids:
             by_tone.setdefault(f"Acme {e.spec.tone}", []).append(e.profile_id)
     assert groups == {k: sorted(v) for k, v in by_tone.items() if len(v) >= 3}
+
+
+def _forbid_nam_reads(monkeypatch):
+    """카탈로그에 이미 있는 .nam은 어느 모듈에서도 다시 파싱하면 안 된다."""
+    import nam_map.nam_file as nam_file_mod
+    from nam_map import verify
+
+    def boom(*a, **kw):
+        raise AssertionError("카탈로그 밖에서 .nam을 다시 읽었다")
+
+    for mod in (nam_file_mod, pipeline, recommend, verify):
+        monkeypatch.setattr(mod, "read_nam", boom, raising=False)
+
+
+def test_proxy_groups_use_catalog_metadata_not_rereads(lib, monkeypatch):
+    store, _ = lib
+    lb = recommend.load_library(store, W)
+    expected = recommend.proxy_groups(store, lb)
+    _forbid_nam_reads(monkeypatch)
+    assert recommend.proxy_groups(store, lb) == expected
 
 
 def test_verdicts_need_ten_trials(lib):

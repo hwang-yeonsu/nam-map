@@ -200,7 +200,7 @@ class App:
         by_id = {p.profile_id: p for p in pipeline.list_profiles(self.store)}
         if pid not in by_id:
             raise HttpError(HTTPStatus.NOT_FOUND, f"없는 프로파일: {pid}")
-        rec = render.render(by_id[pid].path, 1.0, self.store)
+        rec = render.render(by_id[pid].path, 1.0, self.store, profile_id=pid)
         listening.append_listening(
             self.store, "play", {"profile_id": pid, "ir_sha256": rec.ir_sha256}
         )
