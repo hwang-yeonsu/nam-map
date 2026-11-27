@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,9 @@ import numpy as np
 ENGINE_VERSION = "1"
 STATE_NAMES = frozenset({"config", "archetypes", "labels", "approvals", "listening", "consumed"})
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# 상태 파일 읽기-수정-쓰기를 한 프로세스의 스레드끼리 직렬화한다(ThreadingHTTPServer).
+# shortcut: 프로세스 사이(CLI와 서버 동시 실행)는 막지 못한다, 필요해지면 파일 잠금으로 바꾼다.
+STATE_LOCK = threading.RLock()
 _CALIBRATION_NAME = re.compile(r"^[a-z0-9_]+$")
 
 
@@ -78,7 +82,8 @@ class Store:
             {"engine_version": ENGINE_VERSION, "scalars": scalars},
         )
 
-    def load_result(self, profile_id: str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    def load_scalars(self, profile_id: str) -> dict[str, Any]:
+        """스칼라만 읽는다 — 프로파일당 ~1 MB인 배열(npz)은 열지 않는다."""
         _check_pid(profile_id)
         json_path = self.results_dir / f"{profile_id}.json"
         meta = _read_json(json_path)
@@ -88,9 +93,13 @@ class Store:
             raise ValueError(
                 f"엔진 버전 불일치: 저장 {meta['engine_version']} ≠ 현재 {ENGINE_VERSION}"
             )
+        return meta["scalars"]
+
+    def load_result(self, profile_id: str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+        scalars = self.load_scalars(profile_id)
         with np.load(self.results_dir / f"{profile_id}.npz") as z:
             arrays = {k: z[k] for k in z.files}
-        return meta["scalars"], arrays
+        return scalars, arrays
 
     def _state_path(self, name: str) -> Path:
         if name not in STATE_NAMES:

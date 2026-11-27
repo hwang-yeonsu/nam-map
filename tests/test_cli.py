@@ -56,6 +56,11 @@ def test_usage_error_exit_code_is_2(capsys):
     assert e.value.code == 2
 
 
+def test_oserror_is_a_domain_error_exit_1(tmp_path, capsys):
+    assert cli.main(["--root", str(tmp_path), "set-di", str(tmp_path)]) == 1  # 디렉터리를 파일로
+    assert "오류" in capsys.readouterr().err
+
+
 def test_domain_error_exit_code_is_1_with_message(tmp_path, capsys):
     assert cli.main(["--root", str(tmp_path), "gate0", "calibrate"]) == 1
     assert "evaluate" in capsys.readouterr().err

@@ -324,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
     except recommend.GoldenRequired as e:
         print(f"{e} — `nam-map archetype golden <아키타입> <hash>`로 지정할 것", file=sys.stderr)
         return EXIT_GOLDEN_REQUIRED
-    except (ValueError, FileNotFoundError, gate0.ScoringSetConsumed, t3k.T3kError) as e:
+    except (ValueError, OSError, gate0.ScoringSetConsumed, t3k.T3kError) as e:
         print(f"오류: {e}", file=sys.stderr)
         return EXIT_ERROR
     return 0

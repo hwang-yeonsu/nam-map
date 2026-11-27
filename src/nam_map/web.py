@@ -9,7 +9,7 @@ import html
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
 
@@ -103,7 +103,7 @@ class App:
         lb = recommend.load_library(self.store, self.w)
         opts = "".join(f"<option>{_e(a.name)}</option>" for a in archetypes.load(self.store))
         arch = "".join(
-            f'<li><a href="/recommend?archetype={_e(a.name)}">{_e(a.name)}</a> — '
+            f'<li><a href="/recommend?archetype={_e(quote(a.name, safe=""))}">{_e(a.name)}</a> — '
             f"{_e(a.description)} (골든 {len(a.goldens)})</li>"
             for a in archetypes.load(self.store)
         )
@@ -207,12 +207,16 @@ class App:
         return rec.path.read_bytes()
 
     def blind_audio(self, q: dict) -> bytes:
-        t = _pick(verify.load_blind(self.store, _one(q, "method")).trials, _int(q, "trial"))
+        ts = verify.load_blind(self.store, _one(q, "method"))
+        # 시행 생성 뒤 IR·DI가 바뀌면 재생하지 않는다(기록된 IR = 들은 IR)
+        verify.require_trial_inputs(self.store, ts)
+        t = _pick(ts.trials, _int(q, "trial"))
         if _one(q, "option") == "golden":
             return self._wav(t.golden)
         return self._wav(_pick(t.options, _int(q, "option")))
 
     def qtech_audio(self, q: dict) -> bytes:
+        verify.require_qtech_sample_input(self.store)
         return self._wav(_pick(verify.load_qtech_sample(self.store), _int(q, "index")))
 
 
@@ -301,12 +305,16 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
             if not self._trusted():
                 return self._send(403, "text/plain; charset=utf-8", b"forbidden")
             u = urlsplit(self.path)
-            n = int(self.headers.get("Content-Length", 0))
-            form = parse_qs(self.rfile.read(n).decode())
             if u.path in posts:
-                self._dispatch(lambda: posts[u.path](form), "text/html; charset=utf-8")
+                self._dispatch(lambda: posts[u.path](self._form()), "text/html; charset=utf-8")
             else:
                 self._send(404, "text/plain; charset=utf-8", b"not found")
+
+        def _form(self) -> dict:
+            length = self.headers.get("Content-Length", "0")
+            if not length.isdigit():
+                raise HttpError(HTTPStatus.BAD_REQUEST, f"Content-Length는 0 이상 정수: {length!r}")
+            return parse_qs(self.rfile.read(int(length)).decode())
 
         def log_message(self, *args) -> None:
             pass

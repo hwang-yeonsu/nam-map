@@ -85,6 +85,42 @@ def test_row1_status_follows_defect_regression(built, monkeypatch, overall, want
     assert rows[1] == want
 
 
+@pytest.mark.parametrize("override", [{"n_missing": 1}, {"half": "calibration"}])
+def test_row1_is_not_passed_on_partial_or_calibration_half(built, monkeypatch, override):
+    store, _, tmp = built
+    monkeypatch.setattr(verify, "defect_rates", lambda s, d: {**_full_rates(), **override})
+    rows = dict(_rows(report.render(report.collect(store, W, tmp / "defects"))))
+    assert rows[1] == VerificationStatus.FAILED.value
+
+
+def test_row1_evidence_names_the_half_that_was_measured(built, monkeypatch):
+    store, _, tmp = built
+    monkeypatch.setattr(
+        verify, "defect_rates", lambda s, d: {**_full_rates(), "half": "calibration"}
+    )
+    section = report.render(report.collect(store, W, tmp / "defects")).split("### 1.")[1]
+    section = section.split("### 2.")[0]
+    assert section.split("\n- ")[1].startswith("조정용 앰프 전용 Gate 0 pass 3개(2톤)")
+
+
+def test_row8_reports_cab_labelled_files_and_their_gate0_verdicts(built):
+    store, _, tmp = built
+    data = report.collect(store, W, tmp / "defects")
+    n = sum(c for k, c in data["gate0_verdicts"].items() if k.startswith("amp_cab/"))
+    section = report.render(data).split("### 8.")[1].split("### 9.")[0]
+    assert n > 0
+    assert f"amp_cab 라벨 {n}개" in section
+
+
+def test_every_test_file_cited_as_evidence_exists(built):
+    store, _, tmp = built
+    md = report.render(report.collect(store, W, tmp / "defects"))
+    cited = set(re.findall(r"test_\w+\.py", md))
+    tests_dir = Path(__file__).parent
+    assert len(cited) > 0
+    assert [n for n in sorted(cited) if not (tests_dir / n).is_file()] == []
+
+
 def _full_rates():
     return {
         "regression_overall": 1.0,

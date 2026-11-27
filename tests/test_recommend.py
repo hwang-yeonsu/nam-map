@@ -308,6 +308,17 @@ def test_proxy_groups_use_catalog_metadata_not_rereads(lib, monkeypatch):
     assert recommend.proxy_groups(store, lb) == expected
 
 
+def test_hidden_golden_counts_a_miss_when_the_hidden_one_is_far(lib):
+    store, entries = lib
+    lb = recommend.load_library(store, W)
+    tones = sorted({e.spec.tone for e in entries if e.spec.gear_type == "amp"})
+    a = _tone_members(store, entries, tones[0])[0]
+    b = _tone_members(store, entries, tones[-1])[0]
+    res = recommend.hidden_golden(lb, {"mixed": [a, b]})  # 서로 다른 톤 → 숨긴 쪽이 상위 5 밖
+    for method in recommend.METHODS:
+        assert (res[method]["trials"], res[method]["hits"], res[method]["rate"]) == (2, 0, 0.0)
+
+
 def test_verdicts_need_ten_trials(lib):
     store, _ = lib
     v = recommend.verdicts({"baseline": {"trials": 4, "hits": 4, "rate": 1.0}}, store)

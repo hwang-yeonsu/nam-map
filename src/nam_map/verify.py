@@ -188,7 +188,7 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
     kinds = {v.name: v.kind for v in defects.VARIANTS}
     present = [pid for pid in saved["profile_ids"] if results.has_result(pid)]
     for pid in present:
-        r = results.load_result(pid)[0]
+        r = results.load_scalars(pid)
         q0 = qtech.score(r["base"], cal).log_q
         for name, kind in kinds.items():
             hits[kind].append(qtech.score(r["variants"][name], cal).log_q < q0)
@@ -248,7 +248,17 @@ def read_proxy(store: Store) -> dict | None:
 def _blind_path(store: Store, method: str) -> Path:
     if method not in recommend.METHODS:
         raise ValueError(f"방식은 {recommend.METHODS} 중 하나: {method!r}")
-    return store.state_dir / f"blind_{method}.json"
+    return listening.blind_path(store, method)
+
+
+def require_trial_inputs(store: Store, ts: listening.BlindTrialSet) -> None:
+    """재생·답·채점은 시행을 만들 때의 기준 IR·DI로만 한다 — 기록된 IR이 실제 재생과 같아야 한다."""
+    _, ir_sha = render.reference_ir(store)
+    _, di_sha = render.di_clip(store)
+    if ir_sha != ts.ir_sha256:
+        raise ValueError("기준 IR이 시행 생성 뒤 바뀌었다 — `verify blind-make`를 다시 실행할 것")
+    if di_sha != ts.di_sha256:
+        raise ValueError("DI가 시행 생성 뒤 바뀌었다 — `verify blind-make`를 다시 실행할 것")
 
 
 def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
@@ -264,7 +274,8 @@ def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
     _, ir_sha = render.reference_ir(store)
     _, di_sha = render.di_clip(store)
     rankings = {}
-    for name, gids in _golden_groups(store).items():
+    usable, _ = recommend.usable_goldens(lb, _golden_groups(store))
+    for name, gids in usable.items():
         if not gids:
             continue
         drop = set(lb.index(gids))
@@ -298,6 +309,7 @@ def blind_answers(store: Store, method: str) -> list[str]:
 def blind_answer(store: Store, method: str, trial: int, choice: int):
     """화면에서 시행 하나의 답(보기 0~2)을 순서대로 받는다. 10번째면 채점해 기록한 뒤 저장한다."""
     ts, done = load_blind(store, method), blind_answers(store, method)
+    require_trial_inputs(store, ts)
     if trial != len(done) or not 0 <= choice < len(ts.trials[0].options):
         raise ValueError(f"시행 {trial}/보기 {choice}: 다음 시행은 {len(done)}")
     done = [*done, ts.trials[trial].options[choice]]
@@ -314,8 +326,15 @@ def load_blind(store: Store, method: str) -> listening.BlindTrialSet:
 
 
 def blind_grade(store: Store, method: str, answers: Sequence[str]) -> listening.BlindGrade:
-    grade = listening.grade_blind(load_blind(store, method), answers)
-    listening.append_listening(store, "blind_grade", grade.model_dump(mode="json"))
+    ts = load_blind(store, method)
+    require_trial_inputs(store, ts)
+    grade = listening.grade_blind(ts, answers)
+    # 채점은 이 시행 파일에 묶는다 — 시행을 다시 만들면 이전 채점은 추천 검증에서 빠진다
+    record = {
+        **grade.model_dump(mode="json"),
+        "trials_sha256": listening.blind_trials_sha256(store, method),
+    }
+    listening.append_listening(store, "blind_grade", record)
     return grade
 
 
@@ -327,26 +346,44 @@ def qtech_sample(store: Store, seed: int) -> list[str]:
     sample = listening.qtech_listening_sample(
         {p: s[pipeline.RANK_MV].q for p, s in scores.items()}, seed
     )
-    write_json_atomic(store.state_dir / QTECH_SAMPLE, {"seed": seed, "profile_ids": sample})
+    _, ir_sha = render.reference_ir(store)
+    write_json_atomic(
+        store.state_dir / QTECH_SAMPLE, {"seed": seed, "profile_ids": sample, "ir_sha256": ir_sha}
+    )
     return sample
 
 
-def load_qtech_sample(store: Store) -> list[str]:
+def _qtech_sample_file(store: Store) -> dict:
     path = store.state_dir / QTECH_SAMPLE
     if not path.exists():
         raise FileNotFoundError("Q_tech 청취 표본 없음 — `nam-map verify spearman --sample` 먼저")
-    return json.loads(path.read_text())["profile_ids"]
+    return json.loads(path.read_text())
+
+
+def load_qtech_sample(store: Store) -> list[str]:
+    return _qtech_sample_file(store)["profile_ids"]
+
+
+def require_qtech_sample_input(store: Store) -> str:
+    """청취는 표본을 만들 때의 기준 IR로만 한다. 현재 기준 IR sha256을 돌려준다."""
+    _, ir_sha = render.reference_ir(store)
+    if _qtech_sample_file(store).get("ir_sha256") != ir_sha:
+        raise ValueError(
+            "기준 IR이 표본 생성 뒤 바뀌었다(또는 기록이 없다) — "
+            "`verify spearman --sample`을 다시 실행할 것"
+        )
+    return ir_sha
 
 
 def qtech_spearman(store: Store, ranks: Sequence[int]) -> float:
     """사용자 순위(1 = 최고, 표본 순서) ↔ Q_tech Spearman. 순위는 부호를 뒤집어 방향을 맞춘다."""
     sample = load_qtech_sample(store)
+    ir_sha = require_qtech_sample_input(store)
     if sorted(ranks) != list(range(1, len(sample) + 1)):
         raise ValueError(f"순위는 1~{len(sample)}의 순열이어야 한다: {list(ranks)}")
     scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
     q = [scores[p][pipeline.RANK_MV].q for p in sample]
     rho = listening.spearman(q, [-r for r in ranks])
-    _, ir_sha = render.reference_ir(store)
     listening.append_listening(
         store, "qtech_spearman", {"rho": rho, "n": len(sample), "ir_sha256": ir_sha}
     )

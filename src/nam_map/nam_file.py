@@ -51,7 +51,11 @@ def read_nam(path: Path, root: Path, labels: Mapping[str, str] | None = None) ->
     """`path`를 읽어 판정한다. `root`는 스캔 루트(그룹 키 결정용), `labels`는 hash → 사용자 라벨."""
     labels = labels or {}
     validate_labels(labels)
-    raw = path.read_bytes()
+    try:
+        raw = path.read_bytes()
+    except OSError as e:  # 권한 없음·디렉터리: 내용 해시를 못 구하니 경로 해시를 ID로 쓴다
+        pid = hashlib.sha256(str(path).encode()).hexdigest()
+        return NamFile(path, pid, Admission.failed(f"읽기 실패: {type(e).__name__}: {e}"))
     pid = hashlib.sha256(raw).hexdigest()
 
     def failed(reason: str) -> NamFile:

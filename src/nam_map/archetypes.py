@@ -3,11 +3,26 @@
 골든은 사용자가 기준 IR로 듣고 정한다. 지정 시점의 기준 IR sha256을 함께 기록한다.
 """
 
+from collections.abc import Callable
+from functools import wraps
+
 from pydantic import TypeAdapter
 
 from nam_map import pipeline, render
 from nam_map.models import Archetype, Golden
-from nam_map.store import Store
+from nam_map.store import STATE_LOCK, Store
+
+
+def _locked[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """읽고-고쳐-쓰는 갱신을 스레드끼리 직렬화한다."""
+
+    @wraps(fn)
+    def inner(*args: P.args, **kwargs: P.kwargs) -> R:
+        with STATE_LOCK:
+            return fn(*args, **kwargs)
+
+    return inner
+
 
 _SEEDS = (
     (
@@ -68,6 +83,7 @@ def _replace(store: Store, name: str, new: Archetype) -> None:
     _save(store, items)
 
 
+@_locked
 def add(store: Store, name: str, description: str) -> None:
     items = load(store)
     if name in {a.name for a in items}:
@@ -75,10 +91,12 @@ def add(store: Store, name: str, description: str) -> None:
     _save(store, [*items, Archetype(name=name, description=description)])
 
 
+@_locked
 def edit(store: Store, name: str, description: str) -> None:
     _replace(store, name, get(store, name).model_copy(update={"description": description}))
 
 
+@_locked
 def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0) -> None:
     a = get(store, name)
     _, ir_sha = render.reference_ir(store)
@@ -94,6 +112,7 @@ def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0)
     _replace(store, name, a.model_copy(update={"goldens": [*a.goldens, g]}))
 
 
+@_locked
 def remove_golden(store: Store, name: str, profile_id: str) -> None:
     a = get(store, name)
     kept = [g for g in a.goldens if g.profile_id != profile_id]

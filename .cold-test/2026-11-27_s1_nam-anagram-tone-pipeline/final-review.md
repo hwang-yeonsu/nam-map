@@ -102,3 +102,23 @@
 | **B-14** 거의 상수인 특징열 z-score 증폭 | 측정 수식 변경은 `ENGINE_VERSION` 올림과 428개 재측정을 요구 |
 | **I-2** `models.Approval` 등 미사용 모델, `nam_file.py` 낡은 주석 | 지침상 무관한 죽은 코드는 지우지 않고 언급만 |
 | 이전 리뷰의 구조·스타일 항목(ARCH-1 모듈 분리, BP-*, SEC-4 헤더, UI-1, PERF-7~9, SEC-10 로그인 타임아웃 등) | 요구사항·테스트 매트릭스 밖. 이 라운드의 종료 조건 밖이므로 추적 이슈로 이월 |
+
+## 수정 결과 (커밋 `fix: nam-anagram-tone-pipeline qa`)
+
+모든 Action Item을 TDD(실패 테스트 25건을 먼저 확인 → 수정 → green)로 반영했다.
+
+| # | 반영 내용 |
+|---|---|
+| A1 | `read_nam`: `OSError` → `failed("읽기 실패: …")`(ID는 경로 해시). `evaluate_batch`: 워커 수만큼만 제출하고, 풀이 깨지면(`BrokenExecutor`) 그 창만 `failed("워커 비정상 종료…")`로 기록한 뒤 새 풀에서 이어간다. 결과 pickle 실패 등 그 밖의 `Future` 예외도 그 파일만 실패. 평가 기록(`inference_failures`)이 새 사유 접두사도 남긴다 |
+| A2 | `T3kClient.get`: 5xx·전송 오류를 `RETRY_BACKOFF_S × 2^n`로 최대 3회 재시도(요청마다 제한기 통과), 계속되면 `NetworkError`(URL 없이 예외 종류만). `_download_tone`은 `NetworkError`도 그 항목만 실패로 기록. 5xx 즉시 실패를 고정했던 기존 테스트 케이스는 스펙에 맞춰 새 테스트로 교체 |
+| A3 | 행 1: `half == "scoring"` ∧ `n_missing == 0`일 때만 PASS, 근거는 실제 절반 이름과 "합격 근거 아님" 사유 |
+| A4 | 블라인드 채점 기록에 시행 파일 지문(`trials_sha256`)을 묶고 추천 검증(`_blind_passes`)은 현재 시행의 채점만 쓴다. `blind_answer`·`blind_grade`·웹 재생은 시행 생성 때의 기준 IR·DI와 같을 때만 허용. Q_tech 표본에 IR sha256을 기록하고 Spearman 채점·웹 재생이 일치를 확인 |
+| A5 | `STATE_LOCK`(RLock)으로 `append_listening`과 아키타입 갱신(add/edit/set_golden/remove_golden)을 직렬화 |
+| A6 | `recommend.usable_goldens`를 `_hidden_golden`과 `blind_make`가 공유 |
+| A7 | `Store.load_scalars` 추가, `rank_measurement`·`qtech_scores`·`defect_rates`를 전환 |
+| A8 | 숨긴 골든 미스 케이스 테스트(기존 코드가 이미 충족 — 단언만 추가) |
+| A9 | 행 8 근거에 `amp_cab 라벨 N개: Gate 0 판정 {...}` 추가, 추적 중인 `reports/2026-11-28_phase1-measurement.md` 재생성(집계 한 줄 추가, 행 1~16 상태 변화 없음) |
+| A10 | 리포트가 인용한 테스트 파일이 존재하는지 확인하는 메타 테스트 |
+| A11 | `cli.main`이 `OSError` 처리, 웹 `Content-Length` 오류는 400, 아키타입 링크 URL 인코딩 |
+
+같은 클래스의 공통 뿌리: (가) 항목 단위 실패 격리 — A1·A2·A11, (나) 파생 검증 상태를 입력에 묶기 — A3·A4·A6, (다) 상태 RMW 직렬화 — A5.

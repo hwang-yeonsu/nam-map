@@ -4,7 +4,7 @@ import json
 import pytest
 from fixtures import a2_dict, wavenet_submodel, write_nam
 
-from nam_map.models import Admission
+from nam_map.models import Admission, AdmissionStatus
 from nam_map.nam_file import read_nam
 
 AMP_META = {"gear_type": "amp", "gear_make": "Acme", "gear_model": "Test 100"}
@@ -161,3 +161,12 @@ def test_invalid_labels_raise(tmp_path, labels):
     path = write_nam(tmp_path, _a2())
     with pytest.raises(ValueError, match="labels"):
         read_nam(path, root=tmp_path, labels=labels)
+
+
+def test_directory_named_like_nam_is_failed_not_exception(tmp_path):
+    d = tmp_path / "tone" / "dir.nam"
+    d.mkdir(parents=True)
+    nf = read_nam(d, tmp_path)
+    assert nf.admission.status is AdmissionStatus.FAILED
+    assert nf.admission.reason.startswith("읽기 실패: IsADirectoryError")
+    assert nf.profile_id == hashlib.sha256(str(d).encode()).hexdigest()  # 내용을 못 읽어 경로 해시

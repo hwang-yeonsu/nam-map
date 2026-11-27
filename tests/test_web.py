@@ -1,5 +1,6 @@
 """로컬 화면(계획 3.9): 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천·블라인드·Q_tech 청취."""
 
+import http.client
 import threading
 import urllib.error
 import urllib.parse
@@ -221,6 +222,47 @@ def _make_blind(store, tmp_path, monkeypatch, seed=2):
         lambda lb, g: {m: {"trials": 10, "hits": 10, "rate": 1.0} for m in recommend.METHODS},
     )
     return verify.blind_make(store, "baseline", seed, W)
+
+
+def test_blind_audio_is_409_after_reference_ir_changed(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _make_blind(store, tmp_path, monkeypatch)
+    other = tmp_path / "ir2.wav"
+    sf.write(other, np.r_[0.5, np.zeros(99)].astype(np.float32), 48000)
+    render.set_reference_ir(store, other)
+    status, _, body = _get(f"{base}/blind-audio?method=baseline&trial=0&option=0")
+    assert status == 409
+    assert "기준 IR" in body.decode()
+    assert store.read_state("listening") is None  # 재생 기록도 남지 않았다
+
+
+def test_qtech_audio_is_409_after_reference_ir_changed(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    verify.qtech_sample(store, seed=1)
+    other = tmp_path / "ir2.wav"
+    sf.write(other, np.r_[0.5, np.zeros(99)].astype(np.float32), 48000)
+    render.set_reference_ir(store, other)
+    status, _, body = _get(f"{base}/qtech-audio?index=0")
+    assert status == 409
+    assert "기준 IR" in body.decode()
+
+
+def test_malformed_content_length_is_400(app):
+    conn = http.client.HTTPConnection("127.0.0.1", int(app[2].rsplit(":", 1)[1]))
+    conn.putrequest("POST", "/golden")
+    conn.putheader("Content-Length", "abc")
+    conn.endheaders()
+    resp = conn.getresponse()
+    assert (resp.status, "Content-Length" in resp.read().decode()) == (400, True)
+    conn.close()
+
+
+def test_archetype_link_is_url_encoded(app):
+    store, _, base, _ = app
+    archetypes.add(store, "A B&C", "x")
+    html = _get(base + "/archetypes")[2].decode()
+    assert '<a href="/recommend?archetype=A%20B%26C">A B&amp;C</a>' in html
 
 
 def test_new_blind_set_resets_answers(app, monkeypatch):

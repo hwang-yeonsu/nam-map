@@ -107,6 +107,28 @@ def _count_reads(monkeypatch):
     return seen
 
 
+def test_list_profiles_reports_an_unreadable_path_as_failed(tmp_path):
+    store, entries = build_library(tmp_path)
+    (tmp_path / "lib" / "x" / "dir.nam").mkdir(parents=True)
+    by_path = {p.path.name: p for p in pipeline.list_profiles(store)}
+    assert by_path["dir.nam"].admission.status is AdmissionStatus.FAILED
+    assert by_path["dir.nam"].admission.reason.startswith("읽기 실패: IsADirectoryError")
+    assert len(by_path) == len(entries) + 1
+
+
+def test_qtech_scores_work_without_the_array_files(tmp_path):
+    store, _ = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    profiles = pipeline.list_profiles(store)
+    want = pipeline.qtech_scores(store, profiles)
+    arrays = list(store.results_dir.glob("*.npz"))
+    for p in arrays:
+        p.unlink()
+    assert len(arrays) > 0
+    assert pipeline.qtech_scores(store, profiles) == want
+
+
 def test_list_profiles_does_not_reread_unchanged_files(tmp_path, monkeypatch):
     store, entries = build_library(tmp_path)
     seen = _count_reads(monkeypatch)

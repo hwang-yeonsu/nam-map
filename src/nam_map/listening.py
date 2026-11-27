@@ -3,10 +3,12 @@
 계획은 이 기능을 `verify.py`에 두었으나, 동시 작업 충돌을 피하려 이 모듈로 나눴다.
 """
 
+import hashlib
 import random
 import re
 from collections.abc import Mapping, Sequence
 from math import isfinite
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -14,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from scipy.stats import spearmanr
 
 from nam_map.models import Sha256, VerificationResult, VerificationStatus
-from nam_map.store import Store
+from nam_map.store import STATE_LOCK, Store
 
 N_TRIALS = 10
 PASS_MIN = 7  # 블라인드 합격: 10회 중 7회 이상 추천을 고름
@@ -212,6 +214,16 @@ def recommendation_verdict(
     return result(VerificationStatus.PASSED, f"통과: {auto}, {blind}")
 
 
+def blind_path(store: Store, method: str) -> Path:
+    return store.state_dir / f"blind_{method}.json"
+
+
+def blind_trials_sha256(store: Store, method: str) -> str | None:
+    """현재 블라인드 시행 파일의 지문. 시행이 없으면 None. 채점 기록은 이 지문에 묶인다."""
+    path = blind_path(store, method)
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
 def append_listening(store: Store, kind: str, record: Mapping[str, Any]) -> None:
     """state `listening.json`(목록)에 `{"kind": kind, **record}`를 덧붙인다. ir_sha256 필수."""
     sha = record.get("ir_sha256")
@@ -219,6 +231,7 @@ def append_listening(store: Store, kind: str, record: Mapping[str, Any]) -> None
         raise ValueError(f"listening 기록에는 유효한 ir_sha256이 필요하다: {sha!r}")
     if not kind:
         raise ValueError("kind가 비어 있다")
-    store.write_state(
-        "listening", [*(store.read_state("listening") or []), {"kind": kind, **record}]
-    )
+    with STATE_LOCK:
+        store.write_state(
+            "listening", [*(store.read_state("listening") or []), {"kind": kind, **record}]
+        )

@@ -98,7 +98,7 @@ def evaluate(
         r.file.profile_id: r.admission.reason
         for r in records
         if r.admission.status is AdmissionStatus.FAILED
-        and r.admission.reason.startswith("추론 실패")
+        and r.admission.reason.startswith(runner.MEASURE_FAILURE_PREFIXES)
     }
     run = {
         "elapsed_s": time.monotonic() - start,
@@ -220,7 +220,7 @@ def tone_count(profiles: Sequence[Profile], ids) -> int:
 
 
 def rank_measurement(store: Store, profile_id: str) -> dict:
-    return store.load_result(profile_id)[0]["submodels"][RANK_MV]
+    return store.load_scalars(profile_id)["submodels"][RANK_MV]
 
 
 def gate0_measurement(store: Store, profile_id: str) -> gate0.Gate0Measurement:
@@ -388,7 +388,7 @@ def qtech_scores(
     for pid, d in j.items():
         if d.verdict != "pass":
             continue
-        subs = store.load_result(pid)[0]["submodels"]
+        subs = store.load_scalars(pid)["submodels"]
         out[pid] = {mv: qtech.score(m["qtech"], cal) for mv, m in subs.items()}
     return out
 

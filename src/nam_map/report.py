@@ -155,16 +155,27 @@ def _row1(d: dict) -> Row:
     title = "Q_tech 자동 회귀 ≥ 95%"
     if r is None:
         return Row(1, title, FAIL, ["결함 회귀 미실행(`nam-map defects run`)"])
-    ok = r["regression_overall"] >= 0.95
+    # 조정용 절반은 Q_tech 조정에 쓴 표본이고 누락이 있으면 일부만 잰 비율이다 — 합격 근거가 아니다
+    full = r["half"] == "scoring" and r["n_missing"] == 0
+    ok = full and r["regression_overall"] >= 0.95
+    half = "채점용" if r["half"] == "scoring" else "조정용"
     return Row(
         1,
         title,
         PASS if ok else FAIL,
         [
-            f"채점용 앰프 전용 Gate 0 pass {r['n_profiles']}개({r['n_tones']}톤) × 변형 "
+            f"{half} 앰프 전용 Gate 0 pass {r['n_profiles']}개({r['n_tones']}톤) × 변형 "
             f"{r['n_variants']}개, 누락 {r['n_missing']}: 전체 {_pct(r['regression_overall'])}"
             f" (에일리어싱 {_pct(r['regression_alias'])}, 링잉 {_pct(r['regression_ring'])}, "
             f"게이트 {_pct(r['regression_gate'])})",
+            *(
+                []
+                if full
+                else [
+                    "합격 근거 아님: 채점용 절반(`defects run --half scoring`)을 누락 없이 "
+                    "측정해야 한다"
+                ]
+            ),
             "무력화 검출 테스트: 지표 하나를 상수로 바꾸면 그 결함 회귀율 < 95%"
             "(tests/test_measure.py)",
             "이 회귀는 '코드가 결함에 반응한다'를 보일 뿐, Q_tech 타당성은 "
@@ -239,6 +250,15 @@ def _row12(d: dict) -> Row:
     return Row(12, "추천 결과 형식", PASS if ok else FAIL, ev)
 
 
+def _cab_evidence(verdicts: dict[str, int]) -> str:
+    """amp_cab 라벨은 Gate 0 채점용으로 측정한다 — 점수·순위에서 빠지는 경로를 건수로 보인다."""
+    cab = {k.split("/", 1)[1]: n for k, n in verdicts.items() if k.startswith("amp_cab/")}
+    return (
+        f"amp_cab 라벨 {sum(cab.values())}개: Gate 0 판정 {cab}. 'cab'은 점수·순위·톤 맵에서 "
+        "빠지고, 'needs_review'는 사용자 청취 결정 전까지 빠진다"
+    )
+
+
 def rows(d: dict) -> list[Row]:
     inp, ev, p, h = d["inputs"], d["evaluation"], d["proxy"], d["hidden"]
     v = d["gate0_verdicts"]
@@ -304,6 +324,7 @@ def rows(d: dict) -> list[Row]:
             [
                 f"로컬 {inp['files']}개: 포함 {inp['included']} {inp['included_labels']}, "
                 f"제외 {inp['excluded']} {inp['excluded_reasons']}, 실패 {inp['failed']}",
+                _cab_evidence(v),
             ],
         ),
         Row(

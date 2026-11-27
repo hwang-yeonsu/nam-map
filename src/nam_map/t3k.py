@@ -34,6 +34,8 @@ TONE_PATH = "/api/v1/tones/{tone_id}"  # 가정(문서 미확인)
 RATE_LIMIT_MAX = 90  # 공식 한도 100/분보다 여유를 둔다
 RATE_LIMIT_WINDOW_S = 60.0
 MAX_429_RETRIES = 3
+MAX_ERROR_RETRIES = 3  # 5xx·전송 오류. 대기는 RETRY_BACKOFF_S × 2^n
+RETRY_BACKOFF_S = 2.0
 MAX_CANDIDATES = 20
 MAX_PAGE_SIZE = 25
 PARTNER_ONLY = "파트너 전용"
@@ -58,6 +60,10 @@ class AuthError(T3kError):
 
 class ResponseError(T3kError):
     """응답 본문이 기대한 형식이 아니다."""
+
+
+class NetworkError(T3kError):
+    """재시도해도 전송 오류(타임아웃·연결 실패)가 계속된다."""
 
 
 class StatusError(T3kError):
@@ -303,13 +309,25 @@ class T3kClient:
             "client_id": self._client_id,
         }
         self._limiter.acquire()
-        self._token = _token_from(self._http.post(TOKEN_URL, data=data), self._token_path)
+        try:
+            resp = self._http.post(TOKEN_URL, data=data)
+        except httpx.TransportError as exc:
+            raise NetworkError(f"전송 오류: {type(exc).__name__}") from None
+        self._token = _token_from(resp, self._token_path)
 
     def get(self, url: str, params: dict[str, str] | None = None) -> httpx.Response:
         refreshed = False
-        retries = 0
+        retries = errors = 0
         while True:
-            resp = self._send(url, params)
+            try:
+                resp = self._send(url, params)
+            except httpx.TransportError as exc:
+                # 메시지에 URL(서명 포함)이 들어가지 않게 예외 종류만 남긴다
+                if errors >= MAX_ERROR_RETRIES:
+                    raise NetworkError(f"전송 오류: {type(exc).__name__}") from None
+                self._sleep(RETRY_BACKOFF_S * 2**errors)
+                errors += 1
+                continue
             match resp.status_code:
                 case 401 if not refreshed:
                     self._refresh()
@@ -321,6 +339,9 @@ class T3kClient:
                     retries += 1
                 case 429:
                     raise StatusError(429, "요청 한도 초과(429)")
+                case status if status >= 500 and errors < MAX_ERROR_RETRIES:
+                    self._sleep(RETRY_BACKOFF_S * 2**errors)
+                    errors += 1
                 # 3xx도 실패로 본다: 리디렉트를 따라가면 빈 본문을 모델로 저장할 수 있다
                 case status if status >= 300:
                     raise StatusError(status)
@@ -402,7 +423,7 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
     except StatusError as exc:
         reason = PARTNER_ONLY if exc.status == 403 else str(exc)
         return ItemResult(tone_id=tone_id, status="failed", reason=reason)
-    except ResponseError as exc:
+    except (ResponseError, NetworkError) as exc:
         return ItemResult(tone_id=tone_id, status="failed", reason=str(exc))
     # 전부 받은 뒤에만 쓴다: 실패한 톤은 파일을 남기지 않는다
     tone_dir = root / "neural-models-t3k" / str(tone_id)

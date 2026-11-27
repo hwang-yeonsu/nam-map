@@ -624,7 +624,6 @@ def test_malformed_tone_meta_fails_item_with_explicit_reason(
 @pytest.mark.parametrize(
     ("response", "reason"),
     [
-        (httpx.Response(500), "HTTP 500"),
         (httpx.Response(302, headers={"Location": "https://cdn.example.test/x"}), "HTTP 302"),
         (
             httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
@@ -655,6 +654,111 @@ def test_other_failures_fail_only_that_item(
     ]
     assert clock.sleeps == []
     assert files_under(root) == expected_files([101, 103])
+
+
+def raising(api: FakeApi, path: str, exc_type: type[httpx.TransportError], times: int) -> Handler:
+    """실제 httpx처럼 전송 오류는 응답이 아니라 예외로 낸다."""
+    left = {"n": times}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == path and left["n"] > 0:
+            left["n"] -= 1
+            raise exc_type("boom", request=request)
+        return api(request)
+
+    return handler
+
+
+def backoffs(n: int) -> list[float]:
+    return [t3k.RETRY_BACKOFF_S * 2**i for i in range(n)]
+
+
+def test_transport_error_is_retried_with_backoff_then_succeeds(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    clock = FakeClock()
+    client, rec = make_client(
+        raising(FakeApi(TONES), "/api/v1/tones/102", httpx.ConnectTimeout, 2), token_path, clock
+    )
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [t3k.ItemResult(tone_id=t, status="downloaded") for t in TONES]
+    assert clock.sleeps == backoffs(2)
+    assert rec.paths.count("/api/v1/tones/102") == 3
+    assert files_under(root) == expected_files(list(TONES))
+
+
+def test_persistent_transport_error_fails_only_that_item(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    clock = FakeClock()
+    client, rec = make_client(
+        raising(FakeApi(TONES), "/api/v1/tones/102", httpx.ReadTimeout, 99), token_path, clock
+    )
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason="전송 오류: ReadTimeout"),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert rec.paths.count("/api/v1/tones/102") == t3k.MAX_ERROR_RETRIES + 1
+    assert clock.sleeps == backoffs(t3k.MAX_ERROR_RETRIES)
+    assert files_under(root) == expected_files([101, 103])
+
+
+def test_5xx_is_retried_then_succeeds(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/models/1021/download"] = [httpx.Response(503), httpx.Response(500)]
+    clock = FakeClock()
+    client, _ = make_client(api, token_path, clock)
+
+    results = t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k")
+
+    assert results == [t3k.ItemResult(tone_id=t, status="downloaded") for t in TONES]
+    assert clock.sleeps == backoffs(2)
+
+
+def test_persistent_5xx_fails_only_that_item_with_the_status(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/models/1021/download"] = [httpx.Response(503)] * (
+        t3k.MAX_ERROR_RETRIES + 1
+    )
+    clock = FakeClock()
+    client, _ = make_client(api, token_path, clock)
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason="HTTP 503"),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert clock.sleeps == backoffs(t3k.MAX_ERROR_RETRIES)
+    assert files_under(root) == expected_files([101, 103])
+
+
+def test_client_get_gives_up_with_network_error_after_max_retries(token_path: Path) -> None:
+    clock = FakeClock()
+    client, rec = make_client(
+        raising(FakeApi(TONES), t3k.SEARCH_PATH, httpx.ConnectError, 99), token_path, clock
+    )
+    with pytest.raises(t3k.NetworkError, match="ConnectError"):
+        client.get(f"{API}{t3k.SEARCH_PATH}")
+    assert len(rec.requests) == t3k.MAX_ERROR_RETRIES + 1
 
 
 def test_download_empty_tone_ids_raises_with_zero_requests(

@@ -105,6 +105,21 @@ def test_calibration_round_trip_and_name_validation(tmp_path):
         s.write_calibration("../gate0", {})
 
 
+def test_load_scalars_does_not_read_the_arrays(tmp_path):
+    s = Store(root=tmp_path)
+    s.save_result(PID, {"x": 1}, _arrays())
+    (s.results_dir / f"{PID}.npz").unlink()
+    assert s.load_scalars(PID) == {"x": 1}
+
+
+def test_load_scalars_rejects_other_engine_version(tmp_path, monkeypatch):
+    s = Store(root=tmp_path)
+    s.save_result(PID, {"x": 1}, {})
+    monkeypatch.setattr(store_mod, "ENGINE_VERSION", "other")
+    with pytest.raises(ValueError, match="엔진 버전"):
+        s.load_scalars(PID)
+
+
 def test_failed_json_write_keeps_previous_file(tmp_path):
     s = Store(root=tmp_path)
     s.write_state("config", {"a": 1})

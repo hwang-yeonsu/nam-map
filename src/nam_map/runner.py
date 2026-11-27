@@ -2,8 +2,15 @@
 
 import multiprocessing
 import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    BrokenExecutor,
+    Future,
+    ProcessPoolExecutor,
+    wait,
+)
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -18,6 +25,12 @@ from nam_map.store import Store
 
 DEFAULT_WORKERS = 12
 HEARTBEAT_S = 60.0
+WORKER_DIED = (
+    "워커 비정상 종료(메모리 부족 등) — 같은 창의 파일 중 하나가 원인일 수 있다. "
+    "다시 실행하면 재시도한다"
+)
+# 측정 단계 실패 사유의 접두사. 평가 기록(`inference_failures`)에 남기는 대상이다.
+MEASURE_FAILURE_PREFIXES = ("추론 실패", "워커 비정상 종료")
 
 # 포함 판정을 받은 파일 하나를 측정한다: (스칼라, 배열).
 # 워커에서 돌므로 pickle 가능한 최상위 함수(또는 그 partial)여야 한다.
@@ -91,29 +104,55 @@ def evaluate_batch(
     start = time.monotonic()
     next_beat = start + heartbeat_s
     n_done = n_failed = 0
+
+    def finish(i: int, nf: NamFile, out: Any) -> None:
+        nonlocal n_done, n_failed
+        n_done += 1
+        if isinstance(out, str):
+            n_failed += 1
+            records[i] = replace(records[i], admission=Admission.failed(out))
+        else:
+            store.save_result(nf.profile_id, *out)
+
     # fork는 부모가 이미 torch를 쓴 뒤라 멈출 수 있어 spawn을 쓴다
     ctx = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(min(workers, len(todo)), ctx, _init_worker) as pool:
-        pending: dict[Future, tuple[int, NamFile]] = {
-            pool.submit(_measure_one, measure, nf): (i, nf) for i, nf in todo
-        }
-        while pending:
-            timeout = max(0.0, next_beat - time.monotonic())
-            done, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
-            for fut in done:
-                i, nf = pending.pop(fut)
-                out = fut.result()
-                n_done += 1
-                if isinstance(out, str):
-                    n_failed += 1
-                    records[i] = replace(records[i], admission=Admission.failed(out))
-                else:
-                    store.save_result(nf.profile_id, *out)
-            if time.monotonic() >= next_beat:
-                print(
-                    f"[heartbeat] {time.monotonic() - start:.0f}s elapsed, "
-                    f"측정 {n_done}/{len(todo)}, 실패 {n_failed}",
-                    flush=True,
-                )
-                next_beat = time.monotonic() + heartbeat_s
+    queue = deque(todo)
+    while queue:
+        broken = False
+        n_workers = min(workers, len(queue))
+        with ProcessPoolExecutor(n_workers, ctx, _init_worker) as pool:
+            # 워커 수만큼만 제출한다: 워커가 죽으면 그 창만 의심 대상, 나머지는 새 풀에서 잇는다
+            pending: dict[Future, tuple[int, NamFile]] = {}
+            while (queue or pending) and not broken:
+                while queue and len(pending) < n_workers:
+                    i, nf = queue.popleft()
+                    try:
+                        pending[pool.submit(_measure_one, measure, nf)] = (i, nf)
+                    except BrokenExecutor:  # 결과를 처리하는 사이 다른 워커가 죽었다
+                        broken = True
+                        if pending:
+                            queue.appendleft((i, nf))  # 이 파일은 죄가 없다 — 새 풀에서 다시
+                        else:
+                            finish(i, nf, WORKER_DIED)  # 풀이 시작부터 깨졌다: 무한 반복 방지
+                        break
+                timeout = max(0.0, next_beat - time.monotonic())
+                done, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    i, nf = pending.pop(fut)
+                    try:
+                        out = fut.result()
+                    except BrokenExecutor:
+                        broken, out = True, WORKER_DIED
+                    except Exception as e:  # 결과 pickle 실패 등: 그 파일만 실패
+                        out = f"추론 실패: {type(e).__name__}: {e}"
+                    finish(i, nf, out)
+                if time.monotonic() >= next_beat:
+                    print(
+                        f"[heartbeat] {time.monotonic() - start:.0f}s elapsed, "
+                        f"측정 {n_done}/{len(todo)}, 실패 {n_failed}",
+                        flush=True,
+                    )
+                    next_beat = time.monotonic() + heartbeat_s
+            for i, nf in pending.values():  # 깨진 풀의 같은 창
+                finish(i, nf, WORKER_DIED)
     return records

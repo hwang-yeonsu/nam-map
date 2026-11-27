@@ -1,4 +1,5 @@
 import hashlib
+import os
 import uuid
 from functools import partial
 from pathlib import Path
@@ -8,7 +9,7 @@ import pytest
 import torch
 from fixtures import a2_dict, wavenet_submodel, write_nam
 
-from nam_map.models import Admission
+from nam_map.models import Admission, AdmissionStatus
 from nam_map.nam_file import NamFile
 from nam_map.runner import evaluate_batch, load_submodel, run, run_stimuli
 from nam_map.store import Store
@@ -174,6 +175,48 @@ def test_evaluate_batch_prints_heartbeat(tmp_path, capsys):
     beats = [ln for ln in lines if ln.startswith("[heartbeat]")]
     assert len(beats) >= 1
     assert beats[-1].endswith(f"측정 {len(paths)}/{len(paths)}, 실패 0")
+
+
+def _measure_or_die(marker_dir: Path, nf: NamFile):
+    if nf.path.name == "die.nam":
+        os._exit(1)  # OOM·세그폴트처럼 예외 없이 프로세스가 사라진다
+    return _measure(marker_dir, nf)
+
+
+def test_worker_death_fails_only_its_window_and_batch_finishes(tmp_path):
+    lib_root, markers = tmp_path / "lib", tmp_path / "markers"
+    markers.mkdir()
+    paths = [
+        write_nam(lib_root, a2_dict(metadata=AMP_META, seed=s), tone_id=f"t{s}", name=f"{n}.nam")
+        for s, n in enumerate(["a", "die", "z"])
+    ]
+    store = Store(root=tmp_path / "local")
+    recs = _by_name(
+        evaluate_batch(paths, lib_root, store, partial(_measure_or_die, markers), workers=1)
+    )
+    assert recs["die"].admission.status is AdmissionStatus.FAILED
+    assert recs["die"].admission.reason.startswith("워커 비정상 종료")
+    assert [store.has_result(recs[n].file.profile_id) for n in ("a", "die", "z")] == [
+        True,
+        False,
+        True,
+    ]
+    assert [recs[n].admission.status for n in ("a", "z")] == [AdmissionStatus.INCLUDED] * 2
+
+
+def test_unreadable_path_is_failed_and_the_rest_are_measured(tmp_path):
+    lib_root, markers = tmp_path / "lib", tmp_path / "markers"
+    markers.mkdir()
+    bad = lib_root / "t0" / "bad.nam"
+    bad.mkdir(parents=True)  # rglob("*.nam")이 디렉터리도 돌려준다
+    good = write_nam(lib_root, a2_dict(metadata=AMP_META), tone_id="t1", name="good.nam")
+    store = Store(root=tmp_path / "local")
+    recs = _by_name(
+        evaluate_batch([bad, good], lib_root, store, partial(_measure, markers), workers=1)
+    )
+    assert recs["bad"].admission.status is AdmissionStatus.FAILED
+    assert recs["bad"].admission.reason.startswith("읽기 실패: IsADirectoryError")
+    assert store.has_result(recs["good"].file.profile_id) is True
 
 
 def test_evaluate_batch_rejects_zero_workers(tmp_path):

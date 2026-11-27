@@ -77,6 +77,7 @@
 ### 8. 입력 범위 제외(사유) — 통과
 
 - 로컬 428개: 포함 253 {'amp': 237, 'amp_cab': 16}, 제외 175 {'gear_type=pedal': 165, 'gear_type=studio': 10}, 실패 0
+- amp_cab 라벨 16개: Gate 0 판정 {'needs_review': 16}. 'cab'은 점수·순위·톤 맵에서 빠지고, 'needs_review'는 사용자 청취 결정 전까지 빠진다
 
 ### 9. 실패 처리 — 통과
 

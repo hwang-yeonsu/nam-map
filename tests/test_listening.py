@@ -1,4 +1,5 @@
 import hashlib
+import threading
 from collections import Counter
 
 import numpy as np
@@ -279,6 +280,23 @@ def test_append_listening_keeps_ir_sha256_on_every_record(tmp_path):
     assert [r["kind"] for r in saved] == ["blind_trials", "blind_grade"]
     assert [r["ir_sha256"] for r in saved] == [IR, IR]
     assert saved[0] == {"kind": "blind_trials", **ts.model_dump(mode="json")}
+
+
+def test_append_listening_loses_no_record_under_threads(tmp_path):
+    store = Store(root=tmp_path / "local")
+    n_threads, per = 8, 15
+
+    def work(k: int) -> None:
+        for j in range(per):
+            append_listening(store, "play", {"ir_sha256": IR, "k": k, "j": j})
+
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(n_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    got = sorted((r["k"], r["j"]) for r in store.read_state("listening"))
+    assert got == sorted((k, j) for k in range(n_threads) for j in range(per))
 
 
 @pytest.mark.parametrize("record", [{"rho": 0.5}, {"ir_sha256": "xyz"}])

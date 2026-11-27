@@ -8,6 +8,7 @@ import soundfile as sf
 from pipeline_fixtures import build_library, write_gate0_thresholds
 
 from nam_map import archetypes, pipeline, recommend, render, verify
+from nam_map.models import VerificationStatus
 
 W = np.linspace(0.1, 1.0, 32)
 
@@ -107,6 +108,77 @@ def test_blind_make_reads_gain_from_catalog_not_nam_files(lib, monkeypatch):
     for mod in (nam_file_mod, pipeline, recommend, verify):
         monkeypatch.setattr(mod, "read_nam", boom, raising=False)
     assert verify.blind_make(store, "baseline", 5, W) == expected
+
+
+def _set_other_ir(store, tmp_path):
+    other = tmp_path / "ir2.wav"
+    sf.write(other, np.r_[0.5, np.zeros(99)].astype(np.float32), 48000)
+    render.set_reference_ir(store, other)
+
+
+def test_new_trial_set_voids_earlier_blind_grade(lib, monkeypatch):
+    store, _ = lib
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    ts = verify.blind_make(store, "baseline", 5, W)
+    verify.blind_grade(store, "baseline", [t.recommendation for t in ts.trials])
+    hidden = _fake_hidden(10, 0.7)(None, None)
+    assert recommend.verdicts(hidden, store)["baseline"].status is VerificationStatus.PASSED
+    verify.blind_make(store, "baseline", 6, W)  # 다른 시행 → 이전 grade는 이 시행의 것이 아니다
+    assert recommend.verdicts(hidden, store)["baseline"].status is VerificationStatus.NEEDS_USER
+
+
+def test_same_seed_remake_keeps_the_grade(lib, monkeypatch):
+    store, _ = lib
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    ts = verify.blind_make(store, "baseline", 5, W)
+    verify.blind_grade(store, "baseline", [t.recommendation for t in ts.trials])
+    verify.blind_make(store, "baseline", 5, W)  # 같은 시행(바이트 동일)
+    hidden = _fake_hidden(10, 0.7)(None, None)
+    assert recommend.verdicts(hidden, store)["baseline"].status is VerificationStatus.PASSED
+
+
+def test_blind_answer_refuses_after_reference_ir_changed(lib, tmp_path, monkeypatch):
+    store, _ = lib
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    verify.blind_make(store, "baseline", 5, W)
+    _set_other_ir(store, tmp_path)
+    with pytest.raises(ValueError, match="기준 IR"):
+        verify.blind_answer(store, "baseline", 0, 0)
+    assert verify.blind_answers(store, "baseline") == []
+
+
+def test_blind_grade_refuses_after_di_changed(lib, tmp_path, monkeypatch):
+    store, _ = lib
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    ts = verify.blind_make(store, "baseline", 5, W)
+    other = tmp_path / "di2.wav"
+    sf.write(other, (0.2 * np.sin(np.arange(4800) / 7)).astype(np.float32), 48000)
+    render.set_di(store, other)
+    with pytest.raises(ValueError, match="DI"):
+        verify.blind_grade(store, "baseline", [t.recommendation for t in ts.trials])
+    assert [r for r in store.read_state("listening") or [] if r["kind"] == "blind_grade"] == []
+
+
+def test_spearman_refuses_after_reference_ir_changed(lib, tmp_path):
+    store, _ = lib
+    sample = verify.qtech_sample(store, seed=3)
+    _set_other_ir(store, tmp_path)
+    with pytest.raises(ValueError, match="기준 IR"):
+        verify.qtech_spearman(store, list(range(1, len(sample) + 1)))
+    assert [r for r in store.read_state("listening") or [] if r["kind"] == "qtech_spearman"] == []
+
+
+def test_blind_make_ignores_goldens_that_left_the_library(lib, monkeypatch):
+    store, goldens = lib
+    lb = recommend.load_library(store, W)
+    group = {p.profile_id: p.group_key for p in pipeline.list_profiles(store)}
+    others = [i for i in lb.ids if group[i] != group[goldens[0]]][:2]
+    for g in others:
+        archetypes.set_golden(store, "Vintage_Plexi_Roar", g)
+    store.write_state("labels", {others[0]: "pedal"})  # 지정 뒤 라이브러리에서 빠짐
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    ts = verify.blind_make(store, "baseline", 5, W)
+    assert {t.golden for t in ts.trials} == {*goldens, others[1]}  # 낡은 골든 others[0]은 빠진다
 
 
 def test_blind_grade_without_trials_is_error(lib):

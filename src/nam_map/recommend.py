@@ -135,15 +135,23 @@ def hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str,
         return {m: dict(r) for m, r in _HIDDEN_CACHE[key].items()}
 
 
-def _hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str, dict]:
-    """골든 < 2인 묶음은 건너뛴다.
+def usable_goldens(
+    lb: Library, groups: Mapping[str, Sequence[str]]
+) -> tuple[dict[str, list[str]], int]:
+    """지정 뒤 라이브러리에서 빠진 골든(재라벨·Gate 0 결정·재조정)을 뺀 묶음과 뺀 개수.
 
-    지정 뒤 라이브러리에서 빠진 골든(재라벨·Gate 0 결정·재조정)은 시행에서 빼고 개수를 남긴다 —
-    한 아키타입의 낡은 골든이 다른 아키타입의 추천·검증까지 멈추지 않게 하려는 것이다.
+    한 아키타입의 낡은 골든이 다른 아키타입의 검증·시행 생성까지 멈추지 않게 하려는 것이다.
+    (그 아키타입 자신의 추천은 `Library.index`가 에러로 멈춘다.)
     """
     known = set(lb.ids)
     valid = {k: [g for g in v if g in known] for k, v in groups.items()}
     dropped = sum(len(v) for v in groups.values()) - sum(len(v) for v in valid.values())
+    return valid, dropped
+
+
+def _hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str, dict]:
+    """골든 < 2인 묶음은 건너뛴다. 낡은 골든은 시행에서 빼고 개수를 남긴다(`usable_goldens`)."""
+    valid, dropped = usable_goldens(lb, groups)
     out = {}
     for method in METHODS:
         hits = []
@@ -178,10 +186,15 @@ def proxy_groups(store: Store, lb: Library) -> dict[str, list[str]]:
 
 
 def _blind_passes(store: Store, method: str) -> int | None:
+    """현재 시행 파일에 대한 마지막 채점의 정답 수. 다른 시행·지문 없는 옛 기록은 무시한다."""
+    current = listening.blind_trials_sha256(store, method)
     grades = [
         r
         for r in store.read_state("listening") or []
-        if r["kind"] == "blind_grade" and r["method"] == method
+        if r["kind"] == "blind_grade"
+        and r["method"] == method
+        and current is not None
+        and r.get("trials_sha256") == current
     ]
     return grades[-1]["n_correct"] if grades else None
 
