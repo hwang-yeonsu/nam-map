@@ -201,6 +201,27 @@ def test_gate0_judgments_recompute_when_calibration_changes(tmp_path):
     assert pipeline.gate0_judgments(store, profiles)[e.profile_id].verdict == "pass"
 
 
+def test_user_gate0_decision_resolves_only_needs_review(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    names = by_name(entries)
+    near, hit = names["cal-near"].profile_id, names["cab-hit"].profile_id
+    ir = "c" * 64
+    pipeline.decide_gate0(store, near, "pass", ir)
+    pipeline.decide_gate0(store, near, "cab", ir)  # 마지막 결정이 남는다
+    with pytest.raises(ValueError, match="needs_review"):
+        pipeline.decide_gate0(store, hit, "pass", ir)
+    with pytest.raises(ValueError):
+        pipeline.decide_gate0(store, near, "maybe", ir)
+    j = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
+    assert (j[near].verdict, j[hit].verdict) == ("cab", "cab")
+    rec = store.read_state("listening")
+    assert [(r["kind"], r["profile_id"], r["decision"], r["ir_sha256"]) for r in rec] == [
+        ("gate0_decision", near, "pass", ir),
+        ("gate0_decision", near, "cab", ir),
+    ]
+
+
 def test_gate0_judgments_cover_included_labels(tmp_path):
     store, entries = build_library(tmp_path)
     write_gate0_thresholds(store)

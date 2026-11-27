@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import fftconvolve
 
-from nam_map import dsp, gate0, measure, qtech, runner
+from nam_map import dsp, gate0, listening, measure, qtech, runner
 from nam_map import stimuli as st
 from nam_map.models import Admission, AdmissionStatus
 from nam_map.nam_file import NamFile, read_nam
@@ -270,14 +270,48 @@ def thresholds_fingerprint(th: gate0.Gate0Thresholds) -> str:
     return gate0.fingerprint(asdict(th))
 
 
-def gate0_judgments(store: Store, profiles: Sequence[Profile]) -> dict[str, gate0.Gate0Decision]:
-    """포함·측정된 amp/amp_cab 프로파일의 층층이 판정. 현재 calibration으로 매번 계산."""
+def _signal_judgments(store: Store, profiles: Sequence[Profile]) -> dict[str, gate0.Gate0Decision]:
     th = gate0_thresholds(store)
     return {
         p.profile_id: gate0.judge(p.label, gate0_measurement(store, p.profile_id), th)
         for p in included(profiles)
         if p.measured
     }
+
+
+def gate0_decisions(store: Store) -> dict[str, str]:
+    """사용자 청취 결정(마지막 것): profile_id → "pass" | "cab"."""
+    return {
+        r["profile_id"]: r["decision"]
+        for r in store.read_state("listening") or []
+        if r["kind"] == "gate0_decision"
+    }
+
+
+def decide_gate0(store: Store, profile_id: str, decision: str, ir_sha256: str) -> None:
+    """needs_review 항목을 사용자가 기준 IR로 듣고 pass/cab으로 정한다(계획 3.3)."""
+    if decision not in ("pass", "cab"):
+        raise ValueError(f"결정은 pass|cab: {decision!r}")
+    j = _signal_judgments(store, list_profiles(store)).get(profile_id)
+    if j is None or j.verdict != "needs_review":
+        raise ValueError(f"Gate 0 needs_review 항목이 아니다: {profile_id}")
+    listening.append_listening(
+        store,
+        "gate0_decision",
+        {"profile_id": profile_id, "decision": decision, "ir_sha256": ir_sha256},
+    )
+
+
+def gate0_judgments(store: Store, profiles: Sequence[Profile]) -> dict[str, gate0.Gate0Decision]:
+    """포함·측정된 amp/amp_cab 프로파일의 층층이 판정. 현재 calibration으로 매번 계산.
+
+    신호 판정이 needs_review이고 사용자 결정이 있으면 그 결정을 쓴다.
+    """
+    j = _signal_judgments(store, profiles)
+    for pid, d in gate0_decisions(store).items():
+        if pid in j and j[pid].verdict == "needs_review":
+            j[pid] = gate0.Gate0Decision(d, j[pid].measurement)
+    return j
 
 
 def gate0_pass_ids(store: Store, profiles: Sequence[Profile], ids) -> list[str]:

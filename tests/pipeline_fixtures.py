@@ -120,7 +120,12 @@ def build_library(tmp: Path, specs: list[Spec] | None = None, measure: bool = Tr
     s2 = np.tanh(2 * st.build_stimuli()["s2"].signal.astype(np.float64)).astype(np.float32)
     entries = []
     for i, spec in enumerate(specs):
-        meta = {"gear_type": spec.gear_type, "gear_make": "Acme", "gear_model": spec.tone}
+        meta = {
+            "gear_type": spec.gear_type,
+            "gear_make": "Acme",
+            "gear_model": spec.tone,
+            "gain": (i % 10) / 10,
+        }
         path = write_nam(lib, a2_dict(metadata=meta, seed=i), tone_id=spec.tone, name=f"{i}.nam")
         pid = hashlib.sha256(path.read_bytes()).hexdigest()
         entries.append(Entry(spec, i, path, pid))

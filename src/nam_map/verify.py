@@ -1,6 +1,6 @@
-"""Gate 0 1회 채점과 결함 주입 회귀(계획 3.3, 3.5, M3).
+"""Gate 0 1회 채점, 결함 주입 회귀, 숨긴 골든·대리·블라인드·Spearman 상태 배선(계획 3.3~3.7).
 
-블라인드·Spearman 등 청취 절차는 `listening.py`에 있다.
+블라인드·Spearman의 순수 계산은 `listening.py`에 있고, 여기서는 상태(state 디렉터리)와 묶는다.
 """
 
 import json
@@ -10,14 +10,27 @@ from pathlib import Path
 
 import numpy as np
 
-from nam_map import defects, gate0, measure, pipeline, qtech, runner
-from nam_map.nam_file import NamFile
+from nam_map import (
+    archetypes,
+    defects,
+    gate0,
+    listening,
+    measure,
+    pipeline,
+    qtech,
+    recommend,
+    render,
+    runner,
+)
+from nam_map.nam_file import NamFile, read_nam
 from nam_map.store import Store, write_json_atomic
 
 SCORING_BASIS = "라벨 기준 잠정(엇갈림은 사용자 청취 확정 전) — 예비 실측"
 CONSUMED = "consumed.json"
 NORMAL_SET = "normal_set.json"
 HALVES = ("calibration", "scoring")
+PROXY_FILE = "verify/proxy.json"  # store.root 아래(집계만)
+QTECH_SAMPLE = "qtech_sample.json"  # state 디렉터리 아래
 
 
 # ---- Gate 0 채점 ----
@@ -193,4 +206,140 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
         "n_variants": len(defects.VARIANTS),
         "n_missing": len(saved["profile_ids"]) - len(present),
         "half": saved["half"],
+    }
+
+
+# ---- 숨긴 골든·대리 실측 ----
+
+
+def _golden_groups(store: Store) -> dict[str, list[str]]:
+    return {a.name: [g.profile_id for g in a.goldens] for a in archetypes.load(store)}
+
+
+def hidden(store: Store, band_weights: np.ndarray) -> dict:
+    """실제 골든으로 방식별 숨긴 골든 비율과 추천 검증 상태."""
+    lb = recommend.load_library(store, band_weights)
+    res = recommend.hidden_golden(lb, _golden_groups(store))
+    status = recommend.verdicts(res, store)
+    return {m: {**r, "verification": status[m].model_dump(mode="json")} for m, r in res.items()}
+
+
+def proxy(store: Store, band_weights: np.ndarray) -> dict:
+    """대리 실측(골든 아님 — 같은 앰프 모델 형제 캡처라 상한). 집계를 root/PROXY_FILE에 쓴다."""
+    lb = recommend.load_library(store, band_weights)
+    groups = recommend.proxy_groups(store, lb)
+    out = {
+        "n_groups": len(groups),
+        "group_sizes": sorted(len(v) for v in groups.values()),
+        **recommend.hidden_golden(lb, groups),
+    }
+    write_json_atomic(store.root / PROXY_FILE, out)
+    return out
+
+
+def read_proxy(store: Store) -> dict | None:
+    path = store.root / PROXY_FILE
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+# ---- 블라인드 시행 ----
+
+
+def _blind_path(store: Store, method: str) -> Path:
+    if method not in recommend.METHODS:
+        raise ValueError(f"방식은 {recommend.METHODS} 중 하나: {method!r}")
+    return store.state_dir / f"blind_{method}.json"
+
+
+def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
+    """자동 검증(숨긴 골든 ≥ 70%, 시행 ≥ 10)을 넘은 방식만 블라인드 시행 10회를 만든다."""
+    path = _blind_path(store, method)
+    lb = recommend.load_library(store, band_weights)
+    auto = recommend.hidden_golden(lb, _golden_groups(store))[method]
+    if auto["trials"] < listening.AUTO_MIN_TRIALS or auto["rate"] < listening.AUTO_MIN_RATE:
+        raise ValueError(
+            f"{method}: 자동 검증 미통과(시행 {auto['trials']}, 비율 {auto['rate']}) — "
+            "블라인드 시행은 자동 검증을 넘은 방식만 만든다"
+        )
+    _, ir_sha = render.reference_ir(store)
+    _, di_sha = render.di_clip(store)
+    rankings = {}
+    for name, gids in _golden_groups(store).items():
+        if not gids:
+            continue
+        drop = set(lb.index(gids))
+        order, _ = recommend.ranked(
+            lb, gids, [i for i in range(len(lb.ids)) if i not in drop], method, eq=False
+        )
+        for g in gids:
+            rankings[(name, g)] = [lb.ids[i] for i in order]
+    root = pipeline.library_dir(store)
+    gains = {}
+    for p in pipeline.list_profiles(store):
+        gain = read_nam(p.path, root).metadata.get("gain") if p.profile_id in lb.ids else None
+        if isinstance(gain, int | float):
+            gains[p.profile_id] = float(gain)
+    ts = listening.make_blind_trials(
+        method, rankings, seed=seed, ir_sha256=ir_sha, di_sha256=di_sha, gains=gains
+    )
+    write_json_atomic(path, ts.model_dump(mode="json"))
+    return ts
+
+
+def load_blind(store: Store, method: str) -> listening.BlindTrialSet:
+    path = _blind_path(store, method)
+    if not path.exists():
+        raise FileNotFoundError(f"블라인드 시행 없음 — `nam-map verify blind-make {method}` 먼저")
+    return listening.BlindTrialSet.model_validate_json(path.read_text())
+
+
+def blind_grade(store: Store, method: str, answers: Sequence[str]) -> listening.BlindGrade:
+    grade = listening.grade_blind(load_blind(store, method), answers)
+    listening.append_listening(store, "blind_grade", grade.model_dump(mode="json"))
+    return grade
+
+
+# ---- Q_tech 청취 Spearman ----
+
+
+def qtech_sample(store: Store, seed: int) -> list[str]:
+    scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
+    sample = listening.qtech_listening_sample(
+        {p: s[pipeline.RANK_MV].q for p, s in scores.items()}, seed
+    )
+    write_json_atomic(store.state_dir / QTECH_SAMPLE, {"seed": seed, "profile_ids": sample})
+    return sample
+
+
+def load_qtech_sample(store: Store) -> list[str]:
+    path = store.state_dir / QTECH_SAMPLE
+    if not path.exists():
+        raise FileNotFoundError("Q_tech 청취 표본 없음 — `nam-map verify spearman --sample` 먼저")
+    return json.loads(path.read_text())["profile_ids"]
+
+
+def qtech_spearman(store: Store, ranks: Sequence[int]) -> float:
+    """사용자 순위(1 = 최고, 표본 순서) ↔ Q_tech Spearman. 순위는 부호를 뒤집어 방향을 맞춘다."""
+    sample = load_qtech_sample(store)
+    if sorted(ranks) != list(range(1, len(sample) + 1)):
+        raise ValueError(f"순위는 1~{len(sample)}의 순열이어야 한다: {list(ranks)}")
+    scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
+    q = [scores[p][pipeline.RANK_MV].q for p in sample]
+    rho = listening.spearman(q, [-r for r in ranks])
+    _, ir_sha = render.reference_ir(store)
+    listening.append_listening(
+        store, "qtech_spearman", {"rho": rho, "n": len(sample), "ir_sha256": ir_sha}
+    )
+    return rho
+
+
+def listening_summary(store: Store) -> dict:
+    """리포트용 청취 결과 집계(최신)."""
+    recs = store.read_state("listening") or []
+    blind = {r["method"]: r["n_correct"] for r in recs if r["kind"] == "blind_grade"}
+    rho = [r["rho"] for r in recs if r["kind"] == "qtech_spearman"]
+    return {
+        "blind_n_correct": blind,
+        "qtech_spearman": rho[-1] if rho else None,
+        "gate0_decisions": len(pipeline.gate0_decisions(store)),
     }

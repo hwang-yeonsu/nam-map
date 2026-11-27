@@ -97,11 +97,16 @@ def reference_ir(store: Store) -> tuple[Path, str]:
     )
 
 
-def render(profile_path: Path, max_value: float, store: Store) -> RenderRecord:
-    ir_path, ir_sha = reference_ir(store)
-    di_path, di_sha = _configured(
+def di_clip(store: Store) -> tuple[Path, str]:
+    """설정된 청취용 DI (경로, sha256). 미설정·변경은 에러."""
+    return _configured(
         store, _DI_KEY, "청취용 DI 미설정 — `local/di/`의 48 kHz mono 클립을 먼저 지정할 것"
     )
+
+
+def render(profile_path: Path, max_value: float, store: Store) -> RenderRecord:
+    ir_path, ir_sha = reference_ir(store)
+    di_path, di_sha = di_clip(store)
     max_value = float(max_value)
     nf = read_nam(profile_path, profile_path.parent)
     key = hashlib.sha256(
