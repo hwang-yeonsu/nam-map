@@ -37,6 +37,8 @@ explicit = true
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# 파이프라인 산출물(리뷰·감사 문서 속 코드 조각)은 소스가 아니다
+extend-exclude = [".amplified", ".deep-research", ".dynamic-review", ".cold-test", ".omc"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
