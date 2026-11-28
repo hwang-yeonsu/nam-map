@@ -797,8 +797,11 @@ def test_other_failures_fail_only_that_item(
 @pytest.mark.parametrize(
     ("response", "reason"),
     [
-        (httpx.Response(302, headers={"Location": file_url(1021)}), "HTTP 302"),
+        (httpx.Response(302, headers={"Location": file_url(1021)}), "파일 호스트 응답 HTTP 302"),
         (httpx.Response(200, content=b""), "모델 본문이 비어 있다"),
+        # 서명 만료 등 파일 호스트의 거절은 토큰 문제도 파트너 전용도 아니다
+        (httpx.Response(401), "파일 호스트 응답 HTTP 401"),
+        (httpx.Response(403), "파일 호스트 응답 HTTP 403"),
     ],
 )
 def test_file_host_failure_fails_only_that_item(
@@ -821,7 +824,8 @@ def test_file_host_failure_fails_only_that_item(
         t3k.ItemResult(tone_id=102, status="failed", reason=reason),
         t3k.ItemResult(tone_id=103, status="downloaded"),
     ]
-    assert rec.paths.count("/f1021.nam") == 1  # 두 번째 리디렉트는 따라가지 않는다
+    assert rec.paths.count("/f1021.nam") == 1  # 다시 따라가지도, 다시 시도하지도 않는다
+    assert [p for p in rec.paths if p == "/api/v1/oauth/token"] == []  # 토큰을 갱신하지 않는다
     assert files_under(root) == expected_files([101, 103])
 
 
@@ -914,6 +918,31 @@ def test_persistent_5xx_fails_only_that_item_with_the_status(
         t3k.ItemResult(tone_id=102, status="failed", reason="HTTP 503"),
         t3k.ItemResult(tone_id=103, status="downloaded"),
     ]
+    assert clock.sleeps == backoffs(t3k.MAX_ERROR_RETRIES)
+    assert files_under(root) == expected_files([101, 103])
+
+
+def test_unparseable_redirect_location_fails_only_that_item(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    """httpx가 해석 못 하는 Location을 전송 오류(RemoteProtocolError)로 낸다 — 배치는 계속된다."""
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    bad = {"Location": f"https://{FILES_HOST}:abc/f1021.nam?verify=sig1021"}
+    attempts = t3k.MAX_ERROR_RETRIES + 1
+    api.overrides[dl_path(1021)] = [httpx.Response(302, headers=bad) for _ in range(attempts)]
+    clock = FakeClock()
+    client, rec = make_client(api, token_path, clock)
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason="전송 오류: RemoteProtocolError"),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert rec.paths.count(dl_path(1021)) == attempts
     assert clock.sleeps == backoffs(t3k.MAX_ERROR_RETRIES)
     assert files_under(root) == expected_files([101, 103])
 

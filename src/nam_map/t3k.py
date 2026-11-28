@@ -330,6 +330,7 @@ class T3kClient:
         """`follow`면 리디렉트를 한 번만 따라간다(모델 파일용). 대상은 `_file_url`이 검사한다."""
         refreshed = False
         retries = errors = 0
+        api = httpx.URL(url).host == API_HOST  # 401은 토큰을 보낸 API 호스트에서만 토큰 문제다
         while True:
             try:
                 resp = self._send(url, params)
@@ -341,10 +342,10 @@ class T3kClient:
                 errors += 1
                 continue
             match resp.status_code:
-                case 401 if not refreshed:
+                case 401 if api and not refreshed:
                     self._refresh()
                     refreshed = True
-                case 401:
+                case 401 if api:
                     raise AuthError("토큰을 갱신한 뒤에도 401")
                 case 429 if retries < MAX_429_RETRIES:
                     self._sleep(_retry_after(resp))
@@ -355,7 +356,10 @@ class T3kClient:
                     self._sleep(RETRY_BACKOFF_S * 2**errors)
                     errors += 1
                 case status if follow and status in REDIRECTS and "location" in resp.headers:
-                    return self.get(_file_url(resp.headers["location"]))
+                    try:
+                        return self.get(_file_url(resp.headers["location"]))
+                    except StatusError as exc:  # 파일 호스트의 거절은 '파트너 전용'이 아니다
+                        raise ResponseError(f"파일 호스트 응답 HTTP {exc.status}") from None
                 # 그 밖의 3xx는 실패로 본다: 따라가면 엉뚱한 본문을 모델로 저장할 수 있다
                 case status if status >= 300:
                     raise StatusError(status)
@@ -365,7 +369,7 @@ class T3kClient:
 
 def _file_url(location: str) -> str:
     """모델 다운로드의 리디렉트 대상. 서명 주소라 메시지에는 scheme과 host만 넣는다."""
-    target = httpx.URL(location)
+    target = httpx.URL(location)  # 해석할 수 없는 Location은 httpx가 먼저 전송 오류로 낸다
     if target.scheme != "https" or not target.host.endswith(FILE_HOST_SUFFIX):
         raise ResponseError(
             f"모델 리디렉트 대상이 https://*{FILE_HOST_SUFFIX}이 아니다: "
