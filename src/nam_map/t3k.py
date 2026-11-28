@@ -4,6 +4,8 @@
 `GET /api/v1/tones/search`의 `query`·`gears`·`sort`·`page_size ≤ 25`와 `data` 봉투,
 `GET /api/v1/tones/{id}`(모델 목록 없음), `GET /api/v1/models?tone_id=`(쪽당 최대 300, A2가 기본),
 분당 100 요청 한도, 톤 zip 403(파트너 전용).
+실계정으로 확인된 것(2026-11-29): `model_url`은 API 호스트의 경로이고, 본문 없는 302로
+파일 호스트(files.tone3000.com)의 서명 주소(`verify=`)를 준다.
 문서에 없는 것은 "가정(문서 미확인)"으로 표시했다.
 """
 
@@ -33,6 +35,8 @@ SEARCH_PATH = "/api/v1/tones/search"
 TONE_PATH = "/api/v1/tones/{tone_id}"
 MODELS_PATH = "/api/v1/models"
 MODELS_PAGE_SIZE = 300  # 문서의 최대값
+FILE_HOST_SUFFIX = ".tone3000.com"  # 모델 다운로드가 리디렉트해도 되는 호스트
+REDIRECTS = (301, 302, 303, 307, 308)
 
 RATE_LIMIT_MAX = 90  # 공식 한도 100/분보다 여유를 둔다
 RATE_LIMIT_WINDOW_S = 60.0
@@ -320,9 +324,13 @@ class T3kClient:
             raise NetworkError(f"전송 오류: {type(exc).__name__}") from None
         self._token = _token_from(resp, self._token_path)
 
-    def get(self, url: str, params: dict[str, str] | None = None) -> httpx.Response:
+    def get(
+        self, url: str, params: dict[str, str] | None = None, follow: bool = False
+    ) -> httpx.Response:
+        """`follow`면 리디렉트를 한 번만 따라간다(모델 파일용). 대상은 `_file_url`이 검사한다."""
         refreshed = False
         retries = errors = 0
+        api = httpx.URL(url).host == API_HOST  # 401은 토큰을 보낸 API 호스트에서만 토큰 문제다
         while True:
             try:
                 resp = self._send(url, params)
@@ -334,10 +342,10 @@ class T3kClient:
                 errors += 1
                 continue
             match resp.status_code:
-                case 401 if not refreshed:
+                case 401 if api and not refreshed:
                     self._refresh()
                     refreshed = True
-                case 401:
+                case 401 if api:
                     raise AuthError("토큰을 갱신한 뒤에도 401")
                 case 429 if retries < MAX_429_RETRIES:
                     self._sleep(_retry_after(resp))
@@ -347,11 +355,27 @@ class T3kClient:
                 case status if status >= 500 and errors < MAX_ERROR_RETRIES:
                     self._sleep(RETRY_BACKOFF_S * 2**errors)
                     errors += 1
-                # 3xx도 실패로 본다: 리디렉트를 따라가면 빈 본문을 모델로 저장할 수 있다
+                case status if follow and status in REDIRECTS and "location" in resp.headers:
+                    try:
+                        return self.get(_file_url(resp.headers["location"]))
+                    except StatusError as exc:  # 파일 호스트의 거절은 '파트너 전용'이 아니다
+                        raise ResponseError(f"파일 호스트 응답 HTTP {exc.status}") from None
+                # 그 밖의 3xx는 실패로 본다: 따라가면 엉뚱한 본문을 모델로 저장할 수 있다
                 case status if status >= 300:
                     raise StatusError(status)
                 case _:
                     return resp
+
+
+def _file_url(location: str) -> str:
+    """모델 다운로드의 리디렉트 대상. 서명 주소라 메시지에는 scheme과 host만 넣는다."""
+    target = httpx.URL(location)  # 해석할 수 없는 Location은 httpx가 먼저 전송 오류로 낸다
+    if target.scheme != "https" or not target.host.endswith(FILE_HOST_SUFFIX):
+        raise ResponseError(
+            f"모델 리디렉트 대상이 https://*{FILE_HOST_SUFFIX}이 아니다: "
+            f"{target.scheme}://{target.host}"
+        )
+    return location
 
 
 # ---------- 검색 · 후보 · 승인 ----------
@@ -420,6 +444,13 @@ def _strip_urls(value: Any) -> Any:
             return value
 
 
+def _model_bytes(client: T3kClient, model_url: str) -> bytes:
+    content = client.get(model_url, follow=True).content
+    if not content:
+        raise ResponseError("모델 본문이 비어 있다")
+    return content
+
+
 def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
     try:
         resp = client.get(f"{API_BASE}{TONE_PATH.format(tone_id=tone_id)}")
@@ -432,7 +463,7 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
             raise ResponseError(
                 f"모델 목록이 {page.total_pages}쪽이다 — 한 쪽({MODELS_PAGE_SIZE}개)만 받는다"
             )
-        models = {m.id: client.get(m.model_url).content for m in page.data}
+        models = {m.id: _model_bytes(client, m.model_url) for m in page.data}
     except StatusError as exc:
         reason = PARTNER_ONLY if exc.status == 403 else str(exc)
         return ItemResult(tone_id=tone_id, status="failed", reason=reason)

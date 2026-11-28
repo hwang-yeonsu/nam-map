@@ -335,9 +335,21 @@ def test_rate_limiter_caps_any_60s_window_at_90_counting_retries_and_refreshes(
 # ---------- 승인 · 다운로드 ----------
 
 
+FILES_HOST = "files.tone3000.com"
+
+
+def dl_path(model_id: int) -> str:
+    return f"/api/v1/models/{model_id}/download/model.nam"
+
+
 def model_url(model_id: int) -> str:
-    # 가정(문서 미확인): model_url은 API 호스트의 서명 URL(1시간 만료)
-    return f"{API}/api/v1/models/{model_id}/download?expires=3600&sig=sig{model_id}"
+    # 실계정 관측(2026-11-29): model_url은 API 호스트의 다운로드 경로이고 쿼리가 없다
+    return f"{API}{dl_path(model_id)}"
+
+
+def file_url(model_id: int) -> str:
+    # 실계정 관측: 다운로드 경로는 본문 없는 302로 파일 호스트의 서명 주소(`verify=`)를 준다
+    return f"https://{FILES_HOST}/f{model_id}.nam?verify=sig{model_id}"
 
 
 def models_page(tone_id: int, model_urls: dict[int, str], total_pages: int = 1) -> dict:
@@ -390,6 +402,11 @@ class FakeApi:
         path = request.url.path
         if self.overrides.get(path):
             return self.overrides[path].pop(0)
+        if request.url.host == FILES_HOST:  # 서명 주소 — 토큰이 아니라 verify로 연다
+            m = re.fullmatch(r"/f(\d+)\.nam", path)
+            if m and request.url.params.get("verify") == f"sig{m[1]}":
+                return httpx.Response(200, content=self.model_bytes(int(m[1])))
+            return httpx.Response(403)
         if request.headers.get("Authorization") != "Bearer access-0":
             return httpx.Response(401)
         if m := re.fullmatch(r"/api/v1/tones/(\d+)", path):
@@ -399,8 +416,8 @@ class FakeApi:
             if self.models_overrides.get(tone_id):
                 return self.models_overrides[tone_id].pop(0)
             return httpx.Response(200, json=self.models(tone_id))
-        if m := re.fullmatch(r"/api/v1/models/(\d+)/download", path):
-            return httpx.Response(200, content=self.model_bytes(int(m[1])))
+        if m := re.fullmatch(r"/api/v1/models/(\d+)/download/model\.nam", path):
+            return httpx.Response(302, headers={"Location": file_url(int(m[1]))})
         return httpx.Response(404)
 
 
@@ -511,13 +528,15 @@ def test_download_writes_only_models_meta_license_and_no_url(
             "gear": "amp",
             "license": LICENSES[tone_id % len(LICENSES)],
         }
-    all_urls = [model_url(m).encode() for ids in TONES.values() for m in ids]
+    all_urls = [
+        url(m).encode() for ids in TONES.values() for m in ids for url in (model_url, file_url)
+    ]
     stored = [p.read_bytes() for p in root.rglob("*") if p.is_file()]
     assert [u for u in all_urls for content in stored if u in content] == []
-    assert [content for content in stored if b"sig=" in content] == []
+    assert [content for content in stored if b"verify=" in content] == []
 
 
-def test_download_requests_tone_then_a2_model_list_then_each_model(
+def test_download_requests_tone_then_a2_model_list_then_each_model_via_file_host(
     tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
 ) -> None:
     cand_path, approvals_path = approved
@@ -525,13 +544,22 @@ def test_download_requests_tone_then_a2_model_list_then_each_model(
 
     t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k", tone_ids=[101])
 
-    assert [(r.url.path, dict(r.url.params)) for r in rec.requests] == [
-        ("/api/v1/tones/101", {}),
-        ("/api/v1/models", {"tone_id": "101", "page_size": "300", "architecture": "2"}),
-        *[
-            (f"/api/v1/models/{m}/download", {"expires": "3600", "sig": f"sig{m}"})
-            for m in TONES[101]
-        ],
+    api_host, bearer = t3k.API_HOST, "Bearer access-0"
+    assert [
+        (r.url.host, r.url.path, dict(r.url.params), r.headers.get("Authorization"))
+        for r in rec.requests
+    ] == [
+        (api_host, "/api/v1/tones/101", {}, bearer),
+        (
+            api_host,
+            "/api/v1/models",
+            {"tone_id": "101", "page_size": "300", "architecture": "2"},
+            bearer,
+        ),
+        (api_host, dl_path(1011), {}, bearer),
+        (FILES_HOST, "/f1011.nam", {"verify": "sig1011"}, None),  # 서명 주소에는 토큰을 안 보낸다
+        (api_host, dl_path(1012), {}, bearer),
+        (FILES_HOST, "/f1012.nam", {"verify": "sig1012"}, None),
     ]
 
 
@@ -552,7 +580,7 @@ def test_429_waits_retry_after_then_succeeds(
     cand_path, approvals_path = approved
     api = FakeApi(TONES)
     retry_after = ["5", "2"]
-    api.overrides["/api/v1/models/1021/download"] = [
+    api.overrides[dl_path(1021)] = [
         httpx.Response(429, headers={"Retry-After": s}) for s in retry_after
     ]
     clock = FakeClock()
@@ -562,7 +590,7 @@ def test_429_waits_retry_after_then_succeeds(
     results = t3k.download(client, cand_path, approvals_path, root=root)
 
     assert clock.sleeps == [float(s) for s in retry_after]
-    assert rec.paths.count("/api/v1/models/1021/download") == len(retry_after) + 1
+    assert rec.paths.count(dl_path(1021)) == len(retry_after) + 1
     assert results == [t3k.ItemResult(tone_id=t, status="downloaded") for t in TONES]
     assert files_under(root) == expected_files(list(TONES))
 
@@ -573,7 +601,7 @@ def test_429_more_than_3_retries_fails_only_that_item(
     cand_path, approvals_path = approved
     api = FakeApi(TONES)
     attempts = t3k.MAX_429_RETRIES + 1
-    api.overrides["/api/v1/models/1021/download"] = [
+    api.overrides[dl_path(1021)] = [
         httpx.Response(429, headers={"Retry-After": "1"}) for _ in range(attempts)
     ]
     clock = FakeClock()
@@ -584,7 +612,7 @@ def test_429_more_than_3_retries_fails_only_that_item(
 
     assert t3k.MAX_429_RETRIES == 3
     assert clock.sleeps == [1.0] * t3k.MAX_429_RETRIES
-    assert rec.paths.count("/api/v1/models/1021/download") == attempts
+    assert rec.paths.count(dl_path(1021)) == attempts
     assert results == [
         t3k.ItemResult(tone_id=101, status="downloaded"),
         t3k.ItemResult(tone_id=102, status="failed", reason="요청 한도 초과(429)"),
@@ -611,7 +639,7 @@ def test_429_without_retry_after_fails_item(
     assert [r.status for r in results] == ["downloaded", "failed", "downloaded"]
 
 
-@pytest.mark.parametrize("path", ["/api/v1/tones/102", "/api/v1/models/1021/download"])
+@pytest.mark.parametrize("path", ["/api/v1/tones/102", dl_path(1021)])
 def test_403_fails_item_as_partner_only(
     tmp_path: Path, token_path: Path, approved: tuple[Path, Path], path: str
 ) -> None:
@@ -708,13 +736,16 @@ def test_model_list_failure_fails_only_that_item(
     assert rec.paths == [
         "/api/v1/tones/101",
         "/api/v1/models",
-        "/api/v1/models/1011/download",
-        "/api/v1/models/1012/download",
+        dl_path(1011),
+        "/f1011.nam",
+        dl_path(1012),
+        "/f1012.nam",
         "/api/v1/tones/102",
         "/api/v1/models",
         "/api/v1/tones/103",
         "/api/v1/models",
-        "/api/v1/models/1031/download",
+        dl_path(1031),
+        "/f1031.nam",
     ]
     assert files_under(root) == expected_files([101, 103])
 
@@ -722,7 +753,15 @@ def test_model_list_failure_fails_only_that_item(
 @pytest.mark.parametrize(
     ("response", "reason"),
     [
-        (httpx.Response(302, headers={"Location": "https://cdn.example.test/x"}), "HTTP 302"),
+        (httpx.Response(302), "HTTP 302"),
+        (
+            httpx.Response(302, headers={"Location": "https://cdn.example.test/x?verify=s"}),
+            "모델 리디렉트 대상이 https://*.tone3000.com이 아니다: https://cdn.example.test",
+        ),
+        (
+            httpx.Response(302, headers={"Location": f"http://{FILES_HOST}/f1021.nam?verify=s"}),
+            "모델 리디렉트 대상이 https://*.tone3000.com이 아니다: http://files.tone3000.com",
+        ),
         (
             httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
             "429 응답의 Retry-After 해석 불가: 'Wed, 21 Oct 2026 07:28:00 GMT'",
@@ -738,9 +777,9 @@ def test_other_failures_fail_only_that_item(
 ) -> None:
     cand_path, approvals_path = approved
     api = FakeApi(TONES)
-    api.overrides["/api/v1/models/1021/download"] = [response]
+    api.overrides[dl_path(1021)] = [response]
     clock = FakeClock()
-    client, _ = make_client(api, token_path, clock)
+    client, rec = make_client(api, token_path, clock)
     root = tmp_path / "t3k"
 
     results = t3k.download(client, cand_path, approvals_path, root=root)
@@ -751,6 +790,42 @@ def test_other_failures_fail_only_that_item(
         t3k.ItemResult(tone_id=103, status="downloaded"),
     ]
     assert clock.sleeps == []
+    assert sorted({r.url.host for r in rec.requests}) == [FILES_HOST, t3k.API_HOST]
+    assert files_under(root) == expected_files([101, 103])
+
+
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (httpx.Response(302, headers={"Location": file_url(1021)}), "파일 호스트 응답 HTTP 302"),
+        (httpx.Response(200, content=b""), "모델 본문이 비어 있다"),
+        # 서명 만료 등 파일 호스트의 거절은 토큰 문제도 파트너 전용도 아니다
+        (httpx.Response(401), "파일 호스트 응답 HTTP 401"),
+        (httpx.Response(403), "파일 호스트 응답 HTTP 403"),
+    ],
+)
+def test_file_host_failure_fails_only_that_item(
+    tmp_path: Path,
+    token_path: Path,
+    approved: tuple[Path, Path],
+    response: httpx.Response,
+    reason: str,
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides["/f1021.nam"] = [response]
+    client, rec = make_client(api, token_path, FakeClock())
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason=reason),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert rec.paths.count("/f1021.nam") == 1  # 다시 따라가지도, 다시 시도하지도 않는다
+    assert [p for p in rec.paths if p == "/api/v1/oauth/token"] == []  # 토큰을 갱신하지 않는다
     assert files_under(root) == expected_files([101, 103])
 
 
@@ -816,7 +891,7 @@ def test_5xx_is_retried_then_succeeds(
 ) -> None:
     cand_path, approvals_path = approved
     api = FakeApi(TONES)
-    api.overrides["/api/v1/models/1021/download"] = [httpx.Response(503), httpx.Response(500)]
+    api.overrides[dl_path(1021)] = [httpx.Response(503), httpx.Response(500)]
     clock = FakeClock()
     client, _ = make_client(api, token_path, clock)
 
@@ -831,9 +906,7 @@ def test_persistent_5xx_fails_only_that_item_with_the_status(
 ) -> None:
     cand_path, approvals_path = approved
     api = FakeApi(TONES)
-    api.overrides["/api/v1/models/1021/download"] = [httpx.Response(503)] * (
-        t3k.MAX_ERROR_RETRIES + 1
-    )
+    api.overrides[dl_path(1021)] = [httpx.Response(503)] * (t3k.MAX_ERROR_RETRIES + 1)
     clock = FakeClock()
     client, _ = make_client(api, token_path, clock)
     root = tmp_path / "t3k"
@@ -845,6 +918,31 @@ def test_persistent_5xx_fails_only_that_item_with_the_status(
         t3k.ItemResult(tone_id=102, status="failed", reason="HTTP 503"),
         t3k.ItemResult(tone_id=103, status="downloaded"),
     ]
+    assert clock.sleeps == backoffs(t3k.MAX_ERROR_RETRIES)
+    assert files_under(root) == expected_files([101, 103])
+
+
+def test_unparseable_redirect_location_fails_only_that_item(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    """httpx가 해석 못 하는 Location을 전송 오류(RemoteProtocolError)로 낸다 — 배치는 계속된다."""
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    bad = {"Location": f"https://{FILES_HOST}:abc/f1021.nam?verify=sig1021"}
+    attempts = t3k.MAX_ERROR_RETRIES + 1
+    api.overrides[dl_path(1021)] = [httpx.Response(302, headers=bad) for _ in range(attempts)]
+    clock = FakeClock()
+    client, rec = make_client(api, token_path, clock)
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason="전송 오류: RemoteProtocolError"),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert rec.paths.count(dl_path(1021)) == attempts
     assert clock.sleeps == backoffs(t3k.MAX_ERROR_RETRIES)
     assert files_under(root) == expected_files([101, 103])
 
