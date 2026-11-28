@@ -566,3 +566,85 @@ def test_list_items_are_rows_on_every_listening_page(app, monkeypatch):
         "/blind?method=baseline": [("ol", ' class="rows"')],
         "/qtech": [("ol", ' class="rows"')],
     }
+
+
+# --- 장비 표시 ---
+
+
+@pytest.mark.parametrize(
+    ("meta", "want"),
+    [
+        ({}, ""),
+        ({"gear_type": "amp", "loudness": -20.0}, ""),  # 보여 줄 키가 없다
+        (dict.fromkeys(("gear_make", "gear_model", "tone_type", "gain"), "T3K-Null"), ""),
+        ({"gear_make": None, "gear_model": "", "tone_type": None, "gain": None}, ""),
+        (
+            {"gear_make": "Fender", "gear_model": "Twin", "tone_type": "clean", "gain": 0.3456},
+            "Fender Twin · clean · gain 0.35",
+        ),
+        ({"gear_make": "Dumble", "gear_model": "Dumble"}, "Dumble"),  # 같으면 한 번만
+        ({"gear_make": "T3K-Null", "gear_model": "JCM800", "gain": 5}, "JCM800 · gain 5.00"),
+        ({"gear_make": "Marshall", "tone_type": "crunch", "gain": True}, "Marshall · crunch"),
+        ({"gear_make": "A&B", "gear_model": "<x>"}, "A&amp;B &lt;x&gt;"),  # 받은 파일의 글자다
+    ],
+)
+def test_gear_label(meta, want):
+    assert web._gear(meta) == (f' <small class="gear">{want}</small>' if want else "")
+
+
+def _gear_of(entry):
+    return f"Acme {entry.spec.tone} · gain {(entry.index % 10) / 10:.2f}"
+
+
+def _texts(html, tag):
+    """`<tag>` 안에서 태그를 걷어 낸, 화면에 보이는 글자."""
+    inner = re.findall(rf"<{tag}[^>]*>(.*?)</{tag}>", html, re.S)
+    return [" ".join(re.sub(r"<[^>]+>", " ", x).split()) for x in inner]
+
+
+GEAR = r' <small class="gear">([^<]*)</small>'
+
+
+def test_pages_show_the_gear_of_every_capture(app, monkeypatch):
+    store, entries, base, tmp_path = app
+    _make_blind(store, tmp_path, monkeypatch)  # Blues_EoB_Vocal 골든 2개
+    by_id = {e.profile_id: e for e in entries}
+    html = _get(base + "/")[2].decode()
+    assert sorted(re.findall(rf"<td>([^<]*){GEAR}</td>", html)) == sorted(
+        (f"{e.spec.tone}/{e.path.name}", _gear_of(e)) for e in entries
+    )
+    judg = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
+    review = [p for p in pipeline.list_profiles(store) if p.profile_id in judg]
+    review = [p for p in review if judg[p.profile_id].verdict == "needs_review"]
+    html = _get(base + "/gate0")[2].decode()
+    assert re.findall(rf'<span class="desc">([^<]*){GEAR} 라벨 ', html) == [
+        (p.path.name, _gear_of(by_id[p.profile_id])) for p in review
+    ]
+    lb = recommend.load_library(store, W)
+    html = _get(base + "/archetypes")[2].decode()
+    assert re.findall(rf'<span class="desc">(\w+){GEAR} Q_tech ', html) == [
+        (pid[:12], _gear_of(by_id[pid])) for pid in lb.ids
+    ]
+    html = _get(base + "/recommend?archetype=Blues_EoB_Vocal")[2].decode()
+    want = recommend.recommend(store, "Blues_EoB_Vocal", W)
+    assert re.findall(rf'data-profile="(\w+)"><td>\d+</td><td>(\w+){GEAR}</td>', html) == [
+        (r.profile_id, r.profile_id[:12], _gear_of(by_id[r.profile_id]))
+        for m in recommend.METHODS
+        for r in want["methods"][m]["top5"]
+    ]
+
+
+def test_blind_and_qtech_pages_show_no_gear(app, monkeypatch):
+    store, entries, base, tmp_path = app
+    _make_blind(store, tmp_path, monkeypatch)
+    sample = verify.qtech_sample(store, seed=1)
+    # 같은 픽스처의 /archetypes에는 장비명이 실제로 나온다 — 아래 단언이 빈말이 아니다
+    shown = re.findall(r"Acme \w+", _get(base + "/archetypes")[2].decode())
+    assert len(shown) == len(recommend.load_library(store, W).ids)
+    blind = _get(base + "/blind?method=baseline")[2].decode()
+    assert _texts(blind, "li") == ["보기 A", "보기 B", "보기 C"]
+    assert _texts(blind, "p")[-1] == "X"
+    qtech = _get(base + "/qtech")[2].decode()
+    assert _texts(qtech, "li") == [f"보기 {k + 1} 순위" for k in range(len(sample))]
+    for html in (blind, qtech):
+        assert re.findall(r"Acme|<small", html) == []

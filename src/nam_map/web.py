@@ -48,7 +48,7 @@ _STYLE = (
     ".rows>li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 14px;"
     "margin:8px 0;border:1px solid var(--line);border-radius:6px;background:var(--card)}"
     ".rows form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}"
-    ".desc{flex:1 1 240px}"
+    ".desc{flex:1 1 240px}.gear{color:var(--muted)}td .gear{display:block}"
     "audio{width:280px;max-width:100%;height:36px;vertical-align:middle}"
     "td audio{width:220px;max-width:none}"
     "button,select,input{font:inherit;color:inherit}"
@@ -83,6 +83,24 @@ def _page(title: str, body: str, clip: str | None = None) -> bytes:
         f"<style>{_STYLE}</style></head>"
         f"<body><nav>{nav}</nav><h1>{_e(title)}</h1>{body}</body></html>"
     ).encode()
+
+
+def _gear(meta: dict) -> str:
+    """`.nam` metadata의 장비 표시(HTML). 보여 줄 값이 없으면 빈 문자열."""
+
+    def text(key: str) -> str:
+        v = meta.get(key)
+        return "" if v is None or str(v) == "T3K-Null" else str(v)
+
+    make, model = text("gear_make"), text("gear_model")
+    gain = meta.get("gain")
+    parts = [
+        make if make == model else f"{make} {model}".strip(),
+        text("tone_type"),
+        f"gain {gain:.2f}" if isinstance(gain, int | float) and not isinstance(gain, bool) else "",
+    ]
+    label = " · ".join(part for part in parts if part)
+    return f' <small class="gear">{_e(label)}</small>' if label else ""
 
 
 def _audio(src: str) -> str:
@@ -148,7 +166,8 @@ class App:
             status = "needs_review" if verdict == "needs_review" else p.admission.status.value
             qt = scores.get(p.profile_id, {}).get(pipeline.RANK_MV)
             row = (
-                f'<tr data-status="{status}"><td>{_e(p.path.parent.name)}/{_e(p.path.name)}</td>'
+                f'<tr data-status="{status}"><td>{_e(p.path.parent.name)}/{_e(p.path.name)}'
+                f"{_gear(p.metadata)}</td>"
                 f"<td>{_e(status)}</td><td>{_e(p.admission.reason or '')}</td>"
                 f"<td>{_e(p.label or '')}</td><td>{_e(verdict)}</td>"
                 f"<td>{'' if qt is None else f'{qt.q:.1f}'}</td></tr>"
@@ -171,7 +190,7 @@ class App:
             m = d.measurement
             src = _with_di("/audio/" + p.profile_id, clip)
             items.append(
-                f'<li><span class="desc">{_e(p.path.name)} 라벨 {_e(p.label)}'
+                f'<li><span class="desc">{_e(p.path.name)}{_gear(p.metadata)} 라벨 {_e(p.label)}'
                 f" · 기울기 {m.slope_db_per_oct:.1f} dB/oct"
                 f" · 켑스트럼 {m.cep_peak_db:.1f} dB</span> {_audio(src)}"
                 '<form method="post" action="/gate0/decide">'
@@ -194,6 +213,7 @@ class App:
     def archetypes_page(self, q: dict) -> bytes:
         clip = self._clip(q)
         lb = recommend.load_library(self.store, self.w)
+        meta = {p.profile_id: p.metadata for p in pipeline.list_profiles(self.store)}
         opts = "".join(f"<option>{_e(a.name)}</option>" for a in archetypes.load(self.store))
         arch = "".join(
             f'<li><a href="{_e(_with_di("/recommend?archetype=" + quote(a.name, safe=""), clip))}">'
@@ -202,7 +222,7 @@ class App:
             for a in archetypes.load(self.store)
         )
         cands = "".join(
-            f'<li><span class="desc">{_e(pid[:12])} Q_tech {lb.q[i]:.1f}</span> '
+            f'<li><span class="desc">{_e(pid[:12])}{_gear(meta[pid])} Q_tech {lb.q[i]:.1f}</span> '
             f"{_audio(_with_di('/audio/' + pid, clip))}"
             '<form method="post" action="/golden">'
             f'<input type="hidden" name="profile_id" value="{pid}">{_hidden_di(clip)}'
@@ -227,6 +247,7 @@ class App:
             out = recommend.recommend(self.store, name, self.w)
         except recommend.GoldenRequired as e:
             raise HttpError(HTTPStatus.CONFLICT, f"{e} — /archetypes에서 골든을 지정할 것") from e
+        meta = {p.profile_id: p.metadata for p in pipeline.list_profiles(self.store)}
         parts = [
             _picker(self.store, clip, {"archetype": name}),
             f"<p>기준 골든(목록에서 제외): {len(out['reference_goldens'])}개</p>",
@@ -235,7 +256,8 @@ class App:
             v = res["verification"]
             rows = "".join(
                 f'<tr data-method="{method}" data-rank="{r.rank}" data-profile="{r.profile_id}">'
-                f"<td>{r.rank}</td><td>{_e(r.profile_id[:12])}</td><td>{r.distance:.3f}</td>"
+                f"<td>{r.rank}</td><td>{_e(r.profile_id[:12])}{_gear(meta[r.profile_id])}</td>"
+                f"<td>{r.distance:.3f}</td>"
                 f"<td>{_breakdown(r.distance_breakdown)}</td>"
                 f"<td>{r.q_tech:.1f} ({r.q_tech_percentile:.0f}%)</td>"
                 f"<td>{_e(', '.join(f'{b.freq_hz:.0f}Hz Q{b.q:.1f} {b.gain_db:+.1f}dB' for b in r.delta_eq))}</td>"  # noqa: E501
