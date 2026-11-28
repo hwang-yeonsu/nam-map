@@ -12,6 +12,12 @@ from nam_map import cli, gate0, pipeline
 from nam_map.store import Store
 
 
+@pytest.fixture(autouse=True)
+def _isolated_cwd(tmp_path, monkeypatch):
+    # cwd 기준 기본값(local/...)이 gitignore 된 실데이터에 닿지 못하게 한다(클린 체크아웃 조건)
+    monkeypatch.chdir(tmp_path)
+
+
 def _ir_dir(tmp_path):
     d = tmp_path / "irs"
     for i, h in enumerate(gate0.synth_cab_responses(2)):
@@ -65,3 +71,8 @@ def test_domain_error_exit_code_is_1_with_message(tmp_path, capsys):
     argv = ["--root", str(tmp_path), "gate0", "calibrate", "--ir-dir", str(_ir_dir(tmp_path))]
     assert cli.main(argv) == 1
     assert "evaluate" in capsys.readouterr().err
+
+
+def test_default_ir_dir_is_cwd_relative_and_missing_in_clean_checkout(tmp_path, capsys):
+    assert cli.main(["--root", str(tmp_path), "gate0", "calibrate"]) == 1
+    assert f"오류: IR 없음: {pipeline.DEFAULT_IR_DIR}" in capsys.readouterr().err
