@@ -1,0 +1,202 @@
+"""Gate 0 1회 채점(consumed 가드), 리허설 격리, 결함 회귀 배선."""
+
+import json
+
+import pytest
+from fixtures import a2_dict, write_nam
+from pipeline_fixtures import (
+    CAB_SLOPE,
+    build_library,
+    by_name,
+    fake_defect_measure,
+    write_gate0_thresholds,
+)
+
+from nam_map import defects, gate0, measure, pipeline, runner, verify
+from nam_map.nam_file import read_nam
+
+
+def _scoring_amp(entries):
+    return [e for e in entries if e.spec.gear_type == "amp" and e.side == 1]
+
+
+def _cabs(entries):
+    return [e for e in entries if e.spec.gear_type == "amp_cab"]
+
+
+def _expected_results(entries, th):
+    amp, cab = _scoring_amp(entries), _cabs(entries)
+
+    def flagged(e):
+        return e.spec.slope < th["theta_slope"] or e.spec.cep > th["theta_cep"]
+
+    return {
+        "false_reject_rate": sum(map(flagged, amp)) / len(amp),
+        "detection_rate": sum(map(flagged, cab)) / len(cab),
+        "n_amp": len(amp),
+        "n_amp_cab": len(cab),
+        "n_amp_tones": len({e.spec.tone for e in amp}),
+        "n_amp_cab_tones": len({e.spec.tone for e in cab}),
+        "positive_source": "local_amp_cab",
+        "basis": verify.SCORING_BASIS,
+    }
+
+
+def test_gate0_score_once_then_rethreshold_errors(tmp_path):
+    store, entries = build_library(tmp_path)
+    th = write_gate0_thresholds(store)
+    expected = _expected_results(entries, th)
+    assert expected["false_reject_rate"] == 1 / len(_scoring_amp(entries))  # score-cab-like
+    assert expected["detection_rate"] == 0.5
+
+    assert verify.score_gate0(store) == expected
+    consumed_path = store.state_dir / "consumed.json"
+    amp_ids = sorted(e.profile_id for e in _scoring_amp(entries))
+    cab_ids = sorted(e.profile_id for e in _cabs(entries))
+    want_file = {
+        "records": [
+            {
+                "scoring_set_fingerprint": gate0.fingerprint({"amp": amp_ids, "amp_cab": cab_ids}),
+                "threshold_fingerprint": gate0.fingerprint(th),
+                "profile_ids": sorted(amp_ids + cab_ids),
+                "results": expected,
+            }
+        ]
+    }
+    assert json.loads(consumed_path.read_text()) == want_file
+    # 같은 임계값 → 기록을 그대로 돌려준다
+    assert verify.score_gate0(store) == expected
+
+    write_gate0_thresholds(store, theta_slope=-25.0)
+    with pytest.raises(gate0.ScoringSetConsumed):
+        verify.score_gate0(store)
+    # 라벨을 바꿔 세트 구성을 달리해도 겹치는 프로파일이 있으면 막힌다
+    store.write_state("labels", {cab_ids[0]: "pedal"})
+    with pytest.raises(gate0.ScoringSetConsumed, match="겹치는"):
+        verify.score_gate0(store)
+    assert json.loads(consumed_path.read_text()) == want_file
+
+
+def test_scoring_status_reads_only_consumed_record(tmp_path):
+    store, entries = build_library(tmp_path)
+    th = write_gate0_thresholds(store)
+    profiles = pipeline.list_profiles(store)
+    assert verify.gate0_scoring_status(store, profiles) == {"status": "not_scored"}
+    verify.score_gate0(store)
+    assert verify.gate0_scoring_status(store, profiles) == {
+        "status": "scored",
+        "results": _expected_results(entries, th),
+    }
+    write_gate0_thresholds(store, theta_slope=-25.0)
+    assert verify.gate0_scoring_status(store, profiles) == {
+        "status": "consumed",
+        "threshold_fingerprint": gate0.fingerprint(th),
+    }
+
+
+def test_gate0_rehearsal_uses_calibration_half_and_never_touches_state(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    irs = gate0.synth_cab_responses(2)
+    reh = tmp_path / "rehearsal"
+    r = verify.score_gate0(store, rehearsal_dir=reh, real_irs=irs)
+    cal_amp = [e for e in entries if e.spec.gear_type == "amp" and e.side == 0]
+    assert r["n_amp"] == len(cal_amp)
+    assert r["n_amp_cab"] == len(cal_amp) * len(irs)
+    assert r["n_amp_tones"] == r["n_amp_cab_tones"] == len({e.spec.tone for e in cal_amp})
+    assert r["positive_source"] == "rehearsal_calibration_synthetic"
+    assert r["false_reject_rate"] == 1 / len(
+        cal_amp
+    )  # cal-cab-like 하나(cal-near은 δ 안이지만 θ 밖)
+    assert [p.name for p in reh.iterdir()] == ["consumed.json"]
+    assert not (store.state_dir / "consumed.json").exists()
+
+
+def test_gate0_rehearsal_requires_irs(tmp_path):
+    store, _ = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    with pytest.raises(ValueError, match="IR"):
+        verify.score_gate0(store, rehearsal_dir=tmp_path / "r", real_irs=[])
+
+
+# ---- 결함 회귀 ----
+
+
+@pytest.fixture
+def calibrated(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    return store, entries
+
+
+def _kind_rates():
+    hits = {k: [] for k in ("alias", "ring", "gate")}
+    for v in defects.VARIANTS:
+        hits[v.kind].append(v.name != "gate_0")
+    return {k: sum(h) / len(h) for k, h in hits.items()}
+
+
+def test_defects_normal_set_is_scoring_half_gate0_pass(calibrated, tmp_path):
+    store, entries = calibrated
+    out = tmp_path / "defects"
+    rates = verify.run_defects(store, "scoring", out, fake_defect_measure, workers=2)
+    normal = [e for e in _scoring_amp(entries) if e.spec.slope != CAB_SLOPE]
+    assert by_name(entries)["score-cab-like"] not in normal
+    saved = json.loads((out / verify.NORMAL_SET).read_text())
+    assert set(saved["profile_ids"]) == {e.profile_id for e in normal}
+    assert saved["half"] == "scoring"
+
+    kind = _kind_rates()
+    assert kind == {"alias": 1.0, "ring": 1.0, "gate": 2 / 3}
+    assert rates == {
+        "regression_overall": 8 / 9,
+        "regression_alias": kind["alias"],
+        "regression_ring": kind["ring"],
+        "regression_gate": kind["gate"],
+        "n_profiles": len(normal),
+        "n_tones": len({e.spec.tone for e in normal}),
+        "n_variants": len(defects.VARIANTS),
+        "n_missing": 0,
+        "half": "scoring",
+    }
+    assert verify.defect_rates(store, out) == rates  # 읽기 시점 재계산도 같은 값
+
+
+def test_defects_normal_set_fixed_before_measuring(calibrated, tmp_path):
+    store, entries = calibrated
+    out = tmp_path / "defects"
+    verify.run_defects(store, "scoring", out, fake_defect_measure, workers=1)
+    write_gate0_thresholds(store, theta_slope=-50.0)  # score-cab-like가 pass로 바뀐다
+    pipeline.calibrate_qtech(store)
+    with pytest.raises(ValueError, match="정상 세트"):
+        verify.run_defects(store, "scoring", out, fake_defect_measure, workers=1)
+
+
+def test_defect_rates_missing_results_counted(calibrated, tmp_path):
+    store, _ = calibrated
+    out = tmp_path / "defects"
+    verify.run_defects(store, "calibration", out, fake_defect_measure, workers=1)
+    victim = next((out / "results").glob("*.json"))
+    victim.unlink()
+    r = verify.defect_rates(store, out)
+    assert r["n_missing"] == 1 and r["half"] == "calibration"
+
+
+def test_defect_rates_absent_when_not_run(calibrated, tmp_path):
+    store, _ = calibrated
+    assert verify.defect_rates(store, tmp_path / "nope") is None
+
+
+def test_measure_defects_real_model(tmp_path):
+    path = write_nam(tmp_path, a2_dict(metadata={"gear_type": "amp", "gear_make": "A"}))
+    nf = read_nam(path, tmp_path)
+    irs = gate0.synth_cab_responses(2)
+    scalars, arrays = verify.measure_defects(irs, nf)
+    assert arrays == {}
+    (model,) = [m for mv, m in nf.submodels if mv == 1.0]
+    outputs = measure.run_stimuli(lambda x: runner.run(runner.load_submodel(model), x))
+    base = measure.measure_outputs(outputs, irs)
+    assert scalars["base"] == base["qtech"]
+    variants = measure.measure_variants(outputs, base["loudness_gain_db"])
+    assert scalars["variants"] == {k: v["qtech"] for k, v in variants.items()}

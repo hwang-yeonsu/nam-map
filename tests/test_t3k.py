@@ -1,0 +1,793 @@
+"""TONE3000 클라이언트(M6) 테스트. 네트워크 없이 httpx.MockTransport만 쓴다."""
+
+import base64
+import hashlib
+import json
+import re
+import stat
+from collections.abc import Callable
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from nam_map import t3k
+
+API = t3k.API_BASE
+
+
+class FakeClock:
+    """가짜 시계. sleep이 시계를 앞으로 민다."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+class Recorder:
+    """트랜스포트가 받은 요청과 그 시각을 기록한다."""
+
+    def __init__(self, handler: Handler, clock: FakeClock) -> None:
+        self.handler = handler
+        self.clock = clock
+        self.requests: list[httpx.Request] = []
+        self.times: list[float] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        self.times.append(self.clock.now)
+        return self.handler(request)
+
+    @property
+    def paths(self) -> list[str]:
+        return [r.url.path for r in self.requests]
+
+
+def token_response(n: int) -> dict[str, object]:
+    return {
+        "access_token": f"access-{n}",
+        "refresh_token": f"refresh-{n}",
+        "expires_in": 3600,
+        "token_type": "Bearer",
+    }
+
+
+@pytest.fixture
+def token_path(tmp_path: Path) -> Path:
+    path = tmp_path / "secrets" / "t3k_token.json"
+    t3k.save_token(t3k.Token.model_validate(token_response(0)), path)
+    return path
+
+
+def make_client(
+    handler: Handler, token_path: Path, clock: FakeClock
+) -> tuple[t3k.T3kClient, Recorder]:
+    recorder = Recorder(handler, clock)
+    client = t3k.T3kClient(
+        http=httpx.Client(transport=httpx.MockTransport(recorder)),
+        client_id="cid",
+        token_path=token_path,
+        limiter=t3k.RateLimiter(clock=clock.time, sleep=clock.sleep),
+        sleep=clock.sleep,
+    )
+    return client, recorder
+
+
+# ---------- PKCE · OAuth ----------
+
+
+def test_pkce_pair_is_s256() -> None:
+    verifier, challenge = t3k.make_pkce_pair()
+    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=")
+    assert 43 <= len(verifier) <= 128
+    assert re.fullmatch(r"[A-Za-z0-9\-._~]+", verifier) is not None
+    assert challenge == expected.decode()
+    assert t3k.make_pkce_pair()[0] != verifier
+
+
+def test_authorization_url_has_exact_pkce_params() -> None:
+    url = t3k.authorization_url("cid", "http://127.0.0.1:8976/callback", "chal", "st")
+    parts = urlsplit(url)
+    assert f"{parts.scheme}://{parts.netloc}{parts.path}" == t3k.AUTHORIZE_URL
+    assert parse_qs(parts.query) == {
+        "response_type": ["code"],
+        "client_id": ["cid"],
+        "redirect_uri": ["http://127.0.0.1:8976/callback"],
+        "code_challenge": ["chal"],
+        "code_challenge_method": ["S256"],
+        "state": ["st"],
+    }
+
+
+def test_exchange_code_posts_verifier_and_saves_token_0600(tmp_path: Path) -> None:
+    clock = FakeClock()
+    recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), clock)
+    http = httpx.Client(transport=httpx.MockTransport(recorder))
+    path = tmp_path / "secrets" / "t3k_token.json"
+
+    token = t3k.exchange_code(
+        http, "cid", "the-code", "the-verifier", "http://127.0.0.1:1/cb", path
+    )
+
+    assert str(recorder.requests[0].url) == t3k.TOKEN_URL
+    assert parse_qs(recorder.requests[0].content.decode()) == {
+        "grant_type": ["authorization_code"],
+        "code": ["the-code"],
+        "code_verifier": ["the-verifier"],
+        "redirect_uri": ["http://127.0.0.1:1/cb"],
+        "client_id": ["cid"],
+    }
+    assert token == t3k.Token.model_validate(token_response(1))
+    assert json.loads(path.read_text()) == token_response(1)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_exchange_code_error_status_raises(tmp_path: Path) -> None:
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(400, json={})))
+    with pytest.raises(t3k.AuthError):
+        t3k.exchange_code(http, "cid", "c", "v", "http://127.0.0.1:1/cb", tmp_path / "t.json")
+
+
+def test_401_refreshes_token_once_then_retries(token_path: Path) -> None:
+    token_path.chmod(0o644)  # 덮어쓸 때도 600으로 되돌리는지 본다
+    calls = {"search": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/oauth/token":
+            return httpx.Response(200, json=token_response(1))
+        calls["search"] += 1
+        if calls["search"] == 1:
+            return httpx.Response(401)
+        return httpx.Response(200, json={"data": []})
+
+    client, rec = make_client(handler, token_path, FakeClock())
+    client.get(f"{API}{t3k.SEARCH_PATH}")
+
+    assert rec.paths == [t3k.SEARCH_PATH, "/api/v1/oauth/token", t3k.SEARCH_PATH]
+    assert parse_qs(rec.requests[1].content.decode()) == {
+        "grant_type": ["refresh_token"],
+        "refresh_token": ["refresh-0"],
+        "client_id": ["cid"],
+    }
+    assert [r.headers["Authorization"] for r in (rec.requests[0], rec.requests[2])] == [
+        "Bearer access-0",
+        "Bearer access-1",
+    ]
+    assert json.loads(token_path.read_text()) == token_response(1)
+    assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+
+
+def test_second_401_after_refresh_raises_auth_error(token_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/oauth/token":
+            return httpx.Response(200, json=token_response(1))
+        return httpx.Response(401)
+
+    client, rec = make_client(handler, token_path, FakeClock())
+    with pytest.raises(t3k.AuthError):
+        client.get(f"{API}{t3k.SEARCH_PATH}")
+    assert rec.paths == [t3k.SEARCH_PATH, "/api/v1/oauth/token", t3k.SEARCH_PATH]
+
+
+def test_missing_token_file_raises_before_any_request(tmp_path: Path) -> None:
+    client, rec = make_client(lambda r: httpx.Response(200), tmp_path / "none.json", FakeClock())
+    with pytest.raises(t3k.AuthError):
+        client.get(f"{API}{t3k.SEARCH_PATH}")
+    assert rec.requests == []
+
+
+# ---------- 검색 · 후보 ----------
+
+
+def search_handler(ids: list[int]) -> Handler:
+    # 가정(문서 미확인): 검색 응답 봉투 {"data": [...], "page", "page_size", "total"}
+    def handler(request: httpx.Request) -> httpx.Response:
+        data = [{"id": i, "title": f"tone {i}", "gear": "amp"} for i in ids]
+        return httpx.Response(
+            200, json={"data": data, "page": 1, "page_size": len(ids), "total": len(ids)}
+        )
+
+    return handler
+
+
+def test_search_sends_exact_params_and_returns_ids(token_path: Path) -> None:
+    ids = list(range(500, 520))
+    client, rec = make_client(search_handler(ids), token_path, FakeClock())
+
+    result = t3k.search(client, "Twin Reverb", "amp")
+
+    assert result == ids
+    assert rec.paths == [t3k.SEARCH_PATH]
+    assert dict(rec.requests[0].url.params) == {
+        "query": "Twin Reverb",
+        "gears": "amp",
+        "sort": "downloads-all-time",
+        "page_size": str(t3k.MAX_CANDIDATES),
+    }
+
+
+@pytest.mark.parametrize("page_size", [0, t3k.MAX_PAGE_SIZE + 1])
+def test_search_rejects_out_of_range_page_size(token_path: Path, page_size: int) -> None:
+    client, rec = make_client(search_handler([1]), token_path, FakeClock())
+    with pytest.raises(ValueError):
+        t3k.search(client, "x", "amp", page_size=page_size)
+    assert rec.requests == []
+
+
+def test_search_accepts_max_page_size_and_amp_cab(token_path: Path) -> None:
+    client, rec = make_client(search_handler([7]), token_path, FakeClock())
+    assert t3k.search(client, "x", "amp-cab", page_size=t3k.MAX_PAGE_SIZE) == [7]
+    assert rec.requests[0].url.params["page_size"] == str(t3k.MAX_PAGE_SIZE)
+    assert rec.requests[0].url.params["gears"] == "amp-cab"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, content=b"<html>not json"),
+        httpx.Response(200, json={"items": []}),
+        httpx.Response(200, json={"data": [{"title": "no id"}]}),
+    ],
+)
+def test_search_malformed_response_raises(token_path: Path, response: httpx.Response) -> None:
+    client, _ = make_client(lambda r: response, token_path, FakeClock())
+    with pytest.raises(t3k.ResponseError):
+        t3k.search(client, "x", "amp")
+
+
+@pytest.mark.parametrize("source", ["search", "user"])
+@pytest.mark.parametrize("n", [1, 20, 21])
+def test_make_candidates_truncates_to_max(source: str, n: int) -> None:
+    ids = list(range(1000, 1000 + n))
+    cand = t3k.make_candidates("clean", ids, source)
+    assert (t3k.MAX_CANDIDATES, t3k.MAX_PAGE_SIZE) == (20, 25)
+    assert cand.tone_ids == ids[: t3k.MAX_CANDIDATES]
+    assert len(cand.tone_ids) == min(n, 20)
+    assert cand.source == source
+
+
+def test_search_21_results_become_exactly_20_candidates(token_path: Path) -> None:
+    ids = list(range(700, 721))
+    client, _ = make_client(search_handler(ids), token_path, FakeClock())
+    cand = t3k.make_candidates("clean", t3k.search(client, "x", "amp"), "search")
+    assert len(cand.tone_ids) == 20
+    assert cand.tone_ids == ids[:20]
+
+
+def test_search_rejects_unknown_gear(token_path: Path) -> None:
+    client, rec = make_client(search_handler([1]), token_path, FakeClock())
+    with pytest.raises(ValueError):
+        t3k.search(client, "x", "pedal")  # type: ignore[arg-type]
+    assert rec.requests == []
+
+
+def test_refresh_failure_raises_auth_error(token_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/oauth/token":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return httpx.Response(401)
+
+    client, rec = make_client(handler, token_path, FakeClock())
+    with pytest.raises(t3k.AuthError):
+        client.get(f"{API}{t3k.SEARCH_PATH}")
+    assert rec.paths == [t3k.SEARCH_PATH, "/api/v1/oauth/token"]
+    assert json.loads(token_path.read_text()) == token_response(0)
+
+
+def test_make_candidates_empty_raises() -> None:
+    with pytest.raises(ValueError):
+        t3k.make_candidates("clean", [], "user")
+
+
+def test_candidates_file_over_max_rejected() -> None:
+    raw = {"archetype": "a", "source": "user", "tone_ids": list(range(t3k.MAX_CANDIDATES + 1))}
+    with pytest.raises(ValueError):
+        t3k.Candidates.model_validate(raw)
+
+
+# ---------- 요청률 ----------
+
+
+def test_rate_limiter_caps_any_60s_window_at_90_counting_retries_and_refreshes(
+    token_path: Path,
+) -> None:
+    statuses: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        n = len(statuses) + 1
+        if request.url.path == "/api/v1/oauth/token":
+            resp = httpx.Response(200, json=token_response(n))
+        elif n % 11 == 0:
+            resp = httpx.Response(401)
+        elif n % 7 == 0:
+            resp = httpx.Response(429, headers={"Retry-After": "0"})
+        else:
+            resp = httpx.Response(200, json={"data": []})
+        statuses.append(resp.status_code)
+        return resp
+
+    clock = FakeClock()
+    client, rec = make_client(handler, token_path, clock)
+    while len(rec.requests) < 300:
+        client.get(f"{API}{t3k.SEARCH_PATH}")
+
+    times = rec.times
+    max_in_window = max(sum(1 for u in times if t <= u < t + 60.0) for t in times)
+    assert t3k.RATE_LIMIT_MAX == 90
+    assert max_in_window == t3k.RATE_LIMIT_MAX
+    # 갱신과 429 재시도도 기록된 요청(=제한기 통과분)에 들어 있다
+    assert rec.paths.count("/api/v1/oauth/token") == statuses.count(401)
+    assert clock.sleeps.count(0.0) == statuses.count(429)
+    assert len(rec.requests) == len(statuses)
+
+
+# ---------- 승인 · 다운로드 ----------
+
+
+def model_url(model_id: int) -> str:
+    # 가정(문서 미확인): model_url은 API 호스트의 서명 URL(1시간 만료)
+    return f"{API}/api/v1/models/{model_id}/download?expires=3600&sig=sig{model_id}"
+
+
+class FakeApi:
+    """톤 메타·모델 목록·모델 파일을 흉내 낸다. overrides의 경로는 큐에 든 응답을 먼저 돌려준다."""
+
+    def __init__(self, tones: dict[int, list[int]]) -> None:
+        self.tones = tones
+        self.overrides: dict[str, list[httpx.Response]] = {}
+
+    def meta(self, tone_id: int) -> dict[str, object]:
+        # 가정(문서 미확인): 톤 상세에 license 문자열과 models(model_url 포함)가 들어 있다
+        return {
+            "id": tone_id,
+            "title": f"tone {tone_id}",
+            "license": f"CC-BY-4.0 tone {tone_id}",
+            "models": [{"id": m, "model_url": model_url(m)} for m in self.tones[tone_id]],
+        }
+
+    @staticmethod
+    def model_bytes(model_id: int) -> bytes:
+        return json.dumps({"architecture": "SlimmableContainer", "id": model_id}).encode()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if self.overrides.get(path):
+            return self.overrides[path].pop(0)
+        if request.headers.get("Authorization") != "Bearer access-0":
+            return httpx.Response(401)
+        if m := re.fullmatch(r"/api/v1/tones/(\d+)", path):
+            return httpx.Response(200, json=self.meta(int(m[1])))
+        if m := re.fullmatch(r"/api/v1/models/(\d+)/download", path):
+            return httpx.Response(200, content=self.model_bytes(int(m[1])))
+        return httpx.Response(404)
+
+
+TONES = {101: [1011, 1012], 102: [1021], 103: [1031]}
+
+
+def expected_files(tone_ids: list[int]) -> set[str]:
+    files: set[str] = set()
+    for tone_id in tone_ids:
+        base = f"neural-models-t3k/{tone_id}"
+        files |= {f"{base}/tone.json", f"{base}/license.txt"}
+        files |= {f"{base}/{m}.nam" for m in TONES[tone_id]}
+    return files
+
+
+def files_under(root: Path) -> set[str]:
+    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def approved(tmp_path: Path) -> tuple[Path, Path]:
+    cand_path = tmp_path / "candidates.json"
+    cand_path.write_text(t3k.make_candidates("clean", list(TONES), "user").model_dump_json())
+    approvals_path = tmp_path / "state" / "approvals.json"
+    t3k.approve(cand_path, approvals_path)
+    return cand_path, approvals_path
+
+
+def test_approve_records_sha256_and_ids(tmp_path: Path) -> None:
+    cand_path = tmp_path / "candidates.json"
+    cand_path.write_text(t3k.make_candidates("clean", [5, 6], "search").model_dump_json())
+    approvals_path = tmp_path / "approvals.json"
+
+    t3k.approve(cand_path, approvals_path)
+    t3k.approve(cand_path, approvals_path)
+
+    record = {
+        "candidates_sha256": hashlib.sha256(cand_path.read_bytes()).hexdigest(),
+        "archetype": "clean",
+        "tone_ids": [5, 6],
+    }
+    assert json.loads(approvals_path.read_text()) == {"approvals": [record, record]}
+
+
+def test_approve_empty_candidate_file_raises(tmp_path: Path) -> None:
+    cand_path = tmp_path / "candidates.json"
+    cand_path.write_text(json.dumps({"archetype": "a", "source": "user", "tone_ids": []}))
+    with pytest.raises(ValueError):
+        t3k.approve(cand_path, tmp_path / "approvals.json")
+
+
+def test_download_before_approval_raises_with_zero_requests(
+    tmp_path: Path, token_path: Path
+) -> None:
+    cand_path = tmp_path / "candidates.json"
+    cand_path.write_text(t3k.make_candidates("clean", list(TONES), "user").model_dump_json())
+    client, rec = make_client(FakeApi(TONES), token_path, FakeClock())
+
+    with pytest.raises(t3k.ApprovalError):
+        t3k.download(client, cand_path, tmp_path / "approvals.json", root=tmp_path / "t3k")
+    assert rec.requests == []
+    assert files_under(tmp_path) == {"candidates.json", "secrets/t3k_token.json"}
+
+
+def test_download_after_candidates_changed_raises_with_zero_requests(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    cand_path.write_text(t3k.make_candidates("clean", [101, 999], "user").model_dump_json())
+    client, rec = make_client(FakeApi(TONES), token_path, FakeClock())
+
+    with pytest.raises(t3k.ApprovalError):
+        t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k")
+    assert rec.requests == []
+
+
+def test_download_id_outside_approved_list_rejected(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    client, rec = make_client(FakeApi(TONES), token_path, FakeClock())
+
+    with pytest.raises(t3k.ApprovalError):
+        t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k", tone_ids=[101, 999])
+    assert rec.requests == []
+
+
+def test_download_writes_only_models_meta_license_and_no_url(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    client, _ = make_client(api, token_path, FakeClock())
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [t3k.ItemResult(tone_id=t, status="downloaded") for t in TONES]
+    assert files_under(root) == expected_files(list(TONES))
+    base = root / "neural-models-t3k"
+    for tone_id, model_ids in TONES.items():
+        for m in model_ids:
+            assert (base / str(tone_id) / f"{m}.nam").read_bytes() == api.model_bytes(m)
+        assert (base / str(tone_id) / "license.txt").read_text() == api.meta(tone_id)["license"]
+        assert json.loads((base / str(tone_id) / "tone.json").read_text()) == {
+            "id": tone_id,
+            "title": f"tone {tone_id}",
+            "license": f"CC-BY-4.0 tone {tone_id}",
+            "models": [{"id": m} for m in model_ids],
+        }
+    all_urls = [model_url(m).encode() for ids in TONES.values() for m in ids]
+    stored = [p.read_bytes() for p in root.rglob("*") if p.is_file()]
+    assert [u for u in all_urls for content in stored if u in content] == []
+    assert [content for content in stored if b"sig=" in content] == []
+
+
+def test_download_subset_of_approved_ids(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    client, _ = make_client(FakeApi(TONES), token_path, FakeClock())
+    root = tmp_path / "t3k"
+    results = t3k.download(client, cand_path, approvals_path, root=root, tone_ids=[102])
+    assert results == [t3k.ItemResult(tone_id=102, status="downloaded")]
+    assert files_under(root) == expected_files([102])
+
+
+def test_429_waits_retry_after_then_succeeds(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    retry_after = ["5", "2"]
+    api.overrides["/api/v1/models/1021/download"] = [
+        httpx.Response(429, headers={"Retry-After": s}) for s in retry_after
+    ]
+    clock = FakeClock()
+    client, rec = make_client(api, token_path, clock)
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert clock.sleeps == [float(s) for s in retry_after]
+    assert rec.paths.count("/api/v1/models/1021/download") == len(retry_after) + 1
+    assert results == [t3k.ItemResult(tone_id=t, status="downloaded") for t in TONES]
+    assert files_under(root) == expected_files(list(TONES))
+
+
+def test_429_more_than_3_retries_fails_only_that_item(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    attempts = t3k.MAX_429_RETRIES + 1
+    api.overrides["/api/v1/models/1021/download"] = [
+        httpx.Response(429, headers={"Retry-After": "1"}) for _ in range(attempts)
+    ]
+    clock = FakeClock()
+    client, rec = make_client(api, token_path, clock)
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert t3k.MAX_429_RETRIES == 3
+    assert clock.sleeps == [1.0] * t3k.MAX_429_RETRIES
+    assert rec.paths.count("/api/v1/models/1021/download") == attempts
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason="요청 한도 초과(429)"),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert files_under(root) == expected_files([101, 103])
+
+
+def test_429_without_retry_after_fails_item(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/tones/102"] = [httpx.Response(429)]
+    clock = FakeClock()
+    client, _ = make_client(api, token_path, clock)
+
+    results = t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k")
+
+    assert clock.sleeps == []
+    assert results[1] == t3k.ItemResult(
+        tone_id=102, status="failed", reason="429 응답에 Retry-After 없음"
+    )
+    assert [r.status for r in results] == ["downloaded", "failed", "downloaded"]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/tones/102", "/api/v1/models/1021/download"])
+def test_403_fails_item_as_partner_only(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path], path: str
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides[path] = [httpx.Response(403)]
+    client, _ = make_client(api, token_path, FakeClock())
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason=t3k.PARTNER_ONLY),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert t3k.PARTNER_ONLY == "파트너 전용"
+    assert files_under(root) == expected_files([101, 103])
+
+
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (httpx.Response(200, content=b"{broken"), "응답 형식 오류: <본문>: json_invalid"),
+        (
+            httpx.Response(200, json={"id": 101, "title": "no license, no models"}),
+            "응답 형식 오류: license: missing; models: missing",
+        ),
+        (
+            httpx.Response(200, json={"id": 101, "license": "CC0", "models": []}),
+            "응답 형식 오류: models: too_short",
+        ),
+    ],
+)
+def test_malformed_tone_meta_fails_item_with_explicit_reason(
+    tmp_path: Path,
+    token_path: Path,
+    approved: tuple[Path, Path],
+    response: httpx.Response,
+    reason: str,
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/tones/101"] = [response]
+    client, _ = make_client(api, token_path, FakeClock())
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert [(r.tone_id, r.status) for r in results] == [
+        (101, "failed"),
+        (102, "downloaded"),
+        (103, "downloaded"),
+    ]
+    assert results[0].reason == reason
+    assert files_under(root) == expected_files([102, 103])
+
+
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (httpx.Response(302, headers={"Location": "https://cdn.example.test/x"}), "HTTP 302"),
+        (
+            httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+            "429 응답의 Retry-After 해석 불가: 'Wed, 21 Oct 2026 07:28:00 GMT'",
+        ),
+    ],
+)
+def test_other_failures_fail_only_that_item(
+    tmp_path: Path,
+    token_path: Path,
+    approved: tuple[Path, Path],
+    response: httpx.Response,
+    reason: str,
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/models/1021/download"] = [response]
+    clock = FakeClock()
+    client, _ = make_client(api, token_path, clock)
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason=reason),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert clock.sleeps == []
+    assert files_under(root) == expected_files([101, 103])
+
+
+def raising(api: FakeApi, path: str, exc_type: type[httpx.TransportError], times: int) -> Handler:
+    """실제 httpx처럼 전송 오류는 응답이 아니라 예외로 낸다."""
+    left = {"n": times}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == path and left["n"] > 0:
+            left["n"] -= 1
+            raise exc_type("boom", request=request)
+        return api(request)
+
+    return handler
+
+
+def backoffs(n: int) -> list[float]:
+    return [t3k.RETRY_BACKOFF_S * 2**i for i in range(n)]
+
+
+def test_transport_error_is_retried_with_backoff_then_succeeds(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    clock = FakeClock()
+    client, rec = make_client(
+        raising(FakeApi(TONES), "/api/v1/tones/102", httpx.ConnectTimeout, 2), token_path, clock
+    )
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [t3k.ItemResult(tone_id=t, status="downloaded") for t in TONES]
+    assert clock.sleeps == backoffs(2)
+    assert rec.paths.count("/api/v1/tones/102") == 3
+    assert files_under(root) == expected_files(list(TONES))
+
+
+def test_persistent_transport_error_fails_only_that_item(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    clock = FakeClock()
+    client, rec = make_client(
+        raising(FakeApi(TONES), "/api/v1/tones/102", httpx.ReadTimeout, 99), token_path, clock
+    )
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason="전송 오류: ReadTimeout"),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert rec.paths.count("/api/v1/tones/102") == t3k.MAX_ERROR_RETRIES + 1
+    assert clock.sleeps == backoffs(t3k.MAX_ERROR_RETRIES)
+    assert files_under(root) == expected_files([101, 103])
+
+
+def test_5xx_is_retried_then_succeeds(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/models/1021/download"] = [httpx.Response(503), httpx.Response(500)]
+    clock = FakeClock()
+    client, _ = make_client(api, token_path, clock)
+
+    results = t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k")
+
+    assert results == [t3k.ItemResult(tone_id=t, status="downloaded") for t in TONES]
+    assert clock.sleeps == backoffs(2)
+
+
+def test_persistent_5xx_fails_only_that_item_with_the_status(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/models/1021/download"] = [httpx.Response(503)] * (
+        t3k.MAX_ERROR_RETRIES + 1
+    )
+    clock = FakeClock()
+    client, _ = make_client(api, token_path, clock)
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason="HTTP 503"),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert clock.sleeps == backoffs(t3k.MAX_ERROR_RETRIES)
+    assert files_under(root) == expected_files([101, 103])
+
+
+def test_client_get_gives_up_with_network_error_after_max_retries(token_path: Path) -> None:
+    clock = FakeClock()
+    client, rec = make_client(
+        raising(FakeApi(TONES), t3k.SEARCH_PATH, httpx.ConnectError, 99), token_path, clock
+    )
+    with pytest.raises(t3k.NetworkError, match="ConnectError"):
+        client.get(f"{API}{t3k.SEARCH_PATH}")
+    assert len(rec.requests) == t3k.MAX_ERROR_RETRIES + 1
+
+
+def test_download_empty_tone_ids_raises_with_zero_requests(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    client, rec = make_client(FakeApi(TONES), token_path, FakeClock())
+    with pytest.raises(ValueError):
+        t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k", tone_ids=[])
+    assert rec.requests == []
+
+
+def test_bearer_not_sent_to_foreign_model_host(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    foreign = "https://cdn.example.test/m/1021?sig=x"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/tones/102":
+            meta = api.meta(102) | {"models": [{"id": 1021, "model_url": foreign}]}
+            return httpx.Response(200, json=meta)
+        if request.url.host == "cdn.example.test":
+            return httpx.Response(200, content=api.model_bytes(1021))
+        return api(request)
+
+    client, rec = make_client(handler, token_path, FakeClock())
+    t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k", tone_ids=[102])
+
+    cdn = [r for r in rec.requests if r.url.host == "cdn.example.test"]
+    assert [r.headers.get("Authorization") for r in cdn] == [None]

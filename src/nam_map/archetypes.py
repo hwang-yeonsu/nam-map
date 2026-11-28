@@ -1,0 +1,121 @@
+"""아키타입(설계서 §4.3 6개 시드) 추가·수정과 골든 지정. state `archetypes.json`에 저장한다.
+
+골든은 사용자가 기준 IR로 듣고 정한다. 지정 시점의 기준 IR sha256을 함께 기록한다.
+"""
+
+from collections.abc import Callable
+from functools import wraps
+
+from pydantic import TypeAdapter
+
+from nam_map import pipeline, render
+from nam_map.models import Archetype, Golden
+from nam_map.store import STATE_LOCK, Store
+
+
+def _locked[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """읽고-고쳐-쓰는 갱신을 스레드끼리 직렬화한다."""
+
+    @wraps(fn)
+    def inner(*args: P.args, **kwargs: P.kwargs) -> R:
+        with STATE_LOCK:
+            return fn(*args, **kwargs)
+
+    return inner
+
+
+_SEEDS = (
+    (
+        "Clean_Glassy_Funk",
+        "Cory Wong / Nile Rodgers / Mayer Clean",
+        "Fender Twin / Blackface Deluxe",
+    ),
+    (
+        "Blues_EoB_Vocal",
+        "John Mayer (Continuum/Trio) / Robben Ford",
+        "Dumble ODS / Two-Rock Custom",
+    ),
+    (
+        "Vintage_Plexi_Roar",
+        "Jimi Hendrix / Eddie Van Halen (Early)",
+        "Marshall Super Lead 1959 (Variac)",
+    ),
+    ("80s_HardRock_Crunch", "Slash / Classic Heavy Metal", "Marshall JCM800 2203 (Boosted)"),
+    (
+        "90s_Prog_Thrash_Tight",
+        "Metallica (MOP/AJFA) / John Petrucci",
+        "Mesa/Boogie Mark IIC+ (Lead GEQ)",
+    ),
+    (
+        "Modern_Djent_Surgical",
+        "Periphery (Misha Mansoor) / Modern Metalcore",
+        "EVH 5150 III Stealth / Revv Gen",
+    ),
+)
+SEED_NAMES = tuple(name for name, _, _ in _SEEDS)
+_list = TypeAdapter(list[Archetype])
+
+
+def seeds() -> list[Archetype]:
+    return [Archetype(name=n, description=f"{who} — 앵커: {anchor}") for n, who, anchor in _SEEDS]
+
+
+def load(store: Store) -> list[Archetype]:
+    data = store.read_state("archetypes")
+    return seeds() if data is None else _list.validate_python(data)
+
+
+def _save(store: Store, items: list[Archetype]) -> None:
+    store.write_state("archetypes", _list.dump_python(items, mode="json"))
+
+
+def get(store: Store, name: str) -> Archetype:
+    for a in load(store):
+        if a.name == name:
+            return a
+    raise ValueError(f"없는 아키타입: {name!r} (있는 것: {[a.name for a in load(store)]})")
+
+
+def _replace(store: Store, name: str, new: Archetype) -> None:
+    items = load(store)
+    idx = [a.name for a in items].index(get(store, name).name)
+    items[idx] = new
+    _save(store, items)
+
+
+@_locked
+def add(store: Store, name: str, description: str) -> None:
+    items = load(store)
+    if name in {a.name for a in items}:
+        raise ValueError(f"이미 있는 아키타입: {name!r}")
+    _save(store, [*items, Archetype(name=name, description=description)])
+
+
+@_locked
+def edit(store: Store, name: str, description: str) -> None:
+    _replace(store, name, get(store, name).model_copy(update={"description": description}))
+
+
+@_locked
+def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0) -> None:
+    a = get(store, name)
+    _, ir_sha = render.reference_ir(store)
+    j = pipeline.gate0_judgments(store, pipeline.list_profiles(store)).get(profile_id)
+    if j is None or j.verdict != "pass":
+        raise ValueError(
+            f"골든은 포함·측정된 앰프 전용 Gate 0 pass 프로파일이어야 한다: {profile_id} "
+            f"(현재 {'측정 없음·제외' if j is None else j.verdict})"
+        )
+    if profile_id in {g.profile_id for g in a.goldens}:
+        raise ValueError(f"이미 {name}의 골든이다: {profile_id}")
+    g = Golden(profile_id=profile_id, max_value=max_value, reference_ir_sha256=ir_sha)
+    _replace(store, name, a.model_copy(update={"goldens": [*a.goldens, g]}))
+
+
+@_locked
+def remove_golden(store: Store, name: str, profile_id: str) -> None:
+    a = get(store, name)
+    kept = [g for g in a.goldens if g.profile_id != profile_id]
+    if len(kept) == len(a.goldens):
+        raise ValueError(f"{name}의 골든이 아니다: {profile_id}")
+    _replace(store, name, a.model_copy(update={"goldens": kept}))

@@ -1,0 +1,53 @@
+[project]
+name = "nam-map"
+version = "0.1.0"
+description = "NAM A2 품질 평가(Gate 0·Q_tech)와 톤 맵·추천 엔진"
+readme = "README.md"
+authors = [
+    { name = "hwgyeonsu", email = "71953870+hwang-yeonsu@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29.0",
+    "neural-amp-modeler==0.13.0",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
+    "pyloudnorm>=0.2.0",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "soundfile>=0.14.0",
+    "torch>=2.15.0",
+]
+
+[project.scripts]
+nam-map = "nam_map.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.11,<0.10.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+# 파이프라인 산출물(리뷰·감사 문서 속 코드 조각)은 소스가 아니다
+extend-exclude = [".amplified", ".deep-research", ".dynamic-review", ".cold-test", ".omc"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
