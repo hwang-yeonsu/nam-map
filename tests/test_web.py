@@ -2,6 +2,7 @@
 
 import hashlib
 import http.client
+import io
 import re
 import threading
 import urllib.error
@@ -9,11 +10,15 @@ import urllib.parse
 import urllib.request
 
 import numpy as np
+import pyloudnorm as pyln
 import pytest
 import soundfile as sf
+from fixtures import a2_dict, write_nam
 from pipeline_fixtures import build_library, by_name, write_gate0_thresholds
+from scipy.signal import fftconvolve
 
-from nam_map import archetypes, pipeline, recommend, render, verify, web
+from nam_map import archetypes, pipeline, recommend, render, runner, verify, web
+from nam_map.nam_file import read_nam
 
 W = np.linspace(0.1, 1.0, 32)
 
@@ -648,3 +653,228 @@ def test_blind_and_qtech_pages_show_no_gear(app, monkeypatch):
     assert _texts(qtech, "li") == [f"보기 {k + 1} 순위" for k in range(len(sample))]
     for html in (blind, qtech):
         assert re.findall(r"Acme|<small", html) == []
+
+
+# --- Gate 0 기준 예시 ---
+
+REF_META = {
+    "amp": [
+        ("a_plexi.nam", {"gear_make": "Marshall", "gear_model": "Plexi", "gain": 0.6}),
+        ("b_null.nam", {"gear_make": "T3K-Null", "gear_model": "T3K-Null"}),
+    ],
+    "amp_cab": [("twin.nam", {"gear_make": "Fender", "gear_model": "Twin 2x12", "gain": 0.25})],
+}
+REF_GUIDE = (
+    "앰프 전용은 평범하게 마이킹한 앰프 소리로, "
+    "캐비넷 포함은 캐비넷을 두 번 지난 것처럼 먹먹하게 들린다."
+)
+REF_CAB = "같은 캡처에 캐비넷을 한 번 더(합성)"
+
+
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_refs(store, kinds=("amp", "amp_cab"), cab_ir=True):
+    """`<root>/gate0_reference/`에 합성 예시를 쓴다. (종류, 이름) → 경로."""
+    root = store.root / "gate0_reference"
+    paths = {}
+    for kind in kinds:
+        for k, (name, meta) in enumerate(REF_META[kind]):
+            seed = 900 + 10 * len(kind) + k
+            paths[kind, name] = write_nam(root, a2_dict(meta, seed=seed), tone_id=kind, name=name)
+    if cab_ir:  # 이름순 첫 파일(a_cab)만 쓴다. 여러 탭이라 소리가 달라진다
+        (root / "cab_ir").mkdir(parents=True)
+        for name, taps in (("b_other.wav", [1.0]), ("a_cab.wav", [0.5, 0.3, -0.2, 0.1])):
+            paths["cab_ir", name] = root / "cab_ir" / name
+            sf.write(paths["cab_ir", name], np.array(taps, dtype=np.float32), 48000)
+    return paths
+
+
+def _review_ids(store):
+    profiles = pipeline.list_profiles(store)
+    judg = pipeline.gate0_judgments(store, profiles)
+    return [
+        p.profile_id
+        for p in profiles
+        if p.profile_id in judg and judg[p.profile_id].verdict == "needs_review"
+    ]
+
+
+def _ref_srcs(kinds, cab_ir, clip):
+    want = []
+    for kind in kinds:
+        for i in range(len(REF_META[kind])):
+            cabs = (0, 1) if kind == "amp" and cab_ir else (0,)
+            q = f"/gate0-ref-audio?kind={kind}&amp;index={i}&amp;cab="
+            want += [f"{q}{cab}&amp;di={clip}" for cab in cabs]
+    return want
+
+
+def _expected_render(nam_path, di_path, *ir_paths):
+    """화면의 재생이 내야 할 소리를 픽스처에서 직접 계산한다.
+
+    앰프 → IR들(순서대로) → −18 LUFS 맞춤 → 피크가 0 dBFS를 넘으면 전체를 줄인다.
+    """
+    nf = read_nam(nam_path, nam_path.parent)
+    x, _ = sf.read(di_path, dtype="float32")
+    y = runner.run(runner.load_submodel(dict(nf.submodels)[1.0]), x).astype(np.float64)
+    for path in ir_paths:
+        y = fftconvolve(y, sf.read(path, dtype="float64")[0])
+    y *= 10 ** ((render.TARGET_LUFS - pyln.Meter(48000).integrated_loudness(y)) / 20)
+    return (y / max(1.0, np.abs(y).max())).astype(np.float32)
+
+
+@pytest.mark.parametrize(
+    "folders", [(), ("amp", "amp_cab", "cab_ir")], ids=["no-folder", "empty-folders"]
+)
+def test_gate0_reference_section_is_omitted_without_examples(app, folders):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    for name in folders:
+        (store.root / "gate0_reference" / name).mkdir(parents=True)
+    status, _, body = _get(base + "/gate0")
+    html = body.decode()
+    assert status == 200
+    assert re.findall(r"<h2>([^<]*)</h2>", html) == []
+    assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in _review_ids(store)]
+
+
+@pytest.mark.parametrize(
+    ("kinds", "cab_ir"),
+    [
+        (("amp", "amp_cab"), True),
+        (("amp", "amp_cab"), False),
+        (("amp_cab",), True),
+        (("amp",), False),
+        ((), True),  # IR만 있어도 폴더는 비어 있지 않다 — 구역은 그리고 재생기는 없다
+    ],
+)
+def test_gate0_reference_players_come_before_the_review_items(app, kinds, cab_ir):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    _write_refs(store, kinds, cab_ir)
+    review = _review_ids(store)
+    html = _get(f"{base}/gate0?di=riff")[2].decode()
+    assert re.findall(r"<h2>([^<]*)</h2>", html) == ["기준 예시", "확인 필요"]
+    assert _srcs(html) == [
+        *_ref_srcs(kinds, cab_ir, "riff"),
+        *[f"/audio/{pid}?di=riff" for pid in review],
+    ]
+
+
+def test_gate0_reference_section_names_each_example_and_leaves_the_review_list_alone(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    before = _get(base + "/gate0")[2].decode()
+    review = _review_ids(store)
+    assert before.count('name="profile_id"') == len(review) >= 1
+    _write_refs(store)
+    html = _get(base + "/gate0")[2].decode()
+    # DI 클립 고르기 바로 아래, 확인 필요 항목 위
+    assert html.index("클립 적용") < html.index("<h2>기준 예시</h2>") < html.index("<h2>확인 필요")
+    section, items = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")
+    assert _texts(section, "p") == [REF_GUIDE]
+    assert _texts(section, "li") == [
+        f"a_plexi.nam Marshall Plexi · gain 0.60 앰프 전용 {REF_CAB}",
+        f"b_null.nam 앰프 전용 {REF_CAB}",  # 장비 표시할 값이 없다
+        "twin.nam Fender Twin 2x12 · gain 0.25 Amp + Cab 캡처(실제)",
+    ]
+    assert re.findall(r"<(ul|ol)([^>]*)>", html) == [("ul", ' class="rows"')] * 2
+    # 예시는 라이브러리 밖이다: 확인 필요 항목·프로파일 표는 그대로
+    assert (_review_ids(store), items) == (review, before.split("</form>", 1)[1])
+    assert re.findall(r'name="profile_id" value="(\w+)"', html) == review
+    assert re.findall(r'name="di" value="([^"]*)"', html) == ["di"] * len(review)
+    assert _get(base + "/")[2].decode().count("<tr data-status=") == len(entries)
+
+
+def test_gate0_reference_audio_plays_plain_and_through_the_extra_cab(app):
+    store, _, base, tmp_path = app
+    ir_sha = _configure_audio(store, tmp_path)
+    ir, di, riff = tmp_path / "ir.wav", tmp_path / "di.wav", _write_clip(store, "riff")
+    paths = _write_refs(store)
+    amp, twin, cab = (
+        paths["amp", "a_plexi.nam"],
+        paths["amp_cab", "twin.nam"],
+        paths["cab_ir", "a_cab.wav"],
+    )
+    url = base + "/gate0-ref-audio?"
+    responses = [
+        _get(url + "kind=amp&index=0&cab=0&di=riff"),
+        _get(url + "kind=amp&index=0&cab=1&di=riff"),
+        _get(url + "kind=amp_cab&index=0&cab=0"),  # di 없음 → 기본 클립
+    ]
+    assert [(s, ctype, body[:4]) for s, ctype, body in responses] == [
+        (200, "audio/wav", b"RIFF")
+    ] * 3
+    plain, cabbed, real = (sf.read(io.BytesIO(r[2]), dtype="float32")[0] for r in responses)
+    np.testing.assert_allclose(plain, _expected_render(amp, riff, ir), atol=1e-6)
+    np.testing.assert_allclose(cabbed, _expected_render(amp, riff, cab, ir), atol=1e-6)
+    np.testing.assert_allclose(real, _expected_render(twin, di, ir), atol=1e-6)
+    assert len(cabbed) == len(plain) + sf.info(cab).frames - 1
+    assert float(np.abs(cabbed[: len(plain)] - plain).max()) > 1e-3  # cab=0과 다른 소리
+    assert store.read_state("listening") == [
+        {
+            "kind": "reference_play",
+            "profile_id": _sha(nam),
+            "ir_sha256": ir_sha,
+            "di_sha256": _sha(clip),
+            "extra_ir_sha256": extra,
+        }
+        for nam, clip, extra in ((amp, riff, None), (amp, riff, _sha(cab)), (twin, di, None))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "status", "message"),
+    [
+        ("kind=nope&index=0&cab=0", 400, "kind는 amp|amp_cab: 'nope'"),
+        ("kind=cab_ir&index=0&cab=0", 400, "kind는 amp|amp_cab: 'cab_ir'"),
+        # 경로를 이어 붙이면 <root>/di(실제 폴더)에 닿는다 — 정해진 종류만 받는다
+        ("kind=..%2Fdi&index=0&cab=0", 400, "kind는 amp|amp_cab: '../di'"),
+        ("index=0&cab=0", 400, "kind 필요"),
+        ("kind=amp&index=2&cab=0", 400, "범위 밖 인덱스 2 (0~1)"),
+        ("kind=amp_cab&index=1&cab=0", 400, "범위 밖 인덱스 1 (0~0)"),
+        ("kind=amp&index=-1&cab=0", 400, "index는 0 이상 정수: '-1'"),
+        ("kind=amp&cab=0", 400, "index 필요"),
+        ("kind=amp&index=0", 400, "cab 필요"),
+        ("kind=amp&index=0&cab=2", 400, "cab은 0|1: '2'"),
+        ("kind=amp_cab&index=0&cab=1", 400, "cab=1은 kind=amp에서만 된다"),
+        ("kind=amp&index=0&cab=0&di=nope", 404, "없는 DI 클립: 'nope'"),
+    ],
+)
+def test_bad_gate0_reference_audio_request_is_an_explicit_error(app, query, status, message):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_refs(store)
+    got = _get(f"{base}/gate0-ref-audio?{query}")
+    assert (got[0], got[1], got[2].decode()) == (status, "text/plain; charset=utf-8", message)
+    assert store.read_state("listening") is None
+    assert list((store.root / "render").glob("*")) == []
+
+
+def test_gate0_reference_cab_play_without_a_cab_ir_is_409(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_refs(store, cab_ir=False)
+    (store.root / "gate0_reference" / "cab_ir").mkdir()
+    status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp&index=0&cab=1")
+    assert (status, "gate0_reference/cab_ir" in body.decode()) == (409, True)
+    assert store.read_state("listening") is None
+
+
+def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    paths = _write_refs(store)
+    paths["cab_ir", "a_cab.wav"].write_bytes(b"not audio")
+    paths["amp_cab", "twin.nam"].write_text("not json")
+    html = _get(base + "/gate0")[2].decode()  # 화면은 뜬다 — 읽지 못한 예시는 이름만 보인다
+    section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
+    assert _texts(section, "li")[-1] == "twin.nam Amp + Cab 캡처(실제)"
+    status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp&index=0&cab=1")
+    assert (status, "a_cab.wav" in body.decode()) == (409, True)
+    status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp_cab&index=0&cab=0")
+    assert (status, "twin.nam" in body.decode()) == (409, True)
+    assert store.read_state("listening") is None

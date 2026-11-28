@@ -4,17 +4,24 @@
 블라인드 시행(/blind), Q_tech 청취 순위(/qtech). 모든 재생은 `render.render`를 거치고
 청취 기록에 기준 IR·DI sha256이 남는다. 기준 IR·DI가 없으면 재생은 409 에러다.
 듣는 DI 클립은 페이지마다 고르고(`?di=<이름>`), 그 페이지의 모든 재생에 같은 클립을 쓴다.
+
+/gate0의 '기준 예시'는 `<store.root>/gate0_reference/`에서 읽는다: `amp/*.nam`(앰프 전용),
+`amp_cab/*.nam`(실제 Amp + Cab 캡처), `cab_ir/*.wav`(선택 — 이름순 첫 파일로 앰프 전용 예시에
+캐비넷을 한 번 더 건 소리를 만든다). 라이브러리 밖 폴더라 점수·순위·추천·확인 필요 목록에
+들지 않는다.
 """
 
 import html
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
 
 from nam_map import archetypes, listening, pipeline, recommend, render, verify
+from nam_map.nam_file import read_nam
 from nam_map.store import Store
 
 HOST = "127.0.0.1"
@@ -26,6 +33,8 @@ NAV = (
     ("/blind?method=high_dim", "블라인드 · 고차원"),
     ("/qtech", "Q_tech 청취"),
 )
+REF_DIR = "gate0_reference"
+REF_LABELS = {"amp": "앰프 전용", "amp_cab": "Amp + Cab 캡처(실제)"}  # 하위 폴더 → 재생기 이름
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
     ":root{color-scheme:light dark;--bg:#f7f7f8;--fg:#1d1f23;--muted:#5c6470;--line:#d3d7dd;"
@@ -49,6 +58,7 @@ _STYLE = (
     "margin:8px 0;border:1px solid var(--line);border-radius:6px;background:var(--card)}"
     ".rows form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}"
     ".desc{flex:1 1 240px}.gear{color:var(--muted)}td .gear{display:block}"
+    ".play{display:flex;flex-direction:column;font-size:.9rem}"
     "audio{width:280px;max-width:100%;height:36px;vertical-align:middle}"
     "td audio{width:220px;max-width:none}"
     "button,select,input{font:inherit;color:inherit}"
@@ -105,6 +115,39 @@ def _gear(meta: dict) -> str:
 
 def _audio(src: str) -> str:
     return f'<audio controls preload="none" src="{_e(src)}"></audio>'
+
+
+def _refs(store: Store) -> tuple[dict[str, list[Path]], Path | None]:
+    """Gate 0 기준 예시: (종류 → 이름순 `.nam`, 합성용 캐비넷 IR — 이름순 첫 파일, 없으면 None)."""
+    base = store.root / REF_DIR
+    files = {k: sorted(p for p in (base / k).glob("*.nam") if p.is_file()) for k in REF_LABELS}
+    irs = sorted(p for p in (base / "cab_ir").glob("*.wav") if p.is_file())
+    return files, irs[0] if irs else None
+
+
+def _ref_player(label: str, kind: str, index: int, cab: int, clip: str | None) -> str:
+    src = _with_di(f"/gate0-ref-audio?kind={kind}&index={index}&cab={cab}", clip)
+    return f'<span class="play">{_e(label)} {_audio(src)}</span>'
+
+
+def _ref_section(store: Store, clip: str | None) -> str:
+    """/gate0 맨 위의 기준 예시 구역. 예시 폴더가 없거나 모두 비었으면 빈 문자열."""
+    files, cab_ir = _refs(store)
+    if cab_ir is None and not any(files.values()):
+        return ""
+    rows = []
+    for kind, paths in files.items():
+        for i, path in enumerate(paths):
+            players = _ref_player(REF_LABELS[kind], kind, i, 0, clip)
+            if kind == "amp" and cab_ir is not None:
+                players += _ref_player("같은 캡처에 캐비넷을 한 번 더(합성)", kind, i, 1, clip)
+            gear = _gear(read_nam(path, path.parent).metadata)
+            rows.append(f'<li><span class="desc">{_e(path.name)}{gear}</span>{players}</li>')
+    return (
+        "<h2>기준 예시</h2><p>앰프 전용은 평범하게 마이킹한 앰프 소리로, "
+        "캐비넷 포함은 캐비넷을 두 번 지난 것처럼 먹먹하게 들린다.</p>"
+        f'<ul class="rows">{"".join(rows)}</ul><h2>확인 필요</h2>'
+    )
 
 
 def _with_di(url: str, clip: str | None) -> str:
@@ -198,7 +241,10 @@ class App:
                 '<button name="decision" value="pass">앰프 전용(pass)</button>'
                 '<button name="decision" value="cab">캐비넷 포함(cab)</button></form></li>'
             )
-        body = f'{_picker(self.store, clip, {})}<ul class="rows">{"".join(items)}</ul>'
+        body = (
+            f"{_picker(self.store, clip, {})}{_ref_section(self.store, clip)}"
+            f'<ul class="rows">{"".join(items)}</ul>'
+        )
         return _page("Gate 0 확인 필요", body, clip)
 
     def gate0_decide(self, form: dict) -> bytes:
@@ -370,6 +416,36 @@ class App:
         pid = _pick(verify.load_qtech_sample(self.store), _int(q, "index"))
         return self._wav(pid, self._clip(q))
 
+    def gate0_ref_audio(self, q: dict) -> bytes:
+        """기준 예시 재생. 파일은 폴더 목록에서 번호로만 찾는다(요청 값을 경로에 잇지 않는다)."""
+        kind, cab, clip = _one(q, "kind"), _one(q, "cab"), self._clip(q)
+        files, cab_ir = _refs(self.store)
+        if kind not in files:
+            raise HttpError(HTTPStatus.BAD_REQUEST, f"kind는 {'|'.join(files)}: {kind!r}")
+        if cab not in ("0", "1"):
+            raise HttpError(HTTPStatus.BAD_REQUEST, f"cab은 0|1: {cab!r}")
+        path = _pick(files[kind], _int(q, "index"))
+        extra = None
+        if cab == "1":
+            if kind != "amp":
+                raise HttpError(HTTPStatus.BAD_REQUEST, "cab=1은 kind=amp에서만 된다")
+            if cab_ir is None:
+                raise ValueError(f"합성용 캐비넷 IR이 없다 — {REF_DIR}/cab_ir/에 WAV를 둘 것")
+            extra = cab_ir
+        rec = render.render(path, 1.0, self.store, clip=clip, extra_ir=extra)
+        data = rec.path.read_bytes()  # 보낼 수 있는 소리만 재생 기록에 남긴다
+        listening.append_listening(
+            self.store,
+            "reference_play",  # 라이브러리 프로파일의 `play`와 섞지 않는다
+            {
+                "profile_id": rec.profile_id,
+                "ir_sha256": rec.ir_sha256,
+                "di_sha256": rec.di_sha256,
+                "extra_ir_sha256": rec.extra_ir_sha256,
+            },
+        )
+        return data
+
 
 def _one(d: dict, key: str) -> str:
     v = d.get(key)
@@ -406,6 +482,7 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
         "/qtech": app.qtech,
         "/blind-audio": app.blind_audio,
         "/qtech-audio": app.qtech_audio,
+        "/gate0-ref-audio": app.gate0_ref_audio,
     }
     posts: dict[str, Callable[[dict], bytes]] = {
         "/gate0/decide": app.gate0_decide,
@@ -445,7 +522,7 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
             if u.path.startswith("/audio/"):
                 pid = u.path.removeprefix("/audio/")
                 self._dispatch(lambda: app.audio(pid, q), "audio/wav")
-            elif u.path in ("/blind-audio", "/qtech-audio"):
+            elif u.path in ("/blind-audio", "/qtech-audio", "/gate0-ref-audio"):
                 self._dispatch(lambda: gets[u.path](q), "audio/wav")
             elif u.path in gets:
                 self._dispatch(lambda: gets[u.path](q), "text/html; charset=utf-8")
