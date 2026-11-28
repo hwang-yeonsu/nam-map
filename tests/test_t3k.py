@@ -191,7 +191,7 @@ def test_missing_token_file_raises_before_any_request(tmp_path: Path) -> None:
 
 
 def search_handler(ids: list[int]) -> Handler:
-    # 가정(문서 미확인): 검색 응답 봉투 {"data": [...], "page", "page_size", "total"}
+    # 문서의 `PaginatedResponse<Tones[]>` 봉투. 클라이언트가 안 읽는 `total_pages`는 뺐다
     def handler(request: httpx.Request) -> httpx.Response:
         data = [{"id": i, "title": f"tone {i}", "gear": "amp"} for i in ids]
         return httpx.Response(
@@ -340,21 +340,47 @@ def model_url(model_id: int) -> str:
     return f"{API}/api/v1/models/{model_id}/download?expires=3600&sig=sig{model_id}"
 
 
+def models_page(tone_id: int, model_urls: dict[int, str], total_pages: int = 1) -> dict:
+    """문서의 `PaginatedResponse<Model[]>` (List Models)."""
+    data = [
+        {"id": m, "model_url": url, "name": f"model {m}", "tone_id": tone_id}
+        for m, url in model_urls.items()
+    ]
+    return {
+        "data": data,
+        "page": 1,
+        "page_size": t3k.MODELS_PAGE_SIZE,
+        "total": len(data),
+        "total_pages": total_pages,
+    }
+
+
+LICENSES = ("t3k", "cc-by", "cc-by-nc")  # 문서의 License 값 — 톤마다 다르게 준다
+
+
 class FakeApi:
-    """톤 메타·모델 목록·모델 파일을 흉내 낸다. overrides의 경로는 큐에 든 응답을 먼저 돌려준다."""
+    """톤 메타·모델 목록·모델 파일을 흉내 낸다. overrides의 경로는 큐에 든 응답을 먼저 돌려준다.
+
+    모델 목록은 모든 톤이 같은 경로를 쓰므로 `models_overrides`(tone_id → 큐)로 따로 가로챈다.
+    """
 
     def __init__(self, tones: dict[int, list[int]]) -> None:
         self.tones = tones
         self.overrides: dict[str, list[httpx.Response]] = {}
+        self.models_overrides: dict[int, list[httpx.Response]] = {}
 
     def meta(self, tone_id: int) -> dict[str, object]:
-        # 가정(문서 미확인): 톤 상세에 license 문자열과 models(model_url 포함)가 들어 있다
+        # 문서의 Tone: 모델 목록이 없다(`models` 키 없음). `url`은 톤 페이지 주소다
         return {
             "id": tone_id,
             "title": f"tone {tone_id}",
-            "license": f"CC-BY-4.0 tone {tone_id}",
-            "models": [{"id": m, "model_url": model_url(m)} for m in self.tones[tone_id]],
+            "gear": "amp",
+            "license": LICENSES[tone_id % len(LICENSES)],
+            "url": f"{API}/tones/{tone_id}",
         }
+
+    def models(self, tone_id: int) -> dict:
+        return models_page(tone_id, {m: model_url(m) for m in self.tones[tone_id]})
 
     @staticmethod
     def model_bytes(model_id: int) -> bytes:
@@ -368,6 +394,11 @@ class FakeApi:
             return httpx.Response(401)
         if m := re.fullmatch(r"/api/v1/tones/(\d+)", path):
             return httpx.Response(200, json=self.meta(int(m[1])))
+        if path == "/api/v1/models":
+            tone_id = int(request.url.params["tone_id"])
+            if self.models_overrides.get(tone_id):
+                return self.models_overrides[tone_id].pop(0)
+            return httpx.Response(200, json=self.models(tone_id))
         if m := re.fullmatch(r"/api/v1/models/(\d+)/download", path):
             return httpx.Response(200, content=self.model_bytes(int(m[1])))
         return httpx.Response(404)
@@ -477,13 +508,31 @@ def test_download_writes_only_models_meta_license_and_no_url(
         assert json.loads((base / str(tone_id) / "tone.json").read_text()) == {
             "id": tone_id,
             "title": f"tone {tone_id}",
-            "license": f"CC-BY-4.0 tone {tone_id}",
-            "models": [{"id": m} for m in model_ids],
+            "gear": "amp",
+            "license": LICENSES[tone_id % len(LICENSES)],
         }
     all_urls = [model_url(m).encode() for ids in TONES.values() for m in ids]
     stored = [p.read_bytes() for p in root.rglob("*") if p.is_file()]
     assert [u for u in all_urls for content in stored if u in content] == []
     assert [content for content in stored if b"sig=" in content] == []
+
+
+def test_download_requests_tone_then_a2_model_list_then_each_model(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    client, rec = make_client(FakeApi(TONES), token_path, FakeClock())
+
+    t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k", tone_ids=[101])
+
+    assert [(r.url.path, dict(r.url.params)) for r in rec.requests] == [
+        ("/api/v1/tones/101", {}),
+        ("/api/v1/models", {"tone_id": "101", "page_size": "300", "architecture": "2"}),
+        *[
+            (f"/api/v1/models/{m}/download", {"expires": "3600", "sig": f"sig{m}"})
+            for m in TONES[101]
+        ],
+    ]
 
 
 def test_download_subset_of_approved_ids(
@@ -588,12 +637,8 @@ def test_403_fails_item_as_partner_only(
     [
         (httpx.Response(200, content=b"{broken"), "응답 형식 오류: <본문>: json_invalid"),
         (
-            httpx.Response(200, json={"id": 101, "title": "no license, no models"}),
-            "응답 형식 오류: license: missing; models: missing",
-        ),
-        (
-            httpx.Response(200, json={"id": 101, "license": "CC0", "models": []}),
-            "응답 형식 오류: models: too_short",
+            httpx.Response(200, json={"id": 101, "title": "no license"}),
+            "응답 형식 오류: license: missing",
         ),
     ],
 )
@@ -619,6 +664,59 @@ def test_malformed_tone_meta_fails_item_with_explicit_reason(
     ]
     assert results[0].reason == reason
     assert files_under(root) == expected_files([102, 103])
+
+
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (httpx.Response(403), t3k.PARTNER_ONLY),
+        (httpx.Response(200, content=b"{broken"), "응답 형식 오류: <본문>: json_invalid"),
+        (
+            httpx.Response(200, json={"data": [{"id": 1021, "model_url": model_url(1021)}]}),
+            "응답 형식 오류: total_pages: missing",
+        ),
+        (
+            httpx.Response(200, json=models_page(102, {})),
+            "응답 형식 오류: data: too_short",
+        ),
+        (
+            httpx.Response(200, json=models_page(102, {1021: model_url(1021)}, total_pages=2)),
+            "모델 목록이 2쪽이다 — 한 쪽(300개)만 받는다",
+        ),
+    ],
+)
+def test_model_list_failure_fails_only_that_item(
+    tmp_path: Path,
+    token_path: Path,
+    approved: tuple[Path, Path],
+    response: httpx.Response,
+    reason: str,
+) -> None:
+    cand_path, approvals_path = approved
+    api = FakeApi(TONES)
+    api.models_overrides[102] = [response]
+    client, rec = make_client(api, token_path, FakeClock())
+    root = tmp_path / "t3k"
+
+    results = t3k.download(client, cand_path, approvals_path, root=root)
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason=reason),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert rec.paths == [
+        "/api/v1/tones/101",
+        "/api/v1/models",
+        "/api/v1/models/1011/download",
+        "/api/v1/models/1012/download",
+        "/api/v1/tones/102",
+        "/api/v1/models",
+        "/api/v1/tones/103",
+        "/api/v1/models",
+        "/api/v1/models/1031/download",
+    ]
+    assert files_under(root) == expected_files([101, 103])
 
 
 @pytest.mark.parametrize(
@@ -779,9 +877,8 @@ def test_bearer_not_sent_to_foreign_model_host(
     foreign = "https://cdn.example.test/m/1021?sig=x"
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/tones/102":
-            meta = api.meta(102) | {"models": [{"id": 1021, "model_url": foreign}]}
-            return httpx.Response(200, json=meta)
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(200, json=models_page(102, {1021: foreign}))
         if request.url.host == "cdn.example.test":
             return httpx.Response(200, content=api.model_bytes(1021))
         return api(request)

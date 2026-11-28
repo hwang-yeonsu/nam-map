@@ -1,9 +1,10 @@
 """TONE3000 클라이언트: OAuth 2.0 + PKCE, 검색, 승인 게이트, 요청률 제한, 다운로드.
 
-문서(조사 Q1)로 확인된 것: PKCE(S256) 흐름,
-`GET /api/v1/tones/search`의 `gears`·`sort`·`page_size ≤ 25`, 분당 100 요청 한도,
-1시간 만료 다운로드 URL(저장 금지), 톤 zip 403(파트너 전용).
-그 밖의 경로·응답 모양은 "가정(문서 미확인)"으로 표시했다.
+공식 문서(https://www.tone3000.com/api, 2026-11-29 대조)로 확인된 것: PKCE(S256) 인가·토큰 주소,
+`GET /api/v1/tones/search`의 `query`·`gears`·`sort`·`page_size ≤ 25`와 `data` 봉투,
+`GET /api/v1/tones/{id}`(모델 목록 없음), `GET /api/v1/models?tone_id=`(쪽당 최대 300, A2가 기본),
+분당 100 요청 한도, 톤 zip 403(파트너 전용).
+문서에 없는 것은 "가정(문서 미확인)"으로 표시했다.
 """
 
 import base64
@@ -26,10 +27,12 @@ from pydantic import BaseModel, Field, ValidationError
 
 API_BASE = "https://www.tone3000.com"
 API_HOST = httpx.URL(API_BASE).host
-AUTHORIZE_URL = f"{API_BASE}/api/v1/oauth/authorize"  # 가정(문서 미확인)
-TOKEN_URL = f"{API_BASE}/api/v1/oauth/token"  # 가정(문서 미확인)
+AUTHORIZE_URL = f"{API_BASE}/api/v1/oauth/authorize"
+TOKEN_URL = f"{API_BASE}/api/v1/oauth/token"
 SEARCH_PATH = "/api/v1/tones/search"
-TONE_PATH = "/api/v1/tones/{tone_id}"  # 가정(문서 미확인)
+TONE_PATH = "/api/v1/tones/{tone_id}"
+MODELS_PATH = "/api/v1/models"
+MODELS_PAGE_SIZE = 300  # 문서의 최대값
 
 RATE_LIMIT_MAX = 90  # 공식 한도 100/분보다 여유를 둔다
 RATE_LIMIT_WINDOW_S = 60.0
@@ -84,7 +87,6 @@ class ToneSummary(BaseModel):
 
 
 class SearchPage(BaseModel):
-    # 가정(문서 미확인): 검색 결과는 {"data": [{"id": ...}, ...]} 봉투에 담긴다
     data: list[ToneSummary]
 
 
@@ -94,9 +96,12 @@ class ModelRef(BaseModel):
 
 
 class ToneMeta(BaseModel):
-    # 가정(문서 미확인): 톤 상세에 license 문자열과 models[].model_url이 들어 있다
     license: str
-    models: list[ModelRef] = Field(min_length=1)
+
+
+class ModelPage(BaseModel):
+    data: list[ModelRef] = Field(min_length=1)
+    total_pages: int
 
 
 class Candidates(BaseModel):
@@ -362,7 +367,7 @@ def search(client: T3kClient, query: str, gear: Gear, page_size: int = MAX_CANDI
     if not 1 <= page_size <= MAX_PAGE_SIZE:
         raise ValueError(f"page_size는 1~{MAX_PAGE_SIZE}: {page_size}")
     params = {
-        "query": query,  # 가정(문서 미확인): 검색어 파라미터 이름
+        "query": query,
         "gears": gear,
         "sort": "downloads-all-time",
         "page_size": str(page_size),
@@ -419,7 +424,15 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
     try:
         resp = client.get(f"{API_BASE}{TONE_PATH.format(tone_id=tone_id)}")
         meta = _parse(resp, ToneMeta)
-        models = {m.id: client.get(m.model_url).content for m in meta.models}
+        # 톤 상세에는 모델 목록이 없다 — List Models로 따로 받는다. A2만(문서 기본값을 명시)
+        params = {"tone_id": str(tone_id), "page_size": str(MODELS_PAGE_SIZE), "architecture": "2"}
+        page = _parse(client.get(f"{API_BASE}{MODELS_PATH}", params=params), ModelPage)
+        if page.total_pages > 1:
+            # shortcut: 한 쪽만 받는다, 모델이 300개를 넘는 톤이 나오면 쪽을 따라 돌 것
+            raise ResponseError(
+                f"모델 목록이 {page.total_pages}쪽이다 — 한 쪽({MODELS_PAGE_SIZE}개)만 받는다"
+            )
+        models = {m.id: client.get(m.model_url).content for m in page.data}
     except StatusError as exc:
         reason = PARTNER_ONLY if exc.status == 403 else str(exc)
         return ItemResult(tone_id=tone_id, status="failed", reason=reason)
