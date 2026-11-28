@@ -485,3 +485,84 @@ def test_play_is_logged_only_after_the_wav_was_read(app, monkeypatch):
     status, _, _ = _get(f"{base}/audio/{by_name(entries)['cal-near'].profile_id}")
     assert status == 409
     assert store.read_state("listening") is None
+
+
+# --- 화면 모양·내비 ---
+
+NAV_NAMES = [
+    ("/", "프로파일"),
+    ("/gate0", "Gate 0 확인"),
+    ("/archetypes", "아키타입·골든"),
+    ("/blind?method=baseline", "블라인드 · 기준선"),
+    ("/blind?method=high_dim", "블라인드 · 고차원"),
+    ("/qtech", "Q_tech 청취"),
+]
+
+
+def _nav(html):
+    return re.findall(r'<a href="([^"]*)">([^<]*)</a>', re.findall(r"<nav>(.*)</nav>", html)[0])
+
+
+def test_nav_shows_names_and_keeps_the_urls_and_the_clip(app):
+    store, _, base, tmp_path = app
+    assert _nav(_get(base + "/")[2].decode()) == NAV_NAMES  # 기본 클립 미설정 — di 없음
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    want = [(f"{u}{'&amp;' if '?' in u else '?'}di=riff", name) for u, name in NAV_NAMES]
+    assert _nav(_get(f"{base}/gate0?di=riff")[2].decode()) == want
+
+
+def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
+    store, _, base, _ = app
+    html = _get(base + "/gate0")[2].decode()
+    (css,) = re.findall(r"<style>(.*?)</style>", html, re.S)
+    for rule in (
+        "max-width:960px;margin:0 auto",  # 가운데 정렬된 본문 폭
+        "font-family:system-ui",
+        "@media (prefers-color-scheme:dark)",
+        ":focus-visible{outline:",
+        "}audio{width:280px",  # 재생기 폭 고정
+        "td audio{width:220px;max-width:none}",  # 표 안에서도 찌그러지지 않는다
+        "tr:nth-child(odd) td{background:",  # 줄무늬
+        ".rows>li{display:flex;flex-wrap:wrap",  # 좁은 폭에서 줄바꿈되는 행
+        "button[value=pass]{",
+        "button[value=cab]{",
+    ):
+        assert css.count(rule) == 1, rule
+    assert re.findall(r"<link|<script|@import|url\(|https?://", html) == []  # 외부 자원 없음
+    # pass와 cab은 모양(채움·점선 테두리)이 다르고, 글자는 그대로다
+    assert re.findall(r"button\[value=(pass|cab)\]\{([^}]*)\}", css) == [
+        ("pass", "background:var(--accent);border-color:var(--accent);color:var(--on-accent)"),
+        ("cab", "background:transparent;border:2px dashed var(--accent);color:var(--accent)"),
+    ]
+    n_review = sum(
+        d.verdict == "needs_review"
+        for d in pipeline.gate0_judgments(store, pipeline.list_profiles(store)).values()
+    )
+    assert (
+        re.findall(r'<button name="decision" value="(\w+)">([^<]*)</button>', html)
+        == [
+            ("pass", "앰프 전용(pass)"),
+            ("cab", "캐비넷 포함(cab)"),
+        ]
+        * n_review
+    )
+
+
+def test_list_items_are_rows_on_every_listening_page(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _make_blind(store, tmp_path, monkeypatch)
+    sample = verify.qtech_sample(store, seed=1)
+    pages = {
+        page: _get(base + page)[2].decode()
+        for page in ("/gate0", "/archetypes", "/blind?method=baseline", "/qtech")
+    }
+    # 좁은 폭에서 '순위'와 입력 칸이 따로 줄바꿈되지 않는다
+    assert pages["/qtech"].count('<label>순위 <input type="number"') == len(sample)
+    lists = {page: re.findall(r"<(ul|ol)([^>]*)>", html) for page, html in pages.items()}
+    assert lists == {
+        "/gate0": [("ul", ' class="rows"')],
+        "/archetypes": [("ul", ""), ("ul", ' class="rows"')],  # 아키타입 목록, 후보 행
+        "/blind?method=baseline": [("ol", ' class="rows"')],
+        "/qtech": [("ol", ' class="rows"')],
+    }

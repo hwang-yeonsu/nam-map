@@ -18,7 +18,51 @@ from nam_map import archetypes, listening, pipeline, recommend, render, verify
 from nam_map.store import Store
 
 HOST = "127.0.0.1"
-NAV = ("/", "/gate0", "/archetypes", "/blind?method=baseline", "/blind?method=high_dim", "/qtech")
+NAV = (
+    ("/", "프로파일"),
+    ("/gate0", "Gate 0 확인"),
+    ("/archetypes", "아키타입·골든"),
+    ("/blind?method=baseline", "블라인드 · 기준선"),
+    ("/blind?method=high_dim", "블라인드 · 고차원"),
+    ("/qtech", "Q_tech 청취"),
+)
+# 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
+_STYLE = (
+    ":root{color-scheme:light dark;--bg:#f7f7f8;--fg:#1d1f23;--muted:#5c6470;--line:#d3d7dd;"
+    "--card:#fff;--alt:#eceef2;--accent:#1a5fb4;--on-accent:#fff}"
+    "@media (prefers-color-scheme:dark){:root{--bg:#17191c;--fg:#e4e6ea;--muted:#a3abb6;"
+    "--line:#3b4047;--card:#1f2226;--alt:#282c32;--accent:#8ab4f8;--on-accent:#111}}"
+    "body{font-family:system-ui,-apple-system,'Segoe UI','Noto Sans KR','Malgun Gothic',"
+    "sans-serif;line-height:1.6;max-width:960px;margin:0 auto;padding:16px 20px 48px;"
+    "background:var(--bg);color:var(--fg)}"
+    "nav{display:flex;flex-wrap:wrap;gap:4px 18px;padding-bottom:10px;"
+    "border-bottom:1px solid var(--line)}"
+    "a{color:var(--accent)}h1{font-size:1.5rem;margin:20px 0 12px}"
+    "h2{font-size:1.1rem;margin:28px 0 8px}p{margin:10px 0}form{margin:0}"
+    "table{display:block;overflow-x:auto;border-collapse:collapse;font-size:.92rem}"
+    "th,td{padding:8px 12px;text-align:left;vertical-align:top;"
+    "border-bottom:1px solid var(--line)}"
+    "th{background:var(--alt);white-space:nowrap;border-bottom-width:2px}"
+    "tr:nth-child(odd) td{background:var(--alt)}"
+    ".rows{list-style:none;padding:0;margin:12px 0}"
+    ".rows>li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 14px;"
+    "margin:8px 0;border:1px solid var(--line);border-radius:6px;background:var(--card)}"
+    ".rows form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}"
+    ".desc{flex:1 1 240px}"
+    "audio{width:280px;max-width:100%;height:36px;vertical-align:middle}"
+    "td audio{width:220px;max-width:none}"
+    "button,select,input{font:inherit;color:inherit}"
+    "button{padding:6px 14px;border:1px solid var(--line);border-radius:6px;"
+    "background:var(--alt);cursor:pointer}"
+    "button:hover{border-color:var(--accent)}"
+    "button[value=pass]{background:var(--accent);border-color:var(--accent);"
+    "color:var(--on-accent)}"
+    "button[value=cab]{background:transparent;border:2px dashed var(--accent);"
+    "color:var(--accent)}"
+    "select,input[type=number]{padding:5px 8px;border:1px solid var(--line);border-radius:6px;"
+    "background:var(--card)}input[type=number]{width:5em}"
+    ":focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+)
 
 
 class HttpError(Exception):
@@ -32,11 +76,11 @@ def _e(x: object) -> str:
 
 
 def _page(title: str, body: str, clip: str | None = None) -> bytes:
-    nav = " · ".join(f'<a href="{_e(_with_di(u, clip))}">{_e(u)}</a>' for u in NAV)
+    nav = "".join(f'<a href="{_e(_with_di(u, clip))}">{_e(name)}</a>' for u, name in NAV)
     return (
         f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>{_e(title)}</title>'
-        "<style>body{font-family:sans-serif;margin:16px}td,th{border:1px solid #ccc;"
-        "padding:2px 6px}table{border-collapse:collapse}</style></head>"
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<style>{_STYLE}</style></head>"
         f"<body><nav>{nav}</nav><h1>{_e(title)}</h1>{body}</body></html>"
     ).encode()
 
@@ -127,14 +171,15 @@ class App:
             m = d.measurement
             src = _with_di("/audio/" + p.profile_id, clip)
             items.append(
-                f"<li>{_e(p.path.name)} 라벨 {_e(p.label)} · 기울기 {m.slope_db_per_oct:.1f} dB/oct"
-                f" · 켑스트럼 {m.cep_peak_db:.1f} dB {_audio(src)}"
+                f'<li><span class="desc">{_e(p.path.name)} 라벨 {_e(p.label)}'
+                f" · 기울기 {m.slope_db_per_oct:.1f} dB/oct"
+                f" · 켑스트럼 {m.cep_peak_db:.1f} dB</span> {_audio(src)}"
                 '<form method="post" action="/gate0/decide">'
                 f'<input type="hidden" name="profile_id" value="{p.profile_id}">{_hidden_di(clip)}'
                 '<button name="decision" value="pass">앰프 전용(pass)</button>'
                 '<button name="decision" value="cab">캐비넷 포함(cab)</button></form></li>'
             )
-        body = f"{_picker(self.store, clip, {})}<ul>{''.join(items)}</ul>"
+        body = f'{_picker(self.store, clip, {})}<ul class="rows">{"".join(items)}</ul>'
         return _page("Gate 0 확인 필요", body, clip)
 
     def gate0_decide(self, form: dict) -> bytes:
@@ -157,13 +202,17 @@ class App:
             for a in archetypes.load(self.store)
         )
         cands = "".join(
-            f"<li>{_e(pid[:12])} Q_tech {lb.q[i]:.1f} {_audio(_with_di('/audio/' + pid, clip))}"
+            f'<li><span class="desc">{_e(pid[:12])} Q_tech {lb.q[i]:.1f}</span> '
+            f"{_audio(_with_di('/audio/' + pid, clip))}"
             '<form method="post" action="/golden">'
             f'<input type="hidden" name="profile_id" value="{pid}">{_hidden_di(clip)}'
             f'<select name="archetype">{opts}</select><button>골든 지정</button></form></li>'
             for i, pid in enumerate(lb.ids)
         )
-        body = f"{_picker(self.store, clip, {})}<ul>{arch}</ul><h2>후보</h2><ul>{cands}</ul>"
+        body = (
+            f"{_picker(self.store, clip, {})}<ul>{arch}</ul><h2>후보</h2>"
+            f'<ul class="rows">{cands}</ul>'
+        )
         return _page("아키타입·골든", body, clip)
 
     def golden(self, form: dict) -> bytes:
@@ -211,7 +260,8 @@ class App:
         i = len(done)
         src = f"/blind-audio?method={method}&trial={i}&option="
         opts = "".join(
-            f'<li><label><input type="radio" name="choice" value="{k}" required> 보기 {"ABC"[k]}'
+            f'<li><label class="desc"><input type="radio" name="choice" value="{k}" required>'
+            f" 보기 {'ABC'[k]}"
             f"</label> {_audio(_with_di(f'{src}{k}', clip))}</li>"
             for k in range(3)
         )
@@ -221,7 +271,7 @@ class App:
             f"<p>X {_audio(_with_di(src + 'golden', clip))}</p>"
             f'<form method="post" action="/blind"><input type="hidden" name="method" '
             f'value="{_e(method)}"><input type="hidden" name="trial" value="{i}">{_hidden_di(clip)}'
-            f"<ol>{opts}</ol><button>제출</button></form>"
+            f'<ol class="rows">{opts}</ol><button>제출</button></form>'
         )
         return _page(f"블라인드 {method}", body, clip)
 
@@ -245,15 +295,17 @@ class App:
             msg = f"rank는 {len(sample)}칸이어야 한다: {len(typed)}칸"
             raise HttpError(HTTPStatus.BAD_REQUEST, msg)
         items = "".join(
-            f"<li>보기 {k + 1} {_audio(_with_di(f'/qtech-audio?index={k}', clip))} 순위 "
+            f'<li><span class="desc">보기 {k + 1}</span> '
+            f"{_audio(_with_di(f'/qtech-audio?index={k}', clip))} <label>순위 "
             f'<input type="number" name="rank" min="1" max="{len(sample)}" required '
-            f'value="{_e(typed[k])}"></li>'
+            f'value="{_e(typed[k])}"></label></li>'
             for k in range(len(sample))
         )
         body = (  # Enter는 첫 제출 버튼을 누른다 — 순위 제출을 클립 적용보다 앞에 둔다
             "<p>기술적 품질이 좋은 순서로 1부터 순위를 매긴다(1 = 최고). DI 클립은 아래에서 바꾼다"
             "(입력한 순위는 남는다).</p>"
-            f'<form method="post" action="/qtech"><ol>{items}</ol><button>제출</button>'
+            f'<form method="post" action="/qtech"><ol class="rows">{items}</ol>'
+            "<button>제출</button>"
             f"{_picker(self.store, clip)}</form>"
         )
         return _page("Q_tech 청취 순위", body, clip)
