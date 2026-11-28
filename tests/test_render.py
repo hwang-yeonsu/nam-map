@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -6,8 +7,10 @@ import pyloudnorm as pyln
 import pytest
 import soundfile as sf
 from fixtures import a2_dict, write_nam
+from scipy.signal import fftconvolve
 
 from nam_map import runner
+from nam_map.nam_file import read_nam
 from nam_map.render import (
     RENDER_DIR,
     SAMPLE_RATE,
@@ -355,4 +358,112 @@ def test_silent_model_output_errors(store, ready, profile, monkeypatch):
     monkeypatch.setattr(runner, "run", lambda model, x: np.zeros_like(x))
     with pytest.raises(ValueError, match="무음"):
         render_profile(profile, 1.0, store)
+    assert list((store.root / RENDER_DIR).glob("*.json")) == []
+
+
+# --- 추가 IR(Gate 0 기준 예시의 '캐비넷을 한 번 더') ---
+
+LEGACY_META_KEYS = [
+    "profile_id",
+    "max_value",
+    "di_sha256",
+    "ir_sha256",
+    "cache_key",
+    "path",
+    "loudness_lufs",
+    "peak_reduction_db",
+]
+
+
+def _key(*parts) -> str:
+    return hashlib.sha256(json.dumps(list(parts)).encode()).hexdigest()
+
+
+def _expected(profile: Path, di: Path, *irs: np.ndarray) -> np.ndarray:
+    """렌더가 내야 할 소리를 픽스처에서 직접 계산한다: 앰프 → IR들(순서대로) → −18 LUFS."""
+    nf = read_nam(profile, profile.parent)
+    x, _ = sf.read(di, dtype="float32")
+    y = runner.run(runner.load_submodel(dict(nf.submodels)[1.0]), x).astype(np.float64)
+    for ir in irs:
+        y = fftconvolve(y, ir)
+    y *= 10 ** ((TARGET_LUFS - pyln.Meter(SAMPLE_RATE).integrated_loudness(y)) / 20)
+    assert np.abs(y).max() <= 1.0  # 피크 축소가 끼지 않는 픽스처여야 한다
+    return y.astype(np.float32)
+
+
+def _read_back(path: Path) -> np.ndarray:
+    return sf.read(path, dtype="float64")[0]
+
+
+def test_render_without_extra_ir_keeps_the_cache_key_meta_and_sound(store, ready, profile, calls):
+    di, ir = ready
+    rec = render_profile(profile, 1.0, store)
+    assert rec.cache_key == _key(_sha(profile), 1.0, _sha(di), _sha(ir))
+    assert rec.extra_ir_sha256 is None
+    meta = store.root / RENDER_DIR / f"{rec.cache_key}.json"
+    assert list(json.loads(meta.read_text())) == LEGACY_META_KEYS  # 이전 코드도 읽는 모양 그대로
+    got, sr = sf.read(rec.path, dtype="float32")
+    assert (sr, sf.info(rec.path).subtype) == (SAMPLE_RATE, "FLOAT")
+    np.testing.assert_allclose(got, _expected(profile, di, _read_back(ir)), atol=1e-6)
+    # 이전 코드가 써 둔 캐시(키 8개짜리 메타)는 그대로 캐시 히트다
+    assert calls == {"load_submodel": 2, "run": 2}  # 렌더 1번 + 위 기대값 계산 1번
+    assert render_profile(profile, 1.0, store, extra_ir=None) == rec
+    assert calls == {"load_submodel": 2, "run": 2}
+
+
+def test_extra_ir_is_convolved_before_the_reference_ir(store, ready, profile, tmp_path):
+    di, ir = ready
+    cab = _write_wav(tmp_path / "cab.wav", _ir(n=1200, seed=5))
+    base = render_profile(profile, 1.0, store)
+    rec = render_profile(profile, 1.0, store, extra_ir=cab)
+    assert (rec.profile_id, rec.di_sha256, rec.ir_sha256, rec.extra_ir_sha256) == (
+        base.profile_id,
+        base.di_sha256,
+        base.ir_sha256,
+        _sha(cab),
+    )
+    assert rec.cache_key == _key(_sha(profile), 1.0, _sha(di), _sha(ir), _sha(cab))
+    assert rec.path == store.root / RENDER_DIR / f"{rec.cache_key}.wav"
+    got, _ = sf.read(rec.path, dtype="float32")
+    want = _expected(profile, di, _read_back(cab), _read_back(ir))
+    assert got.shape == (sf.info(di).frames + 1200 - 1 + sf.info(ir).frames - 1,)
+    np.testing.assert_allclose(got, want, atol=1e-6)
+    plain, _ = sf.read(base.path, dtype="float32")
+    assert float(np.abs(got[: len(plain)] - plain).max()) > 1e-3  # 추가 IR 없는 소리와 다르다
+    assert rec.loudness_lufs == pytest.approx(TARGET_LUFS, abs=0.05)  # 라우드니스 맞춤은 같다
+    assert render_profile(profile, 1.0, store, extra_ir=cab) == rec  # 캐시 히트
+    meta = json.loads((store.root / RENDER_DIR / f"{rec.cache_key}.json").read_text())
+    assert set(meta) == {*LEGACY_META_KEYS, "extra_ir_sha256"}
+
+
+def test_extra_ir_at_other_sample_rate_is_resampled_like_the_reference_ir(
+    store, ready, profile, tmp_path
+):
+    di, ir = ready
+    cab_441 = _ir(n=4410, seed=5)
+    cab = _write_wav(tmp_path / "cab441.wav", cab_441, 44100)
+    y, _ = sf.read(render_profile(profile, 1.0, store, extra_ir=cab).path)
+    n_cab = len(cab_441) * SAMPLE_RATE // 44100
+    assert y.shape == (sf.info(di).frames + n_cab - 1 + sf.info(ir).frames - 1,)
+
+
+@pytest.mark.parametrize(
+    ("data", "match"),
+    [(b"not audio", "junk.wav"), (np.zeros((100, 2)) + 0.1, "mono"), (np.zeros(100), "무음")],
+    ids=["not-audio", "stereo", "silent"],
+)
+def test_unusable_extra_ir_is_an_error(store, ready, profile, tmp_path, data, match):
+    cab = tmp_path / "junk.wav"
+    if isinstance(data, bytes):
+        cab.write_bytes(data)
+    else:
+        _write_wav(cab, data)
+    with pytest.raises(ValueError, match=match):
+        render_profile(profile, 1.0, store, extra_ir=cab)
+    assert list((store.root / RENDER_DIR).glob("*.json")) == []
+
+
+def test_missing_extra_ir_is_an_error(store, ready, profile, tmp_path):
+    with pytest.raises(FileNotFoundError):
+        render_profile(profile, 1.0, store, extra_ir=tmp_path / "nope.wav")
     assert list((store.root / RENDER_DIR).glob("*.json")) == []

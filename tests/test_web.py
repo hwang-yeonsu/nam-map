@@ -2,6 +2,7 @@
 
 import hashlib
 import http.client
+import io
 import re
 import threading
 import urllib.error
@@ -9,11 +10,15 @@ import urllib.parse
 import urllib.request
 
 import numpy as np
+import pyloudnorm as pyln
 import pytest
 import soundfile as sf
+from fixtures import a2_dict, write_nam
 from pipeline_fixtures import build_library, by_name, write_gate0_thresholds
+from scipy.signal import fftconvolve
 
-from nam_map import archetypes, pipeline, recommend, render, verify, web
+from nam_map import archetypes, pipeline, recommend, render, runner, verify, web
+from nam_map.nam_file import read_nam
 
 W = np.linspace(0.1, 1.0, 32)
 
@@ -484,4 +489,392 @@ def test_play_is_logged_only_after_the_wav_was_read(app, monkeypatch):
     monkeypatch.setattr(render, "render", vanished)
     status, _, _ = _get(f"{base}/audio/{by_name(entries)['cal-near'].profile_id}")
     assert status == 409
+    assert store.read_state("listening") is None
+
+
+# --- 화면 모양·내비 ---
+
+NAV_NAMES = [
+    ("/", "프로파일"),
+    ("/gate0", "Gate 0 확인"),
+    ("/archetypes", "아키타입·골든"),
+    ("/blind?method=baseline", "블라인드 · 기준선"),
+    ("/blind?method=high_dim", "블라인드 · 고차원"),
+    ("/qtech", "Q_tech 청취"),
+]
+
+
+def _nav(html):
+    return re.findall(r'<a href="([^"]*)">([^<]*)</a>', re.findall(r"<nav>(.*)</nav>", html)[0])
+
+
+def test_nav_shows_names_and_keeps_the_urls_and_the_clip(app):
+    store, _, base, tmp_path = app
+    assert _nav(_get(base + "/")[2].decode()) == NAV_NAMES  # 기본 클립 미설정 — di 없음
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    want = [(f"{u}{'&amp;' if '?' in u else '?'}di=riff", name) for u, name in NAV_NAMES]
+    assert _nav(_get(f"{base}/gate0?di=riff")[2].decode()) == want
+
+
+def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
+    store, _, base, _ = app
+    html = _get(base + "/gate0")[2].decode()
+    (css,) = re.findall(r"<style>(.*?)</style>", html, re.S)
+    for rule in (
+        "max-width:960px;margin:0 auto",  # 가운데 정렬된 본문 폭
+        "font-family:system-ui",
+        "@media (prefers-color-scheme:dark)",
+        ":focus-visible{outline:",
+        "}audio{width:280px",  # 재생기 폭 고정
+        "td audio{width:220px;max-width:none}",  # 표 안에서도 찌그러지지 않는다
+        "tr:nth-child(odd) td{background:",  # 줄무늬
+        ".rows>li{display:flex;flex-wrap:wrap",  # 좁은 폭에서 줄바꿈되는 행
+        "button[value=pass]{",
+        "button[value=cab]{",
+    ):
+        assert css.count(rule) == 1, rule
+    assert re.findall(r"<link|<script|@import|url\(|https?://", html) == []  # 외부 자원 없음
+    # pass와 cab은 모양(채움·점선 테두리)이 다르고, 글자는 그대로다
+    assert re.findall(r"button\[value=(pass|cab)\]\{([^}]*)\}", css) == [
+        ("pass", "background:var(--accent);border-color:var(--accent);color:var(--on-accent)"),
+        ("cab", "background:transparent;border:2px dashed var(--accent);color:var(--accent)"),
+    ]
+    n_review = sum(
+        d.verdict == "needs_review"
+        for d in pipeline.gate0_judgments(store, pipeline.list_profiles(store)).values()
+    )
+    assert (
+        re.findall(r'<button name="decision" value="(\w+)">([^<]*)</button>', html)
+        == [
+            ("pass", "앰프 전용(pass)"),
+            ("cab", "캐비넷 포함(cab)"),
+        ]
+        * n_review
+    )
+
+
+def test_list_items_are_rows_on_every_listening_page(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _make_blind(store, tmp_path, monkeypatch)
+    sample = verify.qtech_sample(store, seed=1)
+    pages = {
+        page: _get(base + page)[2].decode()
+        for page in ("/gate0", "/archetypes", "/blind?method=baseline", "/qtech")
+    }
+    # 좁은 폭에서 '순위'와 입력 칸이 따로 줄바꿈되지 않는다
+    assert pages["/qtech"].count('<label>순위 <input type="number"') == len(sample)
+    lists = {page: re.findall(r"<(ul|ol)([^>]*)>", html) for page, html in pages.items()}
+    assert lists == {
+        "/gate0": [("ul", ' class="rows"')],
+        "/archetypes": [("ul", ""), ("ul", ' class="rows"')],  # 아키타입 목록, 후보 행
+        "/blind?method=baseline": [("ol", ' class="rows"')],
+        "/qtech": [("ol", ' class="rows"')],
+    }
+
+
+# --- 장비 표시 ---
+
+
+@pytest.mark.parametrize(
+    ("meta", "want"),
+    [
+        ({}, ""),
+        ({"gear_type": "amp", "loudness": -20.0}, ""),  # 보여 줄 키가 없다
+        (dict.fromkeys(("gear_make", "gear_model", "tone_type", "gain"), "T3K-Null"), ""),
+        ({"gear_make": None, "gear_model": "", "tone_type": None, "gain": None}, ""),
+        (
+            {"gear_make": "Fender", "gear_model": "Twin", "tone_type": "clean", "gain": 0.3456},
+            "Fender Twin · clean · gain 0.35",
+        ),
+        ({"gear_make": "Dumble", "gear_model": "Dumble"}, "Dumble"),  # 같으면 한 번만
+        ({"gear_make": "T3K-Null", "gear_model": "JCM800", "gain": 5}, "JCM800 · gain 5.00"),
+        ({"gear_make": "Marshall", "tone_type": "crunch", "gain": True}, "Marshall · crunch"),
+        ({"gear_make": "A&B", "gear_model": "<x>"}, "A&amp;B &lt;x&gt;"),  # 받은 파일의 글자다
+    ],
+)
+def test_gear_label(meta, want):
+    assert web._gear(meta) == (f' <small class="gear">{want}</small>' if want else "")
+
+
+def _gear_of(entry):
+    return f"Acme {entry.spec.tone} · gain {(entry.index % 10) / 10:.2f}"
+
+
+def _texts(html, tag):
+    """`<tag>` 안에서 태그를 걷어 낸, 화면에 보이는 글자."""
+    inner = re.findall(rf"<{tag}[^>]*>(.*?)</{tag}>", html, re.S)
+    return [" ".join(re.sub(r"<[^>]+>", " ", x).split()) for x in inner]
+
+
+GEAR = r' <small class="gear">([^<]*)</small>'
+
+
+def test_pages_show_the_gear_of_every_capture(app, monkeypatch):
+    store, entries, base, tmp_path = app
+    _make_blind(store, tmp_path, monkeypatch)  # Blues_EoB_Vocal 골든 2개
+    by_id = {e.profile_id: e for e in entries}
+    html = _get(base + "/")[2].decode()
+    assert sorted(re.findall(rf"<td>([^<]*){GEAR}</td>", html)) == sorted(
+        (f"{e.spec.tone}/{e.path.name}", _gear_of(e)) for e in entries
+    )
+    judg = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
+    review = [p for p in pipeline.list_profiles(store) if p.profile_id in judg]
+    review = [p for p in review if judg[p.profile_id].verdict == "needs_review"]
+    html = _get(base + "/gate0")[2].decode()
+    assert re.findall(rf'<span class="desc">([^<]*){GEAR} 라벨 ', html) == [
+        (p.path.name, _gear_of(by_id[p.profile_id])) for p in review
+    ]
+    lb = recommend.load_library(store, W)
+    html = _get(base + "/archetypes")[2].decode()
+    assert re.findall(rf'<span class="desc">(\w+){GEAR} Q_tech ', html) == [
+        (pid[:12], _gear_of(by_id[pid])) for pid in lb.ids
+    ]
+    html = _get(base + "/recommend?archetype=Blues_EoB_Vocal")[2].decode()
+    want = recommend.recommend(store, "Blues_EoB_Vocal", W)
+    assert re.findall(rf'data-profile="(\w+)"><td>\d+</td><td>(\w+){GEAR}</td>', html) == [
+        (r.profile_id, r.profile_id[:12], _gear_of(by_id[r.profile_id]))
+        for m in recommend.METHODS
+        for r in want["methods"][m]["top5"]
+    ]
+
+
+def test_blind_and_qtech_pages_show_no_gear(app, monkeypatch):
+    store, entries, base, tmp_path = app
+    _make_blind(store, tmp_path, monkeypatch)
+    sample = verify.qtech_sample(store, seed=1)
+    # 같은 픽스처의 /archetypes에는 장비명이 실제로 나온다 — 아래 단언이 빈말이 아니다
+    shown = re.findall(r"Acme \w+", _get(base + "/archetypes")[2].decode())
+    assert len(shown) == len(recommend.load_library(store, W).ids)
+    blind = _get(base + "/blind?method=baseline")[2].decode()
+    assert _texts(blind, "li") == ["보기 A", "보기 B", "보기 C"]
+    assert _texts(blind, "p")[-1] == "X"
+    qtech = _get(base + "/qtech")[2].decode()
+    assert _texts(qtech, "li") == [f"보기 {k + 1} 순위" for k in range(len(sample))]
+    for html in (blind, qtech):
+        assert re.findall(r"Acme|<small", html) == []
+
+
+# --- Gate 0 기준 예시 ---
+
+REF_META = {
+    "amp": [
+        ("a_plexi.nam", {"gear_make": "Marshall", "gear_model": "Plexi", "gain": 0.6}),
+        ("b_null.nam", {"gear_make": "T3K-Null", "gear_model": "T3K-Null"}),
+    ],
+    "amp_cab": [("twin.nam", {"gear_make": "Fender", "gear_model": "Twin 2x12", "gain": 0.25})],
+}
+REF_GUIDE = (
+    "여기 재생은 모두 기준 IR(캐비넷)을 한 번 거친다. 그래서 앰프 전용 캡처는 평범하게 마이킹한 "
+    "앰프 소리로, 풀 리그 캡처(캐비넷 포함)는 캐비넷을 두 번 지난 것처럼 먹먹하게 들린다."
+)
+REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
+
+
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_refs(store, kinds=("amp", "amp_cab"), cab_ir=True):
+    """`<root>/gate0_reference/`에 합성 예시를 쓴다. (종류, 이름) → 경로."""
+    root = store.root / "gate0_reference"
+    paths = {}
+    for kind in kinds:
+        for k, (name, meta) in enumerate(REF_META[kind]):
+            seed = 900 + 10 * len(kind) + k
+            paths[kind, name] = write_nam(root, a2_dict(meta, seed=seed), tone_id=kind, name=name)
+    if cab_ir:  # 이름순 첫 파일(a_cab)만 쓴다. 여러 탭이라 소리가 달라진다
+        (root / "cab_ir").mkdir(parents=True)
+        for name, taps in (("b_other.wav", [1.0]), ("a_cab.wav", [0.5, 0.3, -0.2, 0.1])):
+            paths["cab_ir", name] = root / "cab_ir" / name
+            sf.write(paths["cab_ir", name], np.array(taps, dtype=np.float32), 48000)
+    return paths
+
+
+def _review_ids(store):
+    profiles = pipeline.list_profiles(store)
+    judg = pipeline.gate0_judgments(store, profiles)
+    return [
+        p.profile_id
+        for p in profiles
+        if p.profile_id in judg and judg[p.profile_id].verdict == "needs_review"
+    ]
+
+
+def _ref_srcs(kinds, cab_ir, clip):
+    want = []
+    for kind in kinds:
+        for i in range(len(REF_META[kind])):
+            cabs = (0, 1) if kind == "amp" and cab_ir else (0,)
+            q = f"/gate0-ref-audio?kind={kind}&amp;index={i}&amp;cab="
+            want += [f"{q}{cab}&amp;di={clip}" for cab in cabs]
+    return want
+
+
+def _expected_render(nam_path, di_path, *ir_paths):
+    """화면의 재생이 내야 할 소리를 픽스처에서 직접 계산한다.
+
+    앰프 → IR들(순서대로) → −18 LUFS 맞춤 → 피크가 0 dBFS를 넘으면 전체를 줄인다.
+    """
+    nf = read_nam(nam_path, nam_path.parent)
+    x, _ = sf.read(di_path, dtype="float32")
+    y = runner.run(runner.load_submodel(dict(nf.submodels)[1.0]), x).astype(np.float64)
+    for path in ir_paths:
+        y = fftconvolve(y, sf.read(path, dtype="float64")[0])
+    y *= 10 ** ((render.TARGET_LUFS - pyln.Meter(48000).integrated_loudness(y)) / 20)
+    return (y / max(1.0, np.abs(y).max())).astype(np.float32)
+
+
+@pytest.mark.parametrize(
+    "folders", [(), ("amp", "amp_cab", "cab_ir")], ids=["no-folder", "empty-folders"]
+)
+def test_gate0_reference_section_is_omitted_without_examples(app, folders):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    for name in folders:
+        (store.root / "gate0_reference" / name).mkdir(parents=True)
+    status, _, body = _get(base + "/gate0")
+    html = body.decode()
+    assert status == 200
+    assert re.findall(r"<h2>([^<]*)</h2>", html) == []
+    assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in _review_ids(store)]
+
+
+@pytest.mark.parametrize(
+    ("kinds", "cab_ir"),
+    [
+        (("amp", "amp_cab"), True),
+        (("amp", "amp_cab"), False),
+        (("amp_cab",), True),
+        (("amp",), False),
+        ((), True),  # IR만 있어도 폴더는 비어 있지 않다 — 구역은 그리고 재생기는 없다
+    ],
+)
+def test_gate0_reference_players_come_before_the_review_items(app, kinds, cab_ir):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    _write_refs(store, kinds, cab_ir)
+    review = _review_ids(store)
+    html = _get(f"{base}/gate0?di=riff")[2].decode()
+    assert re.findall(r"<h2>([^<]*)</h2>", html) == ["기준 예시", "확인 필요"]
+    assert _srcs(html) == [
+        *_ref_srcs(kinds, cab_ir, "riff"),
+        *[f"/audio/{pid}?di=riff" for pid in review],
+    ]
+
+
+def test_gate0_reference_section_names_each_example_and_leaves_the_review_list_alone(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    before = _get(base + "/gate0")[2].decode()
+    review = _review_ids(store)
+    assert before.count('name="profile_id"') == len(review) >= 1
+    _write_refs(store)
+    html = _get(base + "/gate0")[2].decode()
+    # DI 클립 고르기 바로 아래, 확인 필요 항목 위
+    assert html.index("클립 적용") < html.index("<h2>기준 예시</h2>") < html.index("<h2>확인 필요")
+    section, items = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")
+    assert _texts(section, "p") == [REF_GUIDE]
+    assert _texts(section, "li") == [
+        f"a_plexi.nam Marshall Plexi · gain 0.60 앰프 전용 캡처 {REF_CAB}",
+        f"b_null.nam 앰프 전용 캡처 {REF_CAB}",  # 장비 표시할 값이 없다
+        "twin.nam Fender Twin 2x12 · gain 0.25 풀 리그 캡처(Amp + Cab)",
+    ]
+    assert re.findall(r"<(ul|ol)([^>]*)>", html) == [("ul", ' class="rows"')] * 2
+    # 예시는 라이브러리 밖이다: 확인 필요 항목·프로파일 표는 그대로
+    assert (_review_ids(store), items) == (review, before.split("</form>", 1)[1])
+    assert re.findall(r'name="profile_id" value="(\w+)"', html) == review
+    assert re.findall(r'name="di" value="([^"]*)"', html) == ["di"] * len(review)
+    assert _get(base + "/")[2].decode().count("<tr data-status=") == len(entries)
+
+
+def test_gate0_reference_audio_plays_plain_and_through_the_extra_cab(app):
+    store, _, base, tmp_path = app
+    ir_sha = _configure_audio(store, tmp_path)
+    ir, di, riff = tmp_path / "ir.wav", tmp_path / "di.wav", _write_clip(store, "riff")
+    paths = _write_refs(store)
+    amp, twin, cab = (
+        paths["amp", "a_plexi.nam"],
+        paths["amp_cab", "twin.nam"],
+        paths["cab_ir", "a_cab.wav"],
+    )
+    url = base + "/gate0-ref-audio?"
+    responses = [
+        _get(url + "kind=amp&index=0&cab=0&di=riff"),
+        _get(url + "kind=amp&index=0&cab=1&di=riff"),
+        _get(url + "kind=amp_cab&index=0&cab=0"),  # di 없음 → 기본 클립
+    ]
+    assert [(s, ctype, body[:4]) for s, ctype, body in responses] == [
+        (200, "audio/wav", b"RIFF")
+    ] * 3
+    plain, cabbed, real = (sf.read(io.BytesIO(r[2]), dtype="float32")[0] for r in responses)
+    np.testing.assert_allclose(plain, _expected_render(amp, riff, ir), atol=1e-6)
+    np.testing.assert_allclose(cabbed, _expected_render(amp, riff, cab, ir), atol=1e-6)
+    np.testing.assert_allclose(real, _expected_render(twin, di, ir), atol=1e-6)
+    assert len(cabbed) == len(plain) + sf.info(cab).frames - 1
+    assert float(np.abs(cabbed[: len(plain)] - plain).max()) > 1e-3  # cab=0과 다른 소리
+    assert store.read_state("listening") == [
+        {
+            "kind": "reference_play",
+            "profile_id": _sha(nam),
+            "ir_sha256": ir_sha,
+            "di_sha256": _sha(clip),
+            "extra_ir_sha256": extra,
+        }
+        for nam, clip, extra in ((amp, riff, None), (amp, riff, _sha(cab)), (twin, di, None))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "status", "message"),
+    [
+        ("kind=nope&index=0&cab=0", 400, "kind는 amp|amp_cab: 'nope'"),
+        ("kind=cab_ir&index=0&cab=0", 400, "kind는 amp|amp_cab: 'cab_ir'"),
+        # 경로를 이어 붙이면 <root>/di(실제 폴더)에 닿는다 — 정해진 종류만 받는다
+        ("kind=..%2Fdi&index=0&cab=0", 400, "kind는 amp|amp_cab: '../di'"),
+        ("index=0&cab=0", 400, "kind 필요"),
+        ("kind=amp&index=2&cab=0", 400, "범위 밖 인덱스 2 (0~1)"),
+        ("kind=amp_cab&index=1&cab=0", 400, "범위 밖 인덱스 1 (0~0)"),
+        ("kind=amp&index=-1&cab=0", 400, "index는 0 이상 정수: '-1'"),
+        ("kind=amp&cab=0", 400, "index 필요"),
+        ("kind=amp&index=0", 400, "cab 필요"),
+        ("kind=amp&index=0&cab=2", 400, "cab은 0|1: '2'"),
+        ("kind=amp_cab&index=0&cab=1", 400, "cab=1은 kind=amp에서만 된다"),
+        ("kind=amp&index=0&cab=0&di=nope", 404, "없는 DI 클립: 'nope'"),
+    ],
+)
+def test_bad_gate0_reference_audio_request_is_an_explicit_error(app, query, status, message):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_refs(store)
+    got = _get(f"{base}/gate0-ref-audio?{query}")
+    assert (got[0], got[1], got[2].decode()) == (status, "text/plain; charset=utf-8", message)
+    assert store.read_state("listening") is None
+    assert list((store.root / "render").glob("*")) == []
+
+
+def test_gate0_reference_cab_play_without_a_cab_ir_is_409(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_refs(store, cab_ir=False)
+    (store.root / "gate0_reference" / "cab_ir").mkdir()
+    status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp&index=0&cab=1")
+    assert (status, "gate0_reference/cab_ir" in body.decode()) == (409, True)
+    assert store.read_state("listening") is None
+
+
+def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    paths = _write_refs(store)
+    paths["cab_ir", "a_cab.wav"].write_bytes(b"not audio")
+    paths["amp_cab", "twin.nam"].write_text("not json")
+    html = _get(base + "/gate0")[2].decode()  # 화면은 뜬다 — 읽지 못한 예시는 이름만 보인다
+    section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
+    assert _texts(section, "li")[-1] == "twin.nam 풀 리그 캡처(Amp + Cab)"
+    status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp&index=0&cab=1")
+    assert (status, "a_cab.wav" in body.decode()) == (409, True)
+    status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp_cab&index=0&cab=0")
+    assert (status, "twin.nam" in body.decode()) == (409, True)
     assert store.read_state("listening") is None

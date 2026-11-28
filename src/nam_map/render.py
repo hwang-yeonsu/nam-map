@@ -3,7 +3,8 @@
 기준 IR·기본 DI는 `config` state에 경로와 sha256으로 저장한다. 없거나 파일이 바뀌었으면 에러다
 (어떤 IR로도 대신하지 않는다). 청취용 DI는 기본 클립과 `<store.root>/di/*.wav` 중에서 파일 이름
 (확장자 뺀 것)으로 고른다. 렌더 결과는 `<store.root>/render/<cache_key>.wav`에 두고,
-캐시 키 = sha256(profile hash, max_value, DI sha256, IR sha256)이다.
+캐시 키 = sha256(profile hash, max_value, DI sha256, IR sha256)이다. 추가 IR(`extra_ir`)을
+주면 그 sha256이 키 끝에 붙는다 — 없을 때의 키와 메타는 이전과 같다.
 """
 
 import hashlib
@@ -37,6 +38,7 @@ class RenderRecord(BaseModel):
     max_value: MaxValue
     di_sha256: Sha256
     ir_sha256: Sha256
+    extra_ir_sha256: Sha256 | None = None  # 기준 IR 앞에 한 번 더 건 IR(없으면 None)
     cache_key: Sha256
     path: Path
     loudness_lufs: float  # 최종 WAV의 통합 라우드니스
@@ -62,6 +64,15 @@ def _read_mono(path: Path, what: str) -> tuple[np.ndarray, int]:
     if not data.any():
         raise ValueError(f"{what}가 무음이다: {path}")
     return data[:, 0], sr
+
+
+def _read_ir(path: Path, what: str) -> np.ndarray:
+    """mono IR을 읽어 48 kHz로 맞춘다."""
+    ir, sr = _read_mono(path, what)
+    if sr != SAMPLE_RATE:
+        g = gcd(SAMPLE_RATE, sr)
+        ir = resample_poly(ir, SAMPLE_RATE // g, sr // g)
+    return ir
 
 
 def _set_input(store: Store, key: str, path: Path, what: str) -> None:
@@ -142,19 +153,23 @@ def render(
     store: Store,
     profile_id: str | None = None,
     clip: str | None = None,
+    extra_ir: Path | None = None,
 ) -> RenderRecord:
     """`profile_id`(파일 sha256)를 아는 호출자는 넘겨라 — 캐시 히트에서 `.nam`을 읽지 않는다.
 
     `clip`은 청취용 DI 클립 이름(`di_clips`). 없으면 기본 클립.
+    `extra_ir`을 주면 앰프 출력에 그 IR을 기준 IR보다 먼저 한 번 더 건다(캐비넷을 두 번 지난 소리).
     """
     ir_path, ir_sha = reference_ir(store)
     di_path, di_sha = di_clip(store, clip)
+    extra_sha = None if extra_ir is None else _sha256(extra_ir)  # 없는 파일은 여기서 에러
     max_value = float(max_value)
     nf = None
     if profile_id is None:
         nf = read_nam(profile_path, profile_path.parent)
         profile_id = nf.profile_id
-    key = hashlib.sha256(json.dumps([profile_id, max_value, di_sha, ir_sha]).encode()).hexdigest()
+    parts = [profile_id, max_value, di_sha, ir_sha] + ([] if extra_sha is None else [extra_sha])
+    key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
     out_dir = store.root / RENDER_DIR
     wav, meta = out_dir / f"{key}.wav", out_dir / f"{key}.json"
     if meta.exists() and wav.exists():
@@ -174,12 +189,13 @@ def render(
     di, di_sr = _read_mono(di_path, "DI")
     if di_sr != SAMPLE_RATE:  # `set-di`를 거치지 않은 클립도 있다 — 리샘플하지 않고 거부
         raise ValueError(f"DI는 {SAMPLE_RATE} Hz여야 한다: {di_sr} Hz ({di_path})")
-    ir, ir_sr = _read_mono(ir_path, "기준 IR")
-    if ir_sr != SAMPLE_RATE:
-        g = gcd(SAMPLE_RATE, ir_sr)
-        ir = resample_poly(ir, SAMPLE_RATE // g, ir_sr // g)
-    amp = runner.run(runner.load_submodel(models[max_value]), di.astype(np.float32))
-    y = fftconvolve(amp.astype(np.float64), ir)
+    ir = _read_ir(ir_path, "기준 IR")
+    extra = None if extra_ir is None else _read_ir(extra_ir, "추가 IR")
+    y = runner.run(runner.load_submodel(models[max_value]), di.astype(np.float32))
+    y = y.astype(np.float64)
+    if extra is not None:
+        y = fftconvolve(y, extra)
+    y = fftconvolve(y, ir)
 
     meter = pyln.Meter(SAMPLE_RATE)
     loudness = meter.integrated_loudness(y)
@@ -199,10 +215,12 @@ def render(
         max_value=max_value,
         di_sha256=di_sha,
         ir_sha256=ir_sha,
+        extra_ir_sha256=extra_sha,
         cache_key=key,
         path=wav,
         loudness_lufs=meter.integrated_loudness(y),
         peak_reduction_db=reduction,
     )
-    write_json_atomic(meta, record.model_dump(mode="json"))  # JSON이 커밋 표시(마지막에 쓴다)
+    # JSON이 커밋 표시(마지막에 쓴다). None은 뺀다 — 추가 IR 없는 메타는 이전 코드도 읽는다
+    write_json_atomic(meta, record.model_dump(mode="json", exclude_none=True))
     return record
