@@ -49,7 +49,8 @@ class BlindTrialSet(_Frozen):
     method: str
     seed: int
     ir_sha256: Sha256
-    di_sha256: Sha256
+    # 시행을 만들 때 고를 수 있던 DI 클립: 이름 → sha256. 이 클립들은 내용이 바뀌면 재생을 거부한다
+    di_clips: dict[str, Sha256] = Field(min_length=1)
     trials: list[BlindTrial] = Field(min_length=N_TRIALS, max_length=N_TRIALS)
 
 
@@ -57,7 +58,7 @@ class BlindGrade(_Frozen):
     method: str
     seed: int
     ir_sha256: Sha256
-    di_sha256: Sha256
+    di_clips: dict[str, Sha256]
     correct: list[bool]
     n_correct: int
     passed: bool
@@ -69,7 +70,7 @@ def make_blind_trials(
     *,
     seed: int,
     ir_sha256: str,
-    di_sha256: str,
+    di_clips: Mapping[str, str],
     gains: Mapping[str, float] | None = None,
 ) -> BlindTrialSet:
     """블라인드 시행 10회를 만든다.
@@ -120,7 +121,7 @@ def make_blind_trials(
             )
         )
     return BlindTrialSet(
-        method=method, seed=seed, ir_sha256=ir_sha256, di_sha256=di_sha256, trials=trials
+        method=method, seed=seed, ir_sha256=ir_sha256, di_clips=dict(di_clips), trials=trials
     )
 
 
@@ -136,7 +137,7 @@ def grade_blind(trial_set: BlindTrialSet, answers: Sequence[str]) -> BlindGrade:
         method=trial_set.method,
         seed=trial_set.seed,
         ir_sha256=trial_set.ir_sha256,
-        di_sha256=trial_set.di_sha256,
+        di_clips=trial_set.di_clips,
         correct=correct,
         n_correct=sum(correct),
         passed=sum(correct) >= PASS_MIN,

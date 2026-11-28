@@ -1,7 +1,8 @@
 """청취 렌더(계획 3.1, 3.9, U4): DI → 서브모델 → 기준 IR 컨볼루션 → −18 LUFS 맞춤.
 
-기준 IR·DI는 `config` state에 경로와 sha256으로 저장한다. 없거나 파일이 바뀌었으면 에러다
-(어떤 IR로도 대신하지 않는다). 렌더 결과는 `<store.root>/render/<cache_key>.wav`에 두고,
+기준 IR·기본 DI는 `config` state에 경로와 sha256으로 저장한다. 없거나 파일이 바뀌었으면 에러다
+(어떤 IR로도 대신하지 않는다). 청취용 DI는 기본 클립과 `<store.root>/di/*.wav` 중에서 파일 이름
+(확장자 뺀 것)으로 고른다. 렌더 결과는 `<store.root>/render/<cache_key>.wav`에 두고,
 캐시 키 = sha256(profile hash, max_value, DI sha256, IR sha256)이다.
 """
 
@@ -24,6 +25,7 @@ from nam_map.store import Store, write_json_atomic
 SAMPLE_RATE = 48000
 TARGET_LUFS = -18.0
 RENDER_DIR = "render"
+DI_DIR = "di"
 _IR_KEY = "reference_ir"
 _DI_KEY = "di"
 
@@ -47,7 +49,10 @@ def _sha256(path: Path) -> str:
 
 
 def _read_mono(path: Path, what: str) -> tuple[np.ndarray, int]:
-    data, sr = sf.read(path, dtype="float64", always_2d=True)
+    try:
+        data, sr = sf.read(path, dtype="float64", always_2d=True)
+    except sf.LibsndfileError as e:
+        raise ValueError(f"{what}를 오디오로 읽을 수 없다: {path} ({e})") from e
     if data.shape[1] != 1:
         raise ValueError(f"{what}는 mono여야 한다: 채널 {data.shape[1]}개 ({path})")
     if data.shape[0] == 0:
@@ -76,7 +81,10 @@ def set_reference_ir(store: Store, path: Path) -> None:
 
 
 def set_di(store: Store, path: Path) -> None:
-    """청취용 DI 클립(48 kHz mono, 사용자가 `local/di/`에 둔 실제 기타 DI)을 설정한다."""
+    """청취용 기본 DI 클립(48 kHz mono 실제 기타 DI)을 정한다. 이름이 `<root>/di/`와 겹치면 에러."""
+    clash = store.root / DI_DIR / f"{Path(path).stem}.wav"
+    if clash.is_file() and clash.resolve() != Path(path).resolve():
+        raise ValueError(f"DI 클립 이름이 겹친다: {clash.stem} ({clash}, {Path(path).resolve()})")
     _set_input(store, _DI_KEY, path, "DI")
 
 
@@ -97,19 +105,50 @@ def reference_ir(store: Store) -> tuple[Path, str]:
     )
 
 
-def di_clip(store: Store) -> tuple[Path, str]:
-    """설정된 청취용 DI (경로, sha256). 미설정·변경은 에러."""
-    return _configured(
-        store, _DI_KEY, "청취용 DI 미설정 — `local/di/`의 48 kHz mono 클립을 먼저 지정할 것"
-    )
+def default_di_name(store: Store) -> str | None:
+    """`set-di`로 정한 기본 클립의 이름(파일 이름에서 확장자를 뺀 것). 미설정이면 None."""
+    entry = (store.read_state("config") or {}).get(_DI_KEY)
+    return None if entry is None else Path(entry["path"]).stem
+
+
+def di_clips(store: Store) -> dict[str, Path]:
+    """고를 수 있는 청취용 DI 클립: 이름 → 경로. 기본 클립 다음에 `<root>/di/*.wav`를 이름순으로."""
+    entry = (store.read_state("config") or {}).get(_DI_KEY)
+    paths = [] if entry is None else [Path(entry["path"])]
+    paths += sorted(p for p in (store.root / DI_DIR).glob("*.wav") if p.is_file())
+    clips: dict[str, Path] = {}
+    for path in paths:
+        seen = clips.setdefault(path.stem, path)  # 이름은 링크 이름, 같은 파일인지는 실제 경로로
+        if seen.resolve() != path.resolve():
+            raise ValueError(f"DI 클립 이름이 겹친다: {path.stem} ({seen}, {path})")
+    return clips
+
+
+def di_clip(store: Store, name: str | None = None) -> tuple[Path, str]:
+    """청취용 DI (경로, sha256). `name`이 없으면 기본 클립. 미설정·변경·없는·겹치는 이름은 에러."""
+    clips = di_clips(store)  # 이름이 겹치면 기본 클립을 쓸 때도 여기서 에러
+    if name is None or name == default_di_name(store):
+        return _configured(
+            store, _DI_KEY, "청취용 DI 미설정 — `local/di/`의 48 kHz mono 클립을 먼저 지정할 것"
+        )
+    if name not in clips:  # 이름은 목록에서만 찾는다 — 경로로 이어 붙이지 않는다
+        raise ValueError(f"없는 DI 클립: {name!r} (있는 것: {', '.join(clips) or '없음'})")
+    return clips[name], _sha256(clips[name])
 
 
 def render(
-    profile_path: Path, max_value: float, store: Store, profile_id: str | None = None
+    profile_path: Path,
+    max_value: float,
+    store: Store,
+    profile_id: str | None = None,
+    clip: str | None = None,
 ) -> RenderRecord:
-    """`profile_id`(파일 sha256)를 아는 호출자는 넘겨라 — 캐시 히트에서 `.nam`을 읽지 않는다."""
+    """`profile_id`(파일 sha256)를 아는 호출자는 넘겨라 — 캐시 히트에서 `.nam`을 읽지 않는다.
+
+    `clip`은 청취용 DI 클립 이름(`di_clips`). 없으면 기본 클립.
+    """
     ir_path, ir_sha = reference_ir(store)
-    di_path, di_sha = di_clip(store)
+    di_path, di_sha = di_clip(store, clip)
     max_value = float(max_value)
     nf = None
     if profile_id is None:
@@ -132,7 +171,9 @@ def render(
     if max_value not in models:
         raise ValueError(f"max_value={max_value} 서브모델 없음 (있는 값: {sorted(models)})")
 
-    di, _ = _read_mono(di_path, "DI")
+    di, di_sr = _read_mono(di_path, "DI")
+    if di_sr != SAMPLE_RATE:  # `set-di`를 거치지 않은 클립도 있다 — 리샘플하지 않고 거부
+        raise ValueError(f"DI는 {SAMPLE_RATE} Hz여야 한다: {di_sr} Hz ({di_path})")
     ir, ir_sr = _read_mono(ir_path, "기준 IR")
     if ir_sr != SAMPLE_RATE:
         g = gcd(SAMPLE_RATE, ir_sr)

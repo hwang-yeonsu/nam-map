@@ -299,7 +299,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("path", type=Path)
     s.set_defaults(func=cmd_set_reference_ir)
 
-    s = sub.add_parser("set-di", help="청취용 DI 클립(48 kHz mono) 설정")
+    s = sub.add_parser(
+        "set-di", help="청취용 기본 DI 클립(48 kHz mono) 설정. <root>/di/*.wav는 화면에서 고른다"
+    )
     s.add_argument("path", type=Path)
     s.set_defaults(func=cmd_set_di)
 

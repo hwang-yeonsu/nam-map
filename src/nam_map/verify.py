@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
+from pydantic import ValidationError
 
 from nam_map import (
     archetypes,
@@ -251,14 +252,22 @@ def _blind_path(store: Store, method: str) -> Path:
     return listening.blind_path(store, method)
 
 
-def require_trial_inputs(store: Store, ts: listening.BlindTrialSet) -> None:
-    """재생·답·채점은 시행을 만들 때의 기준 IR·DI로만 한다 — 기록된 IR이 실제 재생과 같아야 한다."""
+def require_trial_inputs(
+    store: Store, ts: listening.BlindTrialSet, clip: str | None = None
+) -> None:
+    """재생·답·채점은 시행을 만들 때의 기준 IR로만 한다 — 기록된 IR이 실제 재생과 같아야 한다.
+
+    DI는 고른 클립(`clip`, 없으면 기본 클립)을 쓴다. 시행에 기록된 클립의 내용이 그 뒤 바뀌었으면
+    거부하고, 시행 뒤 추가된 클립은 받는다(재생 기록에는 프로파일과 클립 sha256이 남는다).
+    """
     _, ir_sha = render.reference_ir(store)
-    _, di_sha = render.di_clip(store)
     if ir_sha != ts.ir_sha256:
         raise ValueError("기준 IR이 시행 생성 뒤 바뀌었다 — `verify blind-make`를 다시 실행할 것")
-    if di_sha != ts.di_sha256:
-        raise ValueError("DI가 시행 생성 뒤 바뀌었다 — `verify blind-make`를 다시 실행할 것")
+    path, di_sha = render.di_clip(store, clip)
+    if ts.di_clips.get(path.stem, di_sha) != di_sha:
+        raise ValueError(
+            f"DI 클립 {path.stem!r}이 시행 생성 뒤 바뀌었다 — `verify blind-make`를 다시 실행할 것"
+        )
 
 
 def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
@@ -272,7 +281,8 @@ def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
             "블라인드 시행은 자동 검증을 넘은 방식만 만든다"
         )
     _, ir_sha = render.reference_ir(store)
-    _, di_sha = render.di_clip(store)
+    render.di_clip(store)  # 기본 클립이 있어야 한다(없으면 에러)
+    di_clips = {n: render.di_clip(store, n)[1] for n in sorted(render.di_clips(store))}
     rankings = {}
     usable, _ = recommend.usable_goldens(lb, _golden_groups(store))
     for name, gids in usable.items():
@@ -290,7 +300,7 @@ def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
         if isinstance(gain, int | float):
             gains[p.profile_id] = float(gain)
     ts = listening.make_blind_trials(
-        method, rankings, seed=seed, ir_sha256=ir_sha, di_sha256=di_sha, gains=gains
+        method, rankings, seed=seed, ir_sha256=ir_sha, di_clips=di_clips, gains=gains
     )
     write_json_atomic(path, ts.model_dump(mode="json"))
     _answers_path(store, method).unlink(missing_ok=True)  # 새 시행에는 이전 답을 쓰지 않는다
@@ -306,14 +316,17 @@ def blind_answers(store: Store, method: str) -> list[str]:
     return json.loads(path.read_text()) if path.exists() else []
 
 
-def blind_answer(store: Store, method: str, trial: int, choice: int):
-    """화면에서 시행 하나의 답(보기 0~2)을 순서대로 받는다. 10번째면 채점해 기록한 뒤 저장한다."""
+def blind_answer(store: Store, method: str, trial: int, choice: int, clip: str | None = None):
+    """화면에서 시행 하나의 답(보기 0~2)을 순서대로 받는다. 10번째면 채점해 기록한 뒤 저장한다.
+
+    `clip`은 그 답을 고를 때 듣던 DI 클립(없으면 기본 클립).
+    """
     ts, done = load_blind(store, method), blind_answers(store, method)
-    require_trial_inputs(store, ts)
+    require_trial_inputs(store, ts, clip)
     if trial != len(done) or not 0 <= choice < len(ts.trials[0].options):
         raise ValueError(f"시행 {trial}/보기 {choice}: 다음 시행은 {len(done)}")
     done = [*done, ts.trials[trial].options[choice]]
-    grade = blind_grade(store, method, done) if len(done) == listening.N_TRIALS else None
+    grade = blind_grade(store, method, done, clip) if len(done) == listening.N_TRIALS else None
     write_json_atomic(_answers_path(store, method), done)  # 채점이 실패하면 저장하지 않는다
     return grade
 
@@ -322,12 +335,20 @@ def load_blind(store: Store, method: str) -> listening.BlindTrialSet:
     path = _blind_path(store, method)
     if not path.exists():
         raise FileNotFoundError(f"블라인드 시행 없음 — `nam-map verify blind-make {method}` 먼저")
-    return listening.BlindTrialSet.model_validate_json(path.read_text())
+    try:
+        return listening.BlindTrialSet.model_validate_json(path.read_text())
+    except ValidationError as e:
+        raise ValueError(
+            f"블라인드 시행 파일을 읽을 수 없다(클립 선택 이전 형식일 수 있다) — "
+            f"`nam-map verify blind-make --method {method}`로 다시 만들 것: {e}"
+        ) from e
 
 
-def blind_grade(store: Store, method: str, answers: Sequence[str]) -> listening.BlindGrade:
+def blind_grade(
+    store: Store, method: str, answers: Sequence[str], clip: str | None = None
+) -> listening.BlindGrade:
     ts = load_blind(store, method)
-    require_trial_inputs(store, ts)
+    require_trial_inputs(store, ts, clip)
     grade = listening.grade_blind(ts, answers)
     # 채점은 이 시행 파일에 묶는다 — 시행을 다시 만들면 이전 채점은 추천 검증에서 빠진다
     record = {
