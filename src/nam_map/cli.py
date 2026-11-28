@@ -72,6 +72,7 @@ def cmd_evaluate(a, store: Store) -> None:
 def cmd_gate0(a, store: Store) -> None:
     match a.action:
         case "calibrate":
+            pipeline.list_profiles(store)  # 평가 선행 여부를 IR 폴더보다 먼저 확인(fail fast)
             real, excluded = pipeline.cab_irs(a.ir_dir)
             pipeline.calibrate_gate0(store, real, gate0.synth_cab_responses(), excluded)
             _print(store.read_calibration("gate0"))

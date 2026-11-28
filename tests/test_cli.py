@@ -81,5 +81,21 @@ def test_domain_error_exit_code_is_1_with_message(tmp_path, capsys):
 
 
 def test_default_ir_dir_is_cwd_relative_and_missing_in_clean_checkout(tmp_path, capsys):
-    assert cli.main(["--root", str(tmp_path), "gate0", "calibrate"]) == 1
+    lib = tmp_path / "lib"
+    write_nam(lib, a2_dict(metadata={"gear_type": "amp"}), "t1", "a.nam")
+    root = tmp_path / "root"
+    evaluate = ["--root", str(root), "evaluate", str(lib), "--ir-dir", str(_ir_dir(tmp_path))]
+    assert cli.main([*evaluate, "--workers", "1"]) == 0
+    capsys.readouterr()
+    assert cli.main(["--root", str(root), "gate0", "calibrate"]) == 1
     assert f"오류: IR 없음: {pipeline.DEFAULT_IR_DIR}" in capsys.readouterr().err
+
+
+def test_gate0_calibrate_asks_for_evaluate_before_touching_ir_dir(tmp_path, capsys):
+    # 평가 전(IR 폴더도 없음): 사용자가 먼저 할 일(evaluate)이 IR 오류에 가려지면 안 된다
+    missing_ir = tmp_path / "no-such-irs"
+    assert (
+        cli.main(["--root", str(tmp_path), "gate0", "calibrate", "--ir-dir", str(missing_ir)]) == 1
+    )
+    err = capsys.readouterr().err
+    assert err == "오류: 라이브러리 경로가 없다 — `nam-map evaluate <dir>`를 먼저 실행해야 한다\n"
