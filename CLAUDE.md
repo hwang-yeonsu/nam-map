@@ -12,8 +12,9 @@ idea-to-pr 파이프라인의 모든 헤드리스 세션이 읽는 **실행 환�
   - `metadata.gear_type`: amp 237 · pedal 165 · amp_cab 16 · studio 10. metadata 키: date, gain, gear_make, gear_model, gear_type, loudness, tone_type.
 - `local/t3k/irs-t3k/<tone_id>/<model_id>.wav` — 11개.
   - 톤 82871(TJ3 Gen 3 IR Pack): 710022 · 710024 · 710732 (48 kHz, mono, 24-bit, 24000 샘플). 기존 프리셋 캐비넷 블록이 쓰는 파일은 710732.
-  - **ID → IR 이름(69Mars412 GRN / 70ORNG412 H30 / 66AC30 SLVR) 매핑은 로컬(zip 목록·Suite 설정)에 없다.** #23은 열려 있다 — 710732를 마샬로 가정하지 말 것.
+  - ID → IR 이름 매핑은 로컬 파일(zip 목록·Suite 설정·WAV 헤더)에는 없고 TONE3000 공개 톤 페이지(https://www.tone3000.com/tones/82871)에 있다(2026-11-28 확인): 710732 = `TJ3 69Mars412 GRN 121-545`(마샬 4x12 그린백), 710024 = `TJ3 70ORNG412 H30 121-545`, 710022 = `TJ3 66AC30 SLVR 121-545`. 근거는 모델 ID 일치다(바이트 대조는 못 했다). 사용자가 710732를 기준 IR로 지정했다(`local/state`).
   - 그 외 2129(2개), 27465(4개), 88860(2개, 10 s·20 s). 포맷·샘플레이트가 섞여 있다(float32, 32-bit PCM 44.1 kHz, WAVE_FORMAT_EXTENSIBLE, 24-bit 48 kHz).
+- `local/di/*.wav` — 청취용 DI 클립(48 kHz mono). 공개 데이터셋에서 잘라 왔고 출처·라이선스는 `local/di/SOURCE.md`에 있다. 화면에서 클립을 골라 듣는다.
 - `local/design/nam_a2_darkglass_anagram.md` — 스펙이 참조하는 설계서 v0.2.1 원문(§3 Q_tech·Gate 0, §4.2 특징 공간, §4.3 아키타입 6개). 스펙이 "미승인 제안"으로 표시한 항목은 그대로 제안으로 다룬다.
 
 ## 미검증 가정 1 — 실측 결과 (2026-11-28, 래퍼 세션 스파이크)
