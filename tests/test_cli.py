@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,6 +17,12 @@ from nam_map.store import Store
 def _isolated_cwd(tmp_path, monkeypatch):
     # cwd 기준 기본값(local/...)이 gitignore 된 실데이터에 닿지 못하게 한다(클린 체크아웃 조건)
     monkeypatch.chdir(tmp_path)
+
+
+def test_cli_tests_run_in_empty_cwd_so_local_data_is_unreachable(tmp_path):
+    # autouse chdir 가 빠지면 cwd 가 저장소 루트로 돌아가 local/ 유무에 따라 결과가 갈린다
+    assert Path.cwd() == tmp_path
+    assert sorted(p.name for p in Path.cwd().iterdir()) == []
 
 
 def _ir_dir(tmp_path):
