@@ -687,9 +687,9 @@ REVIEW_HELP = [
     "엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 라벨과 측정값이 엇갈리거나 측정값이 경계 "
     "근처일 때 여기에 온다. 하나씩 듣고 정한다. 정하기 전까지는 점수·순위·추천에서 빠져 있다.",
     "버튼을 누르면 바로 저장되고 이 목록에서 사라진다. 판단이 서지 않으면 그대로 둔다.",
-    "기울기는 고역이 떨어지는 정도, 켑스트럼은 캐비넷 공진의 흔적이다. 기울기가 가파를수록"
-    "(더 큰 음수), 켑스트럼이 클수록 캐비넷이 들어 있을 가능성이 크다. 둘 다 엔진이 기준 IR을 "
-    "거치지 않은 원출력에서 잰 값이다.",
+    "기울기는 고역이 떨어지는 정도다. 켑스트럼은 스펙트럼에 주기적으로 생기는 굴곡의 크기로, "
+    "캐비넷의 반사·공진이 있으면 커진다. 기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 "
+    "캐비넷이 들어 있을 가능성이 크다. 둘 다 엔진이 기준 IR을 거치지 않은 원출력에서 잰 값이다.",
 ]
 REVIEW_BUTTONS = {
     "앰프 전용(pass)": (
@@ -706,7 +706,7 @@ def _guide_rows(kinds, cab_ir):
         for k in ("amp", "cab", "amp_cab")
         if (k in kinds if k != "cab" else "amp" in kinds and cab_ir)
     ]
-    return ["재생기 지나는 캐비넷 들리는 소리", *[REF_ROWS[k] for k in shown]] if shown else []
+    return ["재생기 지나는 캐비넷 들리는 소리", *[REF_ROWS[k] for k in shown]]
 
 
 def _sha(path):
@@ -764,11 +764,16 @@ def _expected_render(nam_path, di_path, *ir_paths):
 
 
 @pytest.mark.parametrize(
-    "folders", [(), ("amp", "amp_cab", "cab_ir")], ids=["no-folder", "empty-folders"]
+    "folders",
+    [(), ("amp", "amp_cab", "cab_ir"), "cab-ir-only"],
+    ids=["no-folder", "empty-folders", "cab-ir-only"],
 )
 def test_gate0_reference_section_is_omitted_without_examples(app, folders):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
+    if folders == "cab-ir-only":  # 합성용 IR만 있고 들을 캡처가 없다
+        _write_refs(store, kinds=(), cab_ir=True)
+        folders = ()
     for name in folders:
         (store.root / "gate0_reference" / name).mkdir(parents=True)
     status, _, body = _get(base + "/gate0")
@@ -792,7 +797,6 @@ def test_gate0_reference_section_is_omitted_without_examples(app, folders):
         (("amp", "amp_cab"), False),
         (("amp_cab",), True),
         (("amp",), False),
-        ((), True),  # IR만 있어도 폴더는 비어 있지 않다 — 구역은 그리고 재생기는 없다
     ],
 )
 def test_gate0_reference_players_come_before_the_review_items(app, kinds, cab_ir):
@@ -845,16 +849,17 @@ def test_gate0_reference_cards_pair_the_two_captures_of_one_amp_by_file_name(app
     _configure_audio(store, tmp_path)
     metas = {
         "amp": [("x.nam", {"gear_model": "X amp"}), ("y.nam", {"gear_model": "Y amp"})],
-        "amp_cab": [("y.nam", {"gear_model": "Y rig"}), ("z.nam", {"gear_model": "Z rig"})],
+        "amp_cab": [("y.nam", {"gear_model": "Y rig"}), ("z&co.nam", {"gear_model": "Z rig"})],
     }
     _write_refs(store, metas=metas)
     html = _get(base + "/gate0")[2].decode()
     section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
-    assert _texts(section, "h3") == ["x", "y", "z"]  # 이름순, 두 폴더의 순서가 같다
+    # 이름순이라 두 폴더의 순서가 같다. 파일 이름의 글자는 이스케이프한다
+    assert _texts(section, "h3") == ["x", "y", "z&amp;co"]
     assert _texts(section, "section") == [
         f"x X amp 앰프 전용 캡처 {REF_CAB} 예시 없음",
         f"y Y amp 앰프 전용 캡처 {REF_CAB} Y rig 풀 리그 캡처(Amp + Cab)",
-        "z 예시 없음 Z rig 풀 리그 캡처(Amp + Cab)",
+        "z&amp;co 예시 없음 Z rig 풀 리그 캡처(Amp + Cab)",
     ]
     q = "/gate0-ref-audio?kind={}&amp;index={}&amp;cab={}&amp;di=di"
     assert _srcs(section) == [

@@ -53,9 +53,9 @@ REVIEW_HELP = (
     "<dt>캐비넷 포함(cab)</dt><dd>캐비넷이 이미 들어 있는 풀 리그 캡처로 정한다. "
     "대상에서 빠진다.</dd></dl>"
     "<p>버튼을 누르면 바로 저장되고 이 목록에서 사라진다. 판단이 서지 않으면 그대로 둔다.</p>"
-    "<p>기울기는 고역이 떨어지는 정도, 켑스트럼은 캐비넷 공진의 흔적이다. 기울기가 가파를수록"
-    "(더 큰 음수), 켑스트럼이 클수록 캐비넷이 들어 있을 가능성이 크다. 둘 다 엔진이 기준 IR을 "
-    "거치지 않은 원출력에서 잰 값이다.</p>"
+    "<p>기울기는 고역이 떨어지는 정도다. 켑스트럼은 스펙트럼에 주기적으로 생기는 굴곡의 크기로, "
+    "캐비넷의 반사·공진이 있으면 커진다. 기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 "
+    "캐비넷이 들어 있을 가능성이 크다. 둘 다 엔진이 기준 IR을 거치지 않은 원출력에서 잰 값이다.</p>"
 )
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
@@ -103,7 +103,7 @@ _STYLE = (
     ".ref h3{font-size:1rem;margin:0}"
     ".cap{display:flex;flex-direction:column;gap:6px;min-width:0;padding-top:10px;"
     "border-top:1px solid var(--line)}"
-    ".cap .gear{display:block}.cap audio{width:100%}.none{color:var(--muted)}"
+    ".cap audio{width:100%}.none{color:var(--muted)}"
     "dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:10px 0}"
     "dt{font-weight:600}dd{margin:0}"
 )
@@ -165,13 +165,13 @@ def _ref_player(label: str, kind: str, index: int, cab: int, clip: str | None) -
 
 
 def _ref_section(store: Store, clip: str | None) -> str:
-    """/gate0의 기준 예시 구역. 예시 폴더가 없거나 모두 비었으면 빈 문자열.
+    """/gate0의 기준 예시 구역. 들을 캡처(`amp/`·`amp_cab/`의 `.nam`)가 없으면 빈 문자열.
 
     파일 이름마다 카드 하나를 그린다(같은 이름 = 같은 앰프): 위 칸은 앰프 전용 캡처, 아래 칸은
     풀 리그 캡처. 안내 표에는 실제로 있는 재생기만 나온다.
     """
     files, cab_ir = _refs(store)
-    if cab_ir is None and not any(files.values()):
+    if not any(files.values()):
         return ""
     index = {kind: {p.name: i for i, p in enumerate(paths)} for kind, paths in files.items()}
 
@@ -200,12 +200,11 @@ def _ref_section(store: Store, clip: str | None) -> str:
         for player, cabs, sound, shown in guide
         if shown
     )
-    table = (
+    return (
+        "<h2>기준 예시</h2>"
         f"<table><tr><th>재생기</th><th>지나는 캐비넷</th><th>들리는 소리</th></tr>{rows}</table>"
-        if rows
-        else ""
+        f'{REF_NOTES}<div class="refs">{cards}</div>'
     )
-    return f'<h2>기준 예시</h2>{table}{REF_NOTES}<div class="refs">{cards}</div>'
 
 
 def _with_di(url: str, clip: str | None) -> str:
