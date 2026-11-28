@@ -208,6 +208,20 @@ def test_cache_hit_with_known_profile_id_does_not_reread_nam(store, ready, profi
     assert render_profile(profile, 1.0, store, profile_id=_sha(profile)) == first
 
 
+def test_cache_hit_returns_the_path_under_the_current_root(tmp_path, profile, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rel = Store(root=Path("local"))  # CLI 기본값처럼 상대 경로 루트로 처음 렌더한다
+    set_di(rel, _write_wav(tmp_path / "di.wav", _di()))
+    set_reference_ir(rel, _write_wav(tmp_path / "ir.wav", _ir()))
+    first = render_profile(profile, 1.0, rel)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    monkeypatch.chdir(other)  # 다른 작업 디렉터리에서 같은 루트를 절대 경로로 연다
+    hit = render_profile(profile, 1.0, Store(root=tmp_path / "local"))
+    assert (hit.cache_key, hit.path) == (first.cache_key, tmp_path / first.path)
+    assert hit.path.is_file()
+
+
 def test_render_with_stale_profile_id_errors_on_cache_miss(store, ready, profile):
     with pytest.raises(ValueError, match="바뀌었다"):
         render_profile(profile, 1.0, store, profile_id="0" * 64)

@@ -119,7 +119,8 @@ def render(
     out_dir = store.root / RENDER_DIR
     wav, meta = out_dir / f"{key}.wav", out_dir / f"{key}.json"
     if meta.exists() and wav.exists():
-        return RenderRecord.model_validate_json(meta.read_text())
+        # 기록된 path는 처음 렌더한 루트 기준(상대 경로일 수 있다) — 지금 루트의 경로로 돌려준다
+        return RenderRecord.model_validate_json(meta.read_text()).model_copy(update={"path": wav})
 
     if nf is None:
         nf = read_nam(profile_path, profile_path.parent)
