@@ -11,7 +11,7 @@ from nam_map import gate0, pipeline, report, verify
 from nam_map.models import VerificationStatus
 
 W = np.linspace(0.1, 1.0, 32)
-USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 16}
+USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 15, 16}  # 15: 스킬/MCP 해석(U11)이 사용자 확인 대상
 SKILL = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "nam-map" / "SKILL.md"
 STATUSES = {s.value for s in VerificationStatus}
 
@@ -51,12 +51,12 @@ def test_markdown_has_16_rows_with_exactly_one_status(built):
     assert {n for n, s in rows if s == VerificationStatus.NEEDS_USER.value} == USER_ROWS
 
 
-def test_row15_passes_and_cites_the_placed_skill(built):
+def test_row15_cites_the_placed_skill_and_the_user_part(built):
     store, _, tmp = built
     md = report.render(report.collect(store, W, tmp / "defects"))
-    assert dict(_rows(md))[15] == VerificationStatus.PASSED.value
     section = md.split("### 15.")[1].split("### 16.")[0]
     assert ".claude/skills/nam-map/SKILL.md" in section
+    assert "U11" in section
 
 
 def test_skill_is_placed_where_claude_code_reads_it():

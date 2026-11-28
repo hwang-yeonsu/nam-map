@@ -18,7 +18,7 @@
 | 12 | 추천 결과 형식 | 통과 |
 | 13 | 청취 기준(IR 고정·기록, Gate 0 원출력) | 미검증(사용자 필요) |
 | 14 | 아키타입 6개 + 추가·수정 | 통과 |
-| 15 | 사용 형태(스킬/CLI·HTML·LLM 호출 없음) | 통과 |
+| 15 | 사용 형태(스킬/CLI·HTML·LLM 호출 없음) | 미검증(사용자 필요) |
 | 16 | 실행 환경(페달 없이 WSL2) | 미검증(사용자 필요) |
 
 ## 공통 수치
@@ -107,11 +107,11 @@
 
 - 시드·추가·수정 테스트(test_archetypes.py)
 
-### 15. 사용 형태(스킬/CLI·HTML·LLM 호출 없음) — 통과
+### 15. 사용 형태(스킬/CLI·HTML·LLM 호출 없음) — 미검증(사용자 필요)
 
-- import 허용 목록 일치 테스트(tests/test_imports.py), CLI·서버 테스트
-- 스킬 `.claude/skills/nam-map/SKILL.md`: 헤드리스 에이전트가 자연어 요청을 스킬로 받아 `uv run nam-map archetype list`를 실행했다(2026-11-28 실측, 권한 거부 0건)
-- MCP 서버는 만들지 않았다(U11, 사용자 확인 대상)
+- 부분 증거: import 허용 목록 일치 테스트(tests/test_imports.py), CLI·서버 테스트
+- 부분 증거: 스킬 `.claude/skills/nam-map/SKILL.md`. 헤드리스 에이전트가 자연어 요청을 스킬로 받아 `uv run nam-map archetype list`를 실행했다(2026-11-28 실측, 읽기 전용 명령 1건, 권한 거부 0건)
+- 사용자 몫: MCP 서버 없이 스킬+CLI로 스펙의 '스킬/MCP'를 충족하는지 확인(U11)
 
 ### 16. 실행 환경(페달 없이 WSL2) — 미검증(사용자 필요)
 
