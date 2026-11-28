@@ -2,7 +2,8 @@
 
 페이지: 순위표(/), Gate 0 확인(/gate0), 골든 지정(/archetypes), 추천(/recommend),
 블라인드 시행(/blind), Q_tech 청취 순위(/qtech). 모든 재생은 `render.render`를 거치고
-청취 기록에 기준 IR sha256이 남는다. 기준 IR·DI가 없으면 재생은 409 에러다.
+청취 기록에 기준 IR·DI sha256이 남는다. 기준 IR·DI가 없으면 재생은 409 에러다.
+듣는 DI 클립은 페이지마다 고르고(`?di=<이름>`), 그 페이지의 모든 재생에 같은 클립을 쓴다.
 """
 
 import html
@@ -30,8 +31,8 @@ def _e(x: object) -> str:
     return html.escape(str(x))
 
 
-def _page(title: str, body: str) -> bytes:
-    nav = " · ".join(f'<a href="{_e(u)}">{_e(u)}</a>' for u in NAV)
+def _page(title: str, body: str, clip: str | None = None) -> bytes:
+    nav = " · ".join(f'<a href="{_e(_with_di(u, clip))}">{_e(u)}</a>' for u in NAV)
     return (
         f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>{_e(title)}</title>'
         "<style>body{font-family:sans-serif;margin:16px}td,th{border:1px solid #ccc;"
@@ -44,6 +45,38 @@ def _audio(src: str) -> str:
     return f'<audio controls preload="none" src="{_e(src)}"></audio>'
 
 
+def _with_di(url: str, clip: str | None) -> str:
+    """URL에 DI 클립을 싣는다 — 브라우저가 다른 클립의 렌더를 캐시에서 재생하지 않게 한다."""
+    if clip is None:
+        return url
+    return f"{url}{'&' if '?' in url else '?'}di={quote(clip, safe='')}"
+
+
+def _hidden_di(clip: str | None) -> str:
+    return "" if clip is None else f'<input type="hidden" name="di" value="{_e(clip)}">'
+
+
+def _picker(store: Store, clip: str | None, keep: dict[str, str] | None = None) -> str:
+    """DI 클립 고르기. 한 페이지의 재생은 모두 고른 클립 하나로 한다(블라인드 X와 보기도 같은 클립).
+
+    `keep`이 None이면 이미 있는 폼 안에 넣는다. 그 폼을 GET으로 다시 보내 입력한 값을 지킨다.
+    """
+    default = render.default_di_name(store)
+    unset = '<option value="" selected>(기본 클립 미설정)</option>' if clip is None else ""
+    opts = unset + "".join(
+        f'<option value="{_e(n)}"{" selected" if n == clip else ""}>'
+        f"{_e(n)}{' (기본)' if n == default else ''}</option>"
+        for n in render.di_clips(store)
+    )
+    select = f'<label>DI 클립 <select name="di">{opts}</select></label>'
+    if keep is None:
+        return f'<p>{select} <button formmethod="get" formnovalidate>클립 적용</button></p>'
+    hidden = "".join(
+        f'<input type="hidden" name="{_e(k)}" value="{_e(v)}">' for k, v in keep.items()
+    )
+    return f'<form method="get"><p>{hidden}{select} <button>클립 적용</button></p></form>'
+
+
 class App:
     def __init__(self, store: Store, band_weights: np.ndarray) -> None:
         self.store = store
@@ -51,7 +84,17 @@ class App:
 
     # ---- 페이지 ----
 
+    def _clip(self, q: dict) -> str | None:
+        """요청의 DI 클립 이름 — 목록에 있는 이름만 받는다. 없으면 기본 클립(미설정이면 None)."""
+        name = (q.get("di") or [""])[0]
+        if not name:
+            return render.default_di_name(self.store)
+        if name not in render.di_clips(self.store):
+            raise HttpError(HTTPStatus.NOT_FOUND, f"없는 DI 클립: {name!r}")
+        return name
+
     def index(self, q: dict) -> bytes:
+        clip = self._clip(q)
         profiles = pipeline.list_profiles(self.store)
         judg = pipeline.gate0_judgments(self.store, profiles)
         scores = pipeline.qtech_scores(self.store, profiles)
@@ -70,9 +113,10 @@ class App:
         rows.sort(key=lambda r: r[0], reverse=True)  # Q_tech 높은 순, 점수 없는 것은 뒤
         head = "<tr><th>파일</th><th>상태</th><th>사유</th><th>라벨</th><th>Gate 0</th>"
         body = "".join(r for _, r in rows)
-        return _page("프로파일", f"<table>{head}<th>Q_tech</th></tr>{body}</table>")
+        return _page("프로파일", f"<table>{head}<th>Q_tech</th></tr>{body}</table>", clip)
 
     def gate0(self, q: dict) -> bytes:
+        clip = self._clip(q)
         profiles = pipeline.list_profiles(self.store)
         judg = pipeline.gate0_judgments(self.store, profiles)
         items = []
@@ -81,52 +125,63 @@ class App:
             if d is None or d.verdict != "needs_review":
                 continue
             m = d.measurement
+            src = _with_di("/audio/" + p.profile_id, clip)
             items.append(
                 f"<li>{_e(p.path.name)} 라벨 {_e(p.label)} · 기울기 {m.slope_db_per_oct:.1f} dB/oct"
-                f" · 켑스트럼 {m.cep_peak_db:.1f} dB {_audio('/audio/' + p.profile_id)}"
+                f" · 켑스트럼 {m.cep_peak_db:.1f} dB {_audio(src)}"
                 '<form method="post" action="/gate0/decide">'
-                f'<input type="hidden" name="profile_id" value="{p.profile_id}">'
+                f'<input type="hidden" name="profile_id" value="{p.profile_id}">{_hidden_di(clip)}'
                 '<button name="decision" value="pass">앰프 전용(pass)</button>'
                 '<button name="decision" value="cab">캐비넷 포함(cab)</button></form></li>'
             )
-        return _page("Gate 0 확인 필요", f"<ul>{''.join(items)}</ul>")
+        body = f"{_picker(self.store, clip, {})}<ul>{''.join(items)}</ul>"
+        return _page("Gate 0 확인 필요", body, clip)
 
     def gate0_decide(self, form: dict) -> bytes:
         decision = _one(form, "decision")
         if decision not in ("pass", "cab"):
             raise HttpError(HTTPStatus.BAD_REQUEST, f"결정은 pass|cab: {decision!r}")
+        clip = self._clip(form)  # 저장하기 전에 확인한다
         _, ir_sha = render.reference_ir(self.store)
         pipeline.decide_gate0(self.store, _one(form, "profile_id"), decision, ir_sha)
-        return _page("결정 저장", '<a href="/gate0">돌아가기</a>')
+        return _page("결정 저장", f'<a href="{_e(_with_di("/gate0", clip))}">돌아가기</a>', clip)
 
     def archetypes_page(self, q: dict) -> bytes:
+        clip = self._clip(q)
         lb = recommend.load_library(self.store, self.w)
         opts = "".join(f"<option>{_e(a.name)}</option>" for a in archetypes.load(self.store))
         arch = "".join(
-            f'<li><a href="/recommend?archetype={_e(quote(a.name, safe=""))}">{_e(a.name)}</a> — '
+            f'<li><a href="{_e(_with_di("/recommend?archetype=" + quote(a.name, safe=""), clip))}">'
+            f"{_e(a.name)}</a> — "
             f"{_e(a.description)} (골든 {len(a.goldens)})</li>"
             for a in archetypes.load(self.store)
         )
         cands = "".join(
-            f"<li>{_e(pid[:12])} Q_tech {lb.q[i]:.1f} {_audio('/audio/' + pid)}"
+            f"<li>{_e(pid[:12])} Q_tech {lb.q[i]:.1f} {_audio(_with_di('/audio/' + pid, clip))}"
             '<form method="post" action="/golden">'
-            f'<input type="hidden" name="profile_id" value="{pid}">'
+            f'<input type="hidden" name="profile_id" value="{pid}">{_hidden_di(clip)}'
             f'<select name="archetype">{opts}</select><button>골든 지정</button></form></li>'
             for i, pid in enumerate(lb.ids)
         )
-        return _page("아키타입·골든", f"<ul>{arch}</ul><h2>후보</h2><ul>{cands}</ul>")
+        body = f"{_picker(self.store, clip, {})}<ul>{arch}</ul><h2>후보</h2><ul>{cands}</ul>"
+        return _page("아키타입·골든", body, clip)
 
     def golden(self, form: dict) -> bytes:
+        clip = self._clip(form)  # 저장하기 전에 확인한다
         archetypes.set_golden(self.store, _one(form, "archetype"), _one(form, "profile_id"))
-        return _page("골든 지정됨", '<a href="/archetypes">돌아가기</a>')
+        back = _with_di("/archetypes", clip)
+        return _page("골든 지정됨", f'<a href="{_e(back)}">돌아가기</a>', clip)
 
     def recommend_page(self, q: dict) -> bytes:
-        name = _one(q, "archetype")
+        name, clip = _one(q, "archetype"), self._clip(q)
         try:
             out = recommend.recommend(self.store, name, self.w)
         except recommend.GoldenRequired as e:
             raise HttpError(HTTPStatus.CONFLICT, f"{e} — /archetypes에서 골든을 지정할 것") from e
-        parts = [f"<p>기준 골든(목록에서 제외): {len(out['reference_goldens'])}개</p>"]
+        parts = [
+            _picker(self.store, clip, {"archetype": name}),
+            f"<p>기준 골든(목록에서 제외): {len(out['reference_goldens'])}개</p>",
+        ]
         for method, res in out["methods"].items():
             v = res["verification"]
             rows = "".join(
@@ -135,7 +190,7 @@ class App:
                 f"<td>{_breakdown(r.distance_breakdown)}</td>"
                 f"<td>{r.q_tech:.1f} ({r.q_tech_percentile:.0f}%)</td>"
                 f"<td>{_e(', '.join(f'{b.freq_hz:.0f}Hz Q{b.q:.1f} {b.gain_db:+.1f}dB' for b in r.delta_eq))}</td>"  # noqa: E501
-                f"<td>{_audio('/audio/' + r.profile_id)}</td></tr>"
+                f"<td>{_audio(_with_di('/audio/' + r.profile_id, clip))}</td></tr>"
                 for r in res["top5"]
             )
             parts.append(
@@ -143,86 +198,108 @@ class App:
                 "<th>순위</th><th>프로파일</th><th>거리</th><th>분해</th><th>Q_tech(백분위)</th>"
                 f"<th>ΔEQ</th><th>재생</th></tr>{rows}</table>"
             )
-        return _page(f"추천: {name}", "".join(parts))
+        return _page(f"추천: {name}", "".join(parts), clip)
 
     # ---- 블라인드 ----
 
     def blind(self, q: dict) -> bytes:
-        method = _one(q, "method")
+        method, clip = _one(q, "method"), self._clip(q)
         verify.load_blind(self.store, method)  # 시행이 없으면 여기서 에러
         done = verify.blind_answers(self.store, method)
         if len(done) == listening.N_TRIALS:
-            return _page(f"블라인드 {method}", "<p>10회 완료 — 채점 기록됨</p>")
+            return _page(f"블라인드 {method}", "<p>10회 완료 — 채점 기록됨</p>", clip)
         i = len(done)
+        src = f"/blind-audio?method={method}&trial={i}&option="
         opts = "".join(
             f'<li><label><input type="radio" name="choice" value="{k}" required> 보기 {"ABC"[k]}'
-            f"</label> {_audio(f'/blind-audio?method={method}&trial={i}&option={k}')}</li>"
+            f"</label> {_audio(_with_di(f'{src}{k}', clip))}</li>"
             for k in range(3)
         )
         body = (
+            f"{_picker(self.store, clip, {'method': method})}"
             f"<p>시행 {i + 1}/{listening.N_TRIALS}. 기준 X를 듣고 가장 닮은 보기를 고른다.</p>"
-            f"<p>X {_audio(f'/blind-audio?method={method}&trial={i}&option=golden')}</p>"
+            f"<p>X {_audio(_with_di(src + 'golden', clip))}</p>"
             f'<form method="post" action="/blind"><input type="hidden" name="method" '
-            f'value="{_e(method)}"><input type="hidden" name="trial" value="{i}">'
+            f'value="{_e(method)}"><input type="hidden" name="trial" value="{i}">{_hidden_di(clip)}'
             f"<ol>{opts}</ol><button>제출</button></form>"
         )
-        return _page(f"블라인드 {method}", body)
+        return _page(f"블라인드 {method}", body, clip)
 
     def blind_post(self, form: dict) -> bytes:
-        method = _one(form, "method")
-        g = verify.blind_answer(self.store, method, _int(form, "trial"), _int(form, "choice"))
+        method, clip = _one(form, "method"), self._clip(form)
+        g = verify.blind_answer(self.store, method, _int(form, "trial"), _int(form, "choice"), clip)
         if g is not None:
-            return _page("채점", f"<p>{g.n_correct}/{listening.N_TRIALS} — 통과 {g.passed}</p>")
-        return _page("저장", f'<a href="/blind?method={_e(method)}">다음 시행</a>')
+            body = f"<p>{g.n_correct}/{listening.N_TRIALS} — 통과 {g.passed}</p>"
+            return _page("채점", body, clip)
+        nxt = _with_di(f"/blind?method={quote(method, safe='')}", clip)
+        return _page("저장", f'<a href="{_e(nxt)}">다음 시행</a>', clip)
 
     # ---- Q_tech 청취 ----
 
     def qtech(self, q: dict) -> bytes:
+        clip = self._clip(q)
         sample = verify.load_qtech_sample(self.store)
+        # 클립을 바꾸면 같은 폼을 GET으로 다시 보내므로, 입력하던 순위를 그 자리에 되살린다
+        typed = q.get("rank") or [""] * len(sample)
+        if len(typed) != len(sample):
+            msg = f"rank는 {len(sample)}칸이어야 한다: {len(typed)}칸"
+            raise HttpError(HTTPStatus.BAD_REQUEST, msg)
         items = "".join(
-            f"<li>보기 {k + 1} {_audio(f'/qtech-audio?index={k}')} 순위 "
-            f'<input type="number" name="rank" min="1" max="{len(sample)}" required></li>'
+            f"<li>보기 {k + 1} {_audio(_with_di(f'/qtech-audio?index={k}', clip))} 순위 "
+            f'<input type="number" name="rank" min="1" max="{len(sample)}" required '
+            f'value="{_e(typed[k])}"></li>'
             for k in range(len(sample))
         )
-        body = (
-            "<p>기술적 품질이 좋은 순서로 1부터 순위를 매긴다(1 = 최고).</p>"
-            f'<form method="post" action="/qtech"><ol>{items}</ol><button>제출</button></form>'
+        body = (  # Enter는 첫 제출 버튼을 누른다 — 순위 제출을 클립 적용보다 앞에 둔다
+            "<p>기술적 품질이 좋은 순서로 1부터 순위를 매긴다(1 = 최고). DI 클립은 아래에서 바꾼다"
+            "(입력한 순위는 남는다).</p>"
+            f'<form method="post" action="/qtech"><ol>{items}</ol><button>제출</button>'
+            f"{_picker(self.store, clip)}</form>"
         )
-        return _page("Q_tech 청취 순위", body)
+        return _page("Q_tech 청취 순위", body, clip)
 
     def qtech_post(self, form: dict) -> bytes:
+        clip = self._clip(form)  # 저장하기 전에 확인한다
         rho = verify.qtech_spearman(self.store, [int(r) for r in form.get("rank", [])])
-        return _page("Spearman", f"<p>ρ = {rho:.3f}</p>")
+        return _page("Spearman", f"<p>ρ = {rho:.3f}</p>", clip)
 
     # ---- 오디오 ----
 
-    def _wav(self, pid: str) -> bytes:
+    def _wav(self, pid: str, clip: str | None) -> bytes:
         by_id = {p.profile_id: p for p in pipeline.list_profiles(self.store)}
         if pid not in by_id:
             raise HttpError(HTTPStatus.NOT_FOUND, f"없는 프로파일: {pid}")
-        rec = render.render(by_id[pid].path, 1.0, self.store, profile_id=pid)
+        rec = render.render(by_id[pid].path, 1.0, self.store, profile_id=pid, clip=clip)
+        data = rec.path.read_bytes()  # 보낼 수 있는 소리만 재생 기록에 남긴다
         listening.append_listening(
-            self.store, "play", {"profile_id": pid, "ir_sha256": rec.ir_sha256}
+            self.store,
+            "play",
+            {"profile_id": pid, "ir_sha256": rec.ir_sha256, "di_sha256": rec.di_sha256},
         )
-        return rec.path.read_bytes()
+        return data
+
+    def audio(self, pid: str, q: dict) -> bytes:
+        return self._wav(pid, self._clip(q))
 
     def blind_audio(self, q: dict) -> bytes:
         ts = verify.load_blind(self.store, _one(q, "method"))
-        # 시행 생성 뒤 IR·DI가 바뀌면 재생하지 않는다(기록된 IR = 들은 IR)
-        verify.require_trial_inputs(self.store, ts)
+        clip = self._clip(q)
+        # 시행 생성 뒤 IR이나 기록된 클립의 내용이 바뀌었으면 재생하지 않는다(기록 = 들은 것)
+        verify.require_trial_inputs(self.store, ts, clip)
         t = _pick(ts.trials, _int(q, "trial"))
         if _one(q, "option") == "golden":
-            return self._wav(t.golden)
-        return self._wav(_pick(t.options, _int(q, "option")))
+            return self._wav(t.golden, clip)
+        return self._wav(_pick(t.options, _int(q, "option")), clip)
 
     def qtech_audio(self, q: dict) -> bytes:
         verify.require_qtech_sample_input(self.store)
-        return self._wav(_pick(verify.load_qtech_sample(self.store), _int(q, "index")))
+        pid = _pick(verify.load_qtech_sample(self.store), _int(q, "index"))
+        return self._wav(pid, self._clip(q))
 
 
 def _one(d: dict, key: str) -> str:
     v = d.get(key)
-    if not v:
+    if not v or not v[0]:
         raise HttpError(HTTPStatus.BAD_REQUEST, f"{key} 필요")
     return v[0]
 
@@ -276,8 +353,8 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
                 self._send(200, ctype, fn())
             except HttpError as e:
                 self._send(e.status, "text/plain; charset=utf-8", str(e).encode())
-            except (ValueError, FileNotFoundError) as e:
-                # 설정 누락(기준 IR·DI·시행 없음)은 409, 입력 오류도 본문에 사유를 남긴다
+            except (ValueError, OSError) as e:
+                # 설정 누락(기준 IR·DI·시행 없음)·읽을 수 없는 파일은 409, 입력 오류도 사유를 남긴다
                 self._send(409, "text/plain; charset=utf-8", str(e).encode())
 
         def _trusted(self) -> bool:
@@ -290,10 +367,10 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
             if not self._trusted():
                 return self._send(403, "text/plain; charset=utf-8", b"forbidden")
             u = urlsplit(self.path)
-            q = parse_qs(u.query)
+            q = parse_qs(u.query, keep_blank_values=True)  # /qtech가 빈 순위 칸의 자리를 지킨다
             if u.path.startswith("/audio/"):
                 pid = u.path.removeprefix("/audio/")
-                self._dispatch(lambda: app._wav(pid), "audio/wav")
+                self._dispatch(lambda: app.audio(pid, q), "audio/wav")
             elif u.path in ("/blind-audio", "/qtech-audio"):
                 self._dispatch(lambda: gets[u.path](q), "audio/wav")
             elif u.path in gets:

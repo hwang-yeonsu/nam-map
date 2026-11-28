@@ -1,6 +1,8 @@
 """로컬 화면(계획 3.9): 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천·블라인드·Q_tech 청취."""
 
+import hashlib
 import http.client
+import re
 import threading
 import urllib.error
 import urllib.parse
@@ -54,6 +56,21 @@ def _configure_audio(store, tmp_path):
     render.set_reference_ir(store, ir)
     render.set_di(store, di)
     return render.reference_ir(store)[1]
+
+
+def _write_clip(store, name, step=7):
+    path = store.root / "di" / f"{name}.wav"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(path, (0.3 * np.sin(np.arange(48000) / step)).astype(np.float32), 48000)
+    return path
+
+
+def _srcs(html):
+    return re.findall(r'<audio [^>]*src="([^"]*)"', html)
+
+
+def _options(html):
+    return re.findall(r'<option value="([^"]*)"( selected)?>', html)
 
 
 def test_binds_loopback_only(app):
@@ -278,3 +295,193 @@ def test_new_blind_set_resets_answers(app, monkeypatch):
         _post(base + "/blind", {"method": "baseline", "trial": i, "choice": 1})
     assert verify.blind_answers(store, "baseline") == [t.options[1] for t in ts2.trials]
     assert ts != ts2
+
+
+# --- DI 클립 고르기 ---
+
+
+def test_audio_plays_the_chosen_clip_and_logs_its_sha(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    riff = _write_clip(store, "riff")
+    e = by_name(entries)["cal-near"]
+    status, ctype, body = _get(f"{base}/audio/{e.profile_id}?di=riff")
+    want = render.render(e.path, 1.0, store, clip="riff").path.read_bytes()
+    assert (status, ctype, body == want) == (200, "audio/wav", True)
+    plays = [r for r in store.read_state("listening") if r["kind"] == "play"]
+    assert [(r["profile_id"], r["di_sha256"]) for r in plays] == [
+        (e.profile_id, hashlib.sha256(riff.read_bytes()).hexdigest())
+    ]
+
+
+# "../../ir"는 경로를 이어 붙이면 tmp/ir.wav(실제 파일)에 닿는다 — 목록 조회만 해야 한다
+@pytest.mark.parametrize("name", ["nope", "../../ir", "riff.wav"])
+def test_audio_with_an_unknown_clip_is_404(app, name):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    pid = by_name(entries)["cal-near"].profile_id
+    status, _, body = _get(f"{base}/audio/{pid}?di={urllib.parse.quote(name, safe='')}")
+    assert (status, "없는 DI 클립" in body.decode()) == (404, True)
+    assert store.read_state("listening") is None
+
+
+@pytest.mark.parametrize("page", ["/gate0", "/archetypes"])
+def test_pages_offer_every_clip_and_apply_the_choice_to_every_player(app, page):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)  # 기본 클립 이름 = "di"
+    _write_clip(store, "riff")
+    profiles = pipeline.list_profiles(store)
+    judg = pipeline.gate0_judgments(store, profiles)
+    pids = (
+        [p.profile_id for p in profiles if p.profile_id in judg]
+        if page == "/gate0"
+        else recommend.load_library(store, W).ids
+    )
+    if page == "/gate0":
+        pids = [p for p in pids if judg[p].verdict == "needs_review"]
+    assert len(pids) >= 1
+    for chosen, url in (("di", base + page), ("riff", f"{base}{page}?di=riff")):
+        html = _get(url)[2].decode()
+        assert _options(html) == [(n, " selected" if n == chosen else "") for n in ("di", "riff")]
+        assert _srcs(html) == [f"/audio/{pid}?di={chosen}" for pid in pids]
+        assert re.findall(r'name="di" value="([^"]*)"', html) == [chosen] * len(pids)
+
+
+def test_nav_and_post_links_keep_the_chosen_clip(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    nav = re.findall(r"<nav>(.*)</nav>", _get(f"{base}/gate0?di=riff")[2].decode())[0]
+    assert nav.count("di=riff") == len(web.NAV)
+    pid = by_name(entries)["cal-near"].profile_id
+    form = {"profile_id": pid, "decision": "pass", "di": "riff"}
+    status, body = _post(base + "/gate0/decide", form)
+    assert (status, 'href="/gate0?di=riff"' in body) == (200, True)
+    lb = recommend.load_library(store, W)
+    form = {"archetype": "Clean_Glassy_Funk", "profile_id": lb.ids[0], "di": "riff"}
+    status, body = _post(base + "/golden", form)
+    assert (status, 'href="/archetypes?di=riff"' in body) == (200, True)
+
+
+def test_clip_names_are_escaped_in_html_and_urls(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    name = 'a&b"c'
+    _write_clip(store, name)
+    html = _get(f"{base}/archetypes?di={urllib.parse.quote(name, safe='')}")[2].decode()
+    assert ("a&amp;b&quot;c", " selected") in _options(html)
+    lb = recommend.load_library(store, W)
+    assert f'src="/audio/{lb.ids[0]}?di=a%26b%22c"' in html
+    assert html.count('<input type="hidden" name="di" value="a&amp;b&quot;c">') == len(lb.ids)
+
+
+def test_blind_plays_the_chosen_clip_for_x_and_every_option(app, monkeypatch):
+    store, _, base, tmp_path = app
+    ts = _make_blind(store, tmp_path, monkeypatch)
+    _write_clip(store, "late")  # 시행을 만든 뒤 추가한 클립
+    html = _get(f"{base}/blind?method=baseline&di=late")[2].decode()
+    q = "/blind-audio?method=baseline&amp;trial=0&amp;option="
+    assert _srcs(html) == [f"{q}{o}&amp;di=late" for o in ("golden", 0, 1, 2)]
+    for k, pid in enumerate(ts.trials[0].options):
+        got = _get(f"{base}/blind-audio?method=baseline&trial=0&option={k}&di=late")
+        assert got == _get(f"{base}/audio/{pid}?di=late")
+    got = _get(f"{base}/blind-audio?method=baseline&trial=0&option=golden&di=late")
+    assert got == _get(f"{base}/audio/{ts.trials[0].golden}?di=late")
+    assert got != _get(f"{base}/audio/{ts.trials[0].golden}")  # 기본 클립과는 다른 소리
+    form = {"method": "baseline", "trial": 0, "choice": 0, "di": "late"}
+    status, body = _post(base + "/blind", form)
+    assert (status, 'href="/blind?method=baseline&amp;di=late"' in body) == (200, True)
+    assert verify.blind_answers(store, "baseline") == [ts.trials[0].options[0]]
+
+
+def test_blind_audio_refuses_a_recorded_clip_changed_after_the_trials(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _write_clip(store, "riff")
+    _make_blind(store, tmp_path, monkeypatch)
+    _write_clip(store, "riff", step=3)  # 시행에 기록된 클립의 내용이 바뀌었다
+    status, _, body = _get(f"{base}/blind-audio?method=baseline&trial=0&option=0&di=riff")
+    assert (status, "DI 클립 'riff'" in body.decode()) == (409, True)
+    assert store.read_state("listening") is None
+
+
+def test_qtech_clip_switch_keeps_the_typed_ranks(app):
+    store, _, base, tmp = app
+    _configure_audio(store, tmp)
+    _write_clip(store, "riff")
+    sample = verify.qtech_sample(store, seed=1)
+    typed = [str(len(sample) - k) for k in range(len(sample))]
+    typed[1:4] = ["", "-1", "1.5"]  # 비운 칸·잘못 친 값도 친 그대로 제자리를 지킨다
+    query = urllib.parse.urlencode([("di", "riff"), *[("rank", r) for r in typed]])
+    html = _get(f"{base}/qtech?{query}")[2].decode()
+    assert re.findall(r'name="rank"[^>]*value="([^"]*)"', html) == typed
+    # Enter는 첫 제출 버튼을 누른다 — 순위 제출이 클립 적용보다 앞에 있어야 한다
+    assert html.index("<button>제출</button>") < html.index('formmethod="get"')
+    assert _srcs(html) == [f"/qtech-audio?index={k}&amp;di=riff" for k in range(len(sample))]
+    assert re.findall(r"<button [^>]*formmethod=\"get\"[^>]*>", html) == [
+        '<button formmethod="get" formnovalidate>'
+    ]
+
+
+@pytest.mark.parametrize("ranks", [["1"], ["1"] * 16], ids=["too-few", "too-many"])
+def test_qtech_page_rejects_a_wrong_number_of_typed_ranks(app, ranks):
+    store, _, base, tmp = app
+    _configure_audio(store, tmp)
+    assert len(verify.qtech_sample(store, seed=1)) == 15
+    query = urllib.parse.urlencode([("rank", r) for r in ranks])
+    assert _get(f"{base}/qtech?{query}")[0] == 400
+
+
+@pytest.mark.parametrize("path", ["/gate0/decide", "/golden", "/qtech"])
+def test_post_with_an_unknown_clip_saves_nothing(app, path):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    pid = by_name(entries)["cal-near"].profile_id
+    lb = recommend.load_library(store, W)
+    sample = verify.qtech_sample(store, seed=1)
+    forms = {
+        "/gate0/decide": {"profile_id": pid, "decision": "pass", "di": "nope"},
+        "/golden": {"archetype": "Clean_Glassy_Funk", "profile_id": lb.ids[0], "di": "nope"},
+        "/qtech": [("di", "nope"), *[("rank", r) for r in range(1, len(sample) + 1)]],
+    }
+    assert _post(base + path, forms[path])[0] == 404
+    assert pipeline.gate0_decisions(store) == {}
+    assert archetypes.get(store, "Clean_Glassy_Funk").goldens == []
+    assert store.read_state("listening") is None
+
+
+def test_picker_without_a_default_clip_selects_nothing(app):
+    store, _, base, tmp_path = app
+    ir = tmp_path / "ir.wav"
+    sf.write(ir, np.r_[1.0, np.zeros(99)].astype(np.float32), 48000)
+    render.set_reference_ir(store, ir)
+    _write_clip(store, "riff")  # set-di 없이 라이브러리 클립만 있다
+    html = _get(base + "/archetypes")[2].decode()
+    assert _options(html) == [("", " selected"), ("riff", "")]
+
+
+def test_unreadable_clip_is_409_with_its_name(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    (store.root / "di" / "junk.wav").write_bytes(b"not audio")
+    pid = by_name(entries)["cal-near"].profile_id
+    status, _, body = _get(f"{base}/audio/{pid}?di=junk")
+    assert (status, "junk.wav" in body.decode()) == (409, True)
+    assert store.read_state("listening") is None
+
+
+def test_play_is_logged_only_after_the_wav_was_read(app, monkeypatch):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    real = render.render
+
+    def vanished(*a, **kw):
+        rec = real(*a, **kw)
+        rec.path.unlink()
+        return rec
+
+    monkeypatch.setattr(render, "render", vanished)
+    status, _, _ = _get(f"{base}/audio/{by_name(entries)['cal-near'].profile_id}")
+    assert status == 409
+    assert store.read_state("listening") is None

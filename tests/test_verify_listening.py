@@ -81,6 +81,7 @@ def test_blind_make_and_grade_records(lib, monkeypatch):
     assert {t.golden for t in ts.trials} == set(goldens)
     assert {t.recommendation for t in ts.trials}.isdisjoint(goldens)
     assert ts.ir_sha256 == render.reference_ir(store)[1]
+    assert ts.di_clips == {"di": render.di_clip(store)[1]}  # 기본 클립 하나뿐인 라이브러리
     assert verify.load_blind(store, "baseline") == ts
     answers = [t.recommendation for t in ts.trials[:7]] + [
         next(o for o in t.options if o != t.recommendation) for t in ts.trials[7:]
@@ -147,16 +148,51 @@ def test_blind_answer_refuses_after_reference_ir_changed(lib, tmp_path, monkeypa
     assert verify.blind_answers(store, "baseline") == []
 
 
-def test_blind_grade_refuses_after_di_changed(lib, tmp_path, monkeypatch):
+def test_blind_grade_refuses_after_a_recorded_clip_changed(lib, tmp_path, monkeypatch):
     store, _ = lib
     monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
     ts = verify.blind_make(store, "baseline", 5, W)
-    other = tmp_path / "di2.wav"
-    sf.write(other, (0.2 * np.sin(np.arange(4800) / 7)).astype(np.float32), 48000)
-    render.set_di(store, other)
-    with pytest.raises(ValueError, match="DI"):
+    di = tmp_path / "di.wav"  # 시행에 기록된 기본 클립의 내용을 바꾸고 다시 설정한다
+    sf.write(di, (0.2 * np.sin(np.arange(4800) / 7)).astype(np.float32), 48000)
+    render.set_di(store, di)
+    with pytest.raises(ValueError, match="DI 클립 'di'"):
         verify.blind_grade(store, "baseline", [t.recommendation for t in ts.trials])
     assert [r for r in store.read_state("listening") or [] if r["kind"] == "blind_grade"] == []
+
+
+def _clip(store, name, step):
+    path = store.root / "di" / f"{name}.wav"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(path, (0.3 * np.sin(np.arange(4800) / step)).astype(np.float32), 48000)
+    return path
+
+
+def test_blind_trials_record_every_clip_and_accept_clips_added_later(lib, monkeypatch):
+    store, _ = lib
+    riff = _clip(store, "riff", 5)
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    ts = verify.blind_make(store, "baseline", 5, W)
+    assert ts.di_clips == {n: render.di_clip(store, n)[1] for n in ("di", "riff")}
+    _clip(store, "late", 3)
+    assert verify.require_trial_inputs(store, ts, "late") is None  # 시행 뒤 추가된 클립
+    assert verify.require_trial_inputs(store, ts, "riff") is None
+    sf.write(riff, (0.1 * np.sin(np.arange(4800) / 5)).astype(np.float32), 48000)
+    with pytest.raises(ValueError, match="DI 클립 'riff'"):
+        verify.require_trial_inputs(store, ts, "riff")  # 기록된 클립의 내용이 바뀌었다
+    assert verify.require_trial_inputs(store, ts) is None  # 기본 클립은 그대로
+
+
+def test_blind_answer_checks_the_clip_it_was_given(lib, monkeypatch):
+    store, _ = lib
+    riff = _clip(store, "riff", 5)
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    verify.blind_make(store, "baseline", 5, W)
+    sf.write(riff, (0.1 * np.sin(np.arange(4800) / 5)).astype(np.float32), 48000)
+    with pytest.raises(ValueError, match="DI 클립 'riff'"):
+        verify.blind_answer(store, "baseline", 0, 0, "riff")
+    assert verify.blind_answers(store, "baseline") == []
+    assert verify.blind_answer(store, "baseline", 0, 0) is None  # 기본 클립으로는 받는다
+    assert len(verify.blind_answers(store, "baseline")) == 1
 
 
 def test_spearman_refuses_after_reference_ir_changed(lib, tmp_path):
@@ -201,3 +237,27 @@ def test_qtech_sample_and_spearman(lib):
     assert (rec["rho"], rec["n"]) == (pytest.approx(1.0), 15)
     with pytest.raises(ValueError):
         verify.qtech_spearman(store, ranks[:-1])
+
+
+def test_old_format_trial_file_asks_for_a_remake(lib, monkeypatch):
+    store, _ = lib
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    old = verify.blind_make(store, "baseline", 5, W).model_dump(mode="json")
+    old["di_sha256"] = old.pop("di_clips")["di"]  # 클립 선택 이전 형식
+    (store.state_dir / "blind_baseline.json").write_text(json.dumps(old))
+    with pytest.raises(ValueError, match="blind-make --method baseline"):
+        verify.load_blind(store, "baseline")
+
+
+def test_tenth_answer_is_graded_with_the_clip_it_was_given(lib, tmp_path, monkeypatch):
+    store, _ = lib
+    _clip(store, "riff", 5)
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    ts = verify.blind_make(store, "baseline", 5, W)
+    for i in range(9):
+        verify.blind_answer(store, "baseline", i, 0, "riff")
+    di = tmp_path / "di.wav"  # 기본 클립만 바뀐다 — riff로 들은 채점과는 상관없다
+    sf.write(di, (0.2 * np.sin(np.arange(4800) / 7)).astype(np.float32), 48000)
+    render.set_di(store, di)
+    g = verify.blind_answer(store, "baseline", 9, 0, "riff")
+    assert g.n_correct == sum(t.options[0] == t.recommendation for t in ts.trials)

@@ -43,7 +43,7 @@ def _make(seed: int = 0, rankings=None, gains=None):
         _rankings() if rankings is None else rankings,
         seed=seed,
         ir_sha256=IR,
-        di_sha256=DI,
+        di_clips={"clip": DI},
         gains=gains,
     )
 
@@ -79,7 +79,7 @@ def test_trials_seed_reproducible_and_recorded():
     a, b, c = _make(seed=3), _make(seed=3), _make(seed=4)
     assert a == b
     assert a != c
-    assert (a.method, a.seed, a.ir_sha256, a.di_sha256) == ("high_dim", 3, IR, DI)
+    assert (a.method, a.seed, a.ir_sha256, a.di_clips) == ("high_dim", 3, IR, {"clip": DI})
 
 
 def test_trials_shuffle_option_order():
@@ -130,6 +130,12 @@ def test_trials_malformed_input_errors(rankings):
         _make(rankings=rankings)
 
 
+@pytest.mark.parametrize("clips", [{}, {"clip": "not-a-hash"}], ids=["no-clip", "bad-sha"])
+def test_trials_need_a_valid_di_clip_record(clips):
+    with pytest.raises(ValueError):
+        make_blind_trials("high_dim", _rankings(), seed=0, ir_sha256=IR, di_clips=clips)
+
+
 # --- 채점 ---
 
 
@@ -146,7 +152,7 @@ def test_grade_boundary(n_correct, passed):
     g = grade_blind(ts, _answers(ts, n_correct))
     assert (g.n_correct, g.passed) == (n_correct, passed)
     assert g.correct == [i < n_correct for i in range(N_TRIALS)]
-    assert (g.method, g.seed, g.ir_sha256, g.di_sha256) == ("high_dim", 0, IR, DI)
+    assert (g.method, g.seed, g.ir_sha256, g.di_clips) == ("high_dim", 0, IR, {"clip": DI})
 
 
 @pytest.mark.parametrize("n", [0, 9, 11])

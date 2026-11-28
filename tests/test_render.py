@@ -8,7 +8,16 @@ import soundfile as sf
 from fixtures import a2_dict, write_nam
 
 from nam_map import runner
-from nam_map.render import RENDER_DIR, SAMPLE_RATE, TARGET_LUFS, set_di, set_reference_ir
+from nam_map.render import (
+    RENDER_DIR,
+    SAMPLE_RATE,
+    TARGET_LUFS,
+    default_di_name,
+    di_clip,
+    di_clips,
+    set_di,
+    set_reference_ir,
+)
 from nam_map.render import render as render_profile
 from nam_map.store import Store
 
@@ -114,6 +123,70 @@ def test_set_reference_ir_missing_file(store, tmp_path):
         set_reference_ir(store, tmp_path / "nope.wav")
 
 
+# --- DI 클립 목록·선택 ---
+
+
+def _resolved(clips: dict[str, Path]) -> dict[str, Path]:
+    return {name: path.resolve() for name, path in clips.items()}
+
+
+def test_di_clips_list_default_then_library_wavs_by_file_stem(store, ready):
+    di, _ = ready  # 기본 클립이 <root>/di/ 안에 있다
+    riff = _write_wav(store.root / "di" / "riff.wav", 0.5 * _di())
+    (store.root / "di" / "SOURCE.md").write_text("출처")
+    (store.root / "di" / "folder.wav").mkdir()  # 파일이 아닌 것은 목록에 없다
+    assert _resolved(di_clips(store)) == {"clip": di.resolve(), "riff": riff.resolve()}
+    assert default_di_name(store) == "clip"
+
+
+def test_di_clips_put_the_default_first(store, tmp_path):
+    set_di(store, _write_wav(tmp_path / "elsewhere" / "zz_take.wav", _di()))
+    _write_wav(store.root / "di" / "aa_riff.wav", _di())
+    assert list(di_clips(store)) == ["zz_take", "aa_riff"]
+
+
+def test_symlinked_clips_are_named_by_the_link(store, tmp_path):
+    a = _write_wav(tmp_path / "data" / "take_03.wav", _di())
+    b = _write_wav(tmp_path / "data2" / "take_03.wav", 0.5 * _di())
+    (store.root / "di").mkdir(parents=True)
+    (store.root / "di" / "riff.wav").symlink_to(a)
+    (store.root / "di" / "lead.wav").symlink_to(b)  # 대상 이름이 같아도 겹치지 않는다
+    assert _resolved(di_clips(store)) == {"lead": b.resolve(), "riff": a.resolve()}
+
+
+def test_di_clips_include_a_default_outside_the_library(store, tmp_path):
+    take = _write_wav(tmp_path / "elsewhere" / "take.wav", _di())
+    set_di(store, take)
+    riff = _write_wav(store.root / "di" / "riff.wav", _di())
+    assert _resolved(di_clips(store)) == {"take": take.resolve(), "riff": riff.resolve()}
+
+
+def test_di_clips_empty_without_default_or_library(store):
+    assert (di_clips(store), default_di_name(store)) == ({}, None)
+
+
+def test_di_clip_names_must_be_unique(store, tmp_path):
+    set_di(store, _write_wav(tmp_path / "elsewhere" / "clip.wav", _di()))
+    _write_wav(store.root / "di" / "clip.wav", 0.5 * _di())
+    with pytest.raises(ValueError, match="겹친다"):
+        di_clips(store)
+    with pytest.raises(ValueError, match="겹친다"):
+        di_clip(store)  # 기본 클립을 쓸 때도 거부한다
+
+
+def test_set_di_refuses_a_name_taken_by_a_library_clip(store, tmp_path):
+    _write_wav(store.root / "di" / "clip.wav", _di())
+    with pytest.raises(ValueError, match="겹친다"):
+        set_di(store, _write_wav(tmp_path / "elsewhere" / "clip.wav", 0.5 * _di()))
+    assert store.read_state("config") is None
+
+
+def test_unreadable_library_clip_is_a_value_error(store, ready, profile):
+    (store.root / "di" / "junk.wav").write_bytes(b"not audio")
+    with pytest.raises(ValueError, match="junk.wav"):
+        render_profile(profile, 1.0, store, clip="junk")
+
+
 # --- 렌더: 입력 누락 ---
 
 
@@ -188,6 +261,34 @@ def test_cache_key_changes_with_each_input(store, ready, profile, tmp_path):
     assert len(set(keys)) == len(keys)
 
 
+def test_render_with_a_named_clip_uses_that_clip(store, ready, profile):
+    riff = _write_wav(store.root / "di" / "riff.wav", 0.5 * _di())
+    default = render_profile(profile, 1.0, store)
+    chosen = render_profile(profile, 1.0, store, clip="riff")
+    assert (chosen.di_sha256, chosen.ir_sha256) == (_sha(riff), default.ir_sha256)
+    assert chosen.cache_key != default.cache_key
+    assert render_profile(profile, 1.0, store, clip="clip") == default  # 기본 클립을 이름으로 고름
+
+
+# "../../ir"는 경로를 이어 붙이면 tmp/ir.wav(실제 파일)에 닿는다 — 목록 조회만 해야 한다
+@pytest.mark.parametrize("name", ["nope", "../../ir", "clip.wav", ""])
+def test_render_unknown_clip_name_errors(store, ready, profile, name):
+    with pytest.raises(ValueError, match="없는 DI 클립"):
+        render_profile(profile, 1.0, store, clip=name)
+    assert list((store.root / RENDER_DIR).glob("*.json")) == []
+
+
+@pytest.mark.parametrize(
+    ("data", "sr", "match"),
+    [(np.full(48000, 0.1), 44100, "48000"), (np.zeros((4800, 2)) + 0.1, SAMPLE_RATE, "mono")],
+)
+def test_render_rejects_a_library_clip_in_the_wrong_format(store, ready, profile, data, sr, match):
+    _write_wav(store.root / "di" / "bad.wav", data, sr)  # set-di를 거치지 않은 클립
+    with pytest.raises(ValueError, match=match):
+        render_profile(profile, 1.0, store, clip="bad")
+    assert list((store.root / RENDER_DIR).glob("*.json")) == []
+
+
 def test_cache_hit_skips_model(store, ready, profile, calls):
     first = render_profile(profile, 1.0, store)
     assert calls == {"load_submodel": 1, "run": 1}
@@ -206,6 +307,20 @@ def test_cache_hit_with_known_profile_id_does_not_reread_nam(store, ready, profi
 
     monkeypatch.setattr(render_mod, "read_nam", boom)
     assert render_profile(profile, 1.0, store, profile_id=_sha(profile)) == first
+
+
+def test_cache_hit_returns_the_path_under_the_current_root(tmp_path, profile, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rel = Store(root=Path("local"))  # CLI 기본값처럼 상대 경로 루트로 처음 렌더한다
+    set_di(rel, _write_wav(tmp_path / "di.wav", _di()))
+    set_reference_ir(rel, _write_wav(tmp_path / "ir.wav", _ir()))
+    first = render_profile(profile, 1.0, rel)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    monkeypatch.chdir(other)  # 다른 작업 디렉터리에서 같은 루트를 절대 경로로 연다
+    hit = render_profile(profile, 1.0, Store(root=tmp_path / "local"))
+    assert (hit.cache_key, hit.path) == (first.cache_key, tmp_path / first.path)
+    assert hit.path.is_file()
 
 
 def test_render_with_stale_profile_id_errors_on_cache_miss(store, ready, profile):
