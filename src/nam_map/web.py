@@ -5,10 +5,10 @@
 청취 기록에 기준 IR·DI sha256이 남는다. 기준 IR·DI가 없으면 재생은 409 에러다.
 듣는 DI 클립은 페이지마다 고르고(`?di=<이름>`), 그 페이지의 모든 재생에 같은 클립을 쓴다.
 
-/gate0의 '기준 예시'는 `<store.root>/gate0_reference/`에서 읽는다: `amp/*.nam`(앰프 전용),
-`amp_cab/*.nam`(실제 Amp + Cab 캡처), `cab_ir/*.wav`(선택 — 이름순 첫 파일로 앰프 전용 예시에
-캐비넷을 한 번 더 건 소리를 만든다). 라이브러리 밖 폴더라 점수·순위·추천·확인 필요 목록에
-들지 않는다.
+/gate0의 '기준 예시'는 `<store.root>/gate0_reference/`에서 읽는다: `amp/*.nam`(앰프 전용 캡처),
+`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab), `cab_ir/*.wav`(선택 — 이름순 첫 파일로 앰프 전용
+캡처에 캐비넷 IR을 한 번 더 건 소리를 합성한다). 라이브러리 밖 폴더라 점수·순위·추천·
+확인 필요 목록에 들지 않는다.
 """
 
 import html
@@ -34,7 +34,8 @@ NAV = (
     ("/qtech", "Q_tech 청취"),
 )
 REF_DIR = "gate0_reference"
-REF_LABELS = {"amp": "앰프 전용", "amp_cab": "Amp + Cab 캡처(실제)"}  # 하위 폴더 → 재생기 이름
+# 하위 폴더 → 재생기 이름
+REF_LABELS = {"amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
     ":root{color-scheme:light dark;--bg:#f7f7f8;--fg:#1d1f23;--muted:#5c6470;--line:#d3d7dd;"
@@ -140,12 +141,13 @@ def _ref_section(store: Store, clip: str | None) -> str:
         for i, path in enumerate(paths):
             players = _ref_player(REF_LABELS[kind], kind, i, 0, clip)
             if kind == "amp" and cab_ir is not None:
-                players += _ref_player("같은 캡처에 캐비넷을 한 번 더(합성)", kind, i, 1, clip)
+                players += _ref_player("앰프 전용 캡처 + 캐비넷 IR(합성)", kind, i, 1, clip)
             gear = _gear(read_nam(path, path.parent).metadata)
             rows.append(f'<li><span class="desc">{_e(path.name)}{gear}</span>{players}</li>')
     return (
-        "<h2>기준 예시</h2><p>앰프 전용은 평범하게 마이킹한 앰프 소리로, "
-        "캐비넷 포함은 캐비넷을 두 번 지난 것처럼 먹먹하게 들린다.</p>"
+        "<h2>기준 예시</h2><p>여기 재생은 모두 기준 IR(캐비넷)을 한 번 거친다. 그래서 "
+        "앰프 전용 캡처는 평범하게 마이킹한 앰프 소리로, 풀 리그 캡처(캐비넷 포함)는 "
+        "캐비넷을 두 번 지난 것처럼 먹먹하게 들린다.</p>"
         f'<ul class="rows">{"".join(rows)}</ul><h2>확인 필요</h2>'
     )
 

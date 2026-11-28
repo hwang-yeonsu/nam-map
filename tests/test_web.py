@@ -665,10 +665,10 @@ REF_META = {
     "amp_cab": [("twin.nam", {"gear_make": "Fender", "gear_model": "Twin 2x12", "gain": 0.25})],
 }
 REF_GUIDE = (
-    "앰프 전용은 평범하게 마이킹한 앰프 소리로, "
-    "캐비넷 포함은 캐비넷을 두 번 지난 것처럼 먹먹하게 들린다."
+    "여기 재생은 모두 기준 IR(캐비넷)을 한 번 거친다. 그래서 앰프 전용 캡처는 평범하게 마이킹한 "
+    "앰프 소리로, 풀 리그 캡처(캐비넷 포함)는 캐비넷을 두 번 지난 것처럼 먹먹하게 들린다."
 )
-REF_CAB = "같은 캡처에 캐비넷을 한 번 더(합성)"
+REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
 
 
 def _sha(path):
@@ -777,9 +777,9 @@ def test_gate0_reference_section_names_each_example_and_leaves_the_review_list_a
     section, items = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")
     assert _texts(section, "p") == [REF_GUIDE]
     assert _texts(section, "li") == [
-        f"a_plexi.nam Marshall Plexi · gain 0.60 앰프 전용 {REF_CAB}",
-        f"b_null.nam 앰프 전용 {REF_CAB}",  # 장비 표시할 값이 없다
-        "twin.nam Fender Twin 2x12 · gain 0.25 Amp + Cab 캡처(실제)",
+        f"a_plexi.nam Marshall Plexi · gain 0.60 앰프 전용 캡처 {REF_CAB}",
+        f"b_null.nam 앰프 전용 캡처 {REF_CAB}",  # 장비 표시할 값이 없다
+        "twin.nam Fender Twin 2x12 · gain 0.25 풀 리그 캡처(Amp + Cab)",
     ]
     assert re.findall(r"<(ul|ol)([^>]*)>", html) == [("ul", ' class="rows"')] * 2
     # 예시는 라이브러리 밖이다: 확인 필요 항목·프로파일 표는 그대로
@@ -872,7 +872,7 @@ def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
     paths["amp_cab", "twin.nam"].write_text("not json")
     html = _get(base + "/gate0")[2].decode()  # 화면은 뜬다 — 읽지 못한 예시는 이름만 보인다
     section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
-    assert _texts(section, "li")[-1] == "twin.nam Amp + Cab 캡처(실제)"
+    assert _texts(section, "li")[-1] == "twin.nam 풀 리그 캡처(Amp + Cab)"
     status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp&index=0&cab=1")
     assert (status, "a_cab.wav" in body.decode()) == (409, True)
     status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp_cab&index=0&cab=0")
