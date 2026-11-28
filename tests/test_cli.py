@@ -62,5 +62,6 @@ def test_oserror_is_a_domain_error_exit_1(tmp_path, capsys):
 
 
 def test_domain_error_exit_code_is_1_with_message(tmp_path, capsys):
-    assert cli.main(["--root", str(tmp_path), "gate0", "calibrate"]) == 1
+    argv = ["--root", str(tmp_path), "gate0", "calibrate", "--ir-dir", str(_ir_dir(tmp_path))]
+    assert cli.main(argv) == 1
     assert "evaluate" in capsys.readouterr().err
