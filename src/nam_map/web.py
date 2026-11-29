@@ -9,6 +9,10 @@
 `amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab), `cab_ir/*.wav`(선택 — 이름순 첫 파일로 앰프 전용
 캡처에 캐비넷 IR을 한 번 더 건 소리를 합성한다). 두 폴더에서 이름이 같은 파일은 같은 앰프로
 보고 한 카드에 묶는다. 라이브러리 밖 폴더라 점수·순위·추천·확인 필요 목록에 들지 않는다.
+
+/archetypes는 `state/golden_candidates.json`이 있으면 전체 목록 위에 아키타입별 후보 묶음을 그린다:
+`{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`. 묶음은 듣기 편하게 미리 추린
+후보일 뿐이고, 골든은 사람이 듣고 지정한다. 없는 아키타입·라이브러리 밖 프로파일이 있으면 409다.
 """
 
 import html
@@ -19,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
+from pydantic import BaseModel, TypeAdapter
 
 from nam_map import archetypes, listening, pipeline, recommend, render, verify
 from nam_map.nam_file import read_nam
@@ -33,6 +38,7 @@ NAV = (
     ("/blind?method=high_dim", "블라인드 · 고차원"),
     ("/qtech", "Q_tech 청취"),
 )
+GOLDEN_GROUPS = "golden_candidates"  # state 파일 이름
 REF_DIR = "gate0_reference"
 # 하위 폴더 → 재생기 이름
 REF_LABELS = {"amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
@@ -99,6 +105,19 @@ _STYLE = (
     "dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:10px 0}"
     "dt{font-weight:600}dd{margin:0}"
 )
+
+
+class GoldenCandidate(BaseModel):
+    profile_id: str
+    label: str
+
+
+class GoldenGroup(BaseModel):
+    rule: str
+    candidates: list[GoldenCandidate]
+
+
+_GOLDEN_GROUPS = TypeAdapter(dict[str, GoldenGroup])
 
 
 class HttpError(Exception):
@@ -303,16 +322,53 @@ class App:
             f"{_e(a.description)} (골든 {len(a.goldens)})</li>"
             for a in archetypes.load(self.store)
         )
-        cands = "".join(
-            f'<li><span class="desc">{_e(pid[:12])}{_gear(meta[pid])} Q_tech {lb.q[i]:.1f}</span> '
-            f"{_audio(_with_di('/audio/' + pid, clip))}"
-            '<form method="post" action="/golden">'
-            f'<input type="hidden" name="profile_id" value="{pid}">{_hidden_di(clip)}'
-            f'<select name="archetype">{opts}</select><button>골든 지정</button></form></li>'
-            for i, pid in enumerate(lb.ids)
-        )
+        pos = {pid: i for i, pid in enumerate(lb.ids)}
+
+        def row(pid: str, text: str, pick: str) -> str:
+            """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
+            return (
+                f'<li><span class="desc">{text}{_gear(meta[pid])} Q_tech {lb.q[pos[pid]]:.1f}'
+                f"</span> {_audio(_with_di('/audio/' + pid, clip))}{pick}</li>"
+            )
+
+        def form(pid: str, archetype: str) -> str:
+            return (
+                '<form method="post" action="/golden">'
+                f'<input type="hidden" name="profile_id" value="{pid}">{_hidden_di(clip)}'
+                f"{archetype}<button>골든 지정</button></form>"
+            )
+
+        goldens = {a.name: {g.profile_id for g in a.goldens} for a in archetypes.load(self.store)}
+        groups = ""
+        # state 파일 이름을 에러에 남긴다(모양이 틀리면 pydantic이 필드 이름을 알려 준다)
+        raw = self.store.read_state(GOLDEN_GROUPS)
+        if raw is not None and not isinstance(raw, dict):
+            raise ValueError(f"{GOLDEN_GROUPS}.json은 아키타입 → 묶음의 객체여야 한다")
+        for name, group in _GOLDEN_GROUPS.validate_python(raw or {}).items():
+            if name not in goldens:
+                raise ValueError(f"{GOLDEN_GROUPS}.json의 아키타입이 없다: {name}")
+            missing = [c.profile_id[:12] for c in group.candidates if c.profile_id not in pos]
+            if missing:
+                raise ValueError(f"{GOLDEN_GROUPS}.json의 프로파일이 라이브러리에 없다: {missing}")
+            hidden = f'<input type="hidden" name="archetype" value="{_e(name)}">'
+            rows = "".join(
+                row(
+                    c.profile_id,
+                    _e(c.label),
+                    " 골든으로 지정됨"
+                    if c.profile_id in goldens[name]
+                    else form(c.profile_id, hidden),
+                )
+                for c in group.candidates
+            )
+            groups += (
+                f"<h2>{_e(name)} 후보 ({len(group.candidates)})</h2>"
+                f'<p class="note">{_e(group.rule)}</p><ul class="rows">{rows}</ul>'
+            )
+        select = f'<select name="archetype">{opts}</select>'
+        cands = "".join(row(pid, _e(pid[:12]), form(pid, select)) for pid in lb.ids)
         body = (
-            f"{_picker(self.store, clip, {})}<ul>{arch}</ul><h2>후보</h2>"
+            f"{_picker(self.store, clip, {})}<ul>{arch}</ul>{groups}<h2>후보</h2>"
             f'<ul class="rows">{cands}</ul>'
         )
         return _page("아키타입·골든", body, clip)

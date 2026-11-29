@@ -81,7 +81,15 @@ def test_bad_profile_id_raises(tmp_path, bad):
 
 
 def test_state_names_and_round_trip(tmp_path):
-    assert STATE_NAMES == {"config", "archetypes", "labels", "approvals", "listening", "consumed"}
+    assert STATE_NAMES == {
+        "config",
+        "archetypes",
+        "labels",
+        "approvals",
+        "listening",
+        "consumed",
+        "golden_candidates",
+    }
     s = Store(root=tmp_path)
     assert s.read_state("consumed") is None
     s.write_state("consumed", [{"set": "a"}])
