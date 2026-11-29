@@ -1041,18 +1041,18 @@ def test_archetypes_page_rejects_a_bad_candidates_file(app, groups, message):
 # ---- 안내(/guide): 전체 흐름과 용어 ----
 
 GUIDE_STEPS = [  # (이름, 누가)
-    ("준비", "명령"),
-    ("평가", "명령"),
-    ("조정", "명령"),
+    ("준비", "사람"),
+    ("측정", "엔진"),
+    ("기준 잡기", "엔진"),
     ("Gate 0 확인", "사람"),
     ("Q_tech 청취", "사람"),
     ("골든 지정", "사람"),
-    ("자동 검증", "명령"),
+    ("자동 검증", "엔진"),
     ("블라인드 청취", "사람"),
     ("추천", "결과"),
 ]
 GUIDE_LINKS = {  # 화면이 있는 단계만 이름이 링크다
-    "평가": "/",
+    "측정": "/",
     "Gate 0 확인": "/gate0",
     "Q_tech 청취": "/qtech",
     "골든 지정": "/archetypes",
@@ -1138,6 +1138,12 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
     }
     # 한 줄에 한 사실: 긴 문단·표가 없다
     assert (html.count("<table"), _texts(html, "p")) == (0, [])
+    # 단계마다 무엇을 하는지 한 줄, 왜 하는지 한 줄. 명령어는 싣지 않는다
+    assert [len(re.findall(r'<div( class="why")?>', li)) for li in steps] == [2] * len(steps)
+    assert [li.count('<div class="why">') for li in steps] == [1] * len(steps)
+    assert (
+        re.findall(r"<code>|calibrate|verify|evaluate|set-di|set-reference-ir|nam-map", html) == []
+    )
     assert len(_texts(html, "dd")) == len(GUIDE_TERMS)
     # 순위를 내면 최신 ρ와 합격선이 나온다
     sample = verify.qtech_sample(store, seed=1)
