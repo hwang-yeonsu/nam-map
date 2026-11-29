@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from nam_map import archetypes, listening, pipeline, recommend, render, verify
 from nam_map.nam_file import read_nam
@@ -108,11 +108,13 @@ _STYLE = (
 
 
 class GoldenCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 모르는 키는 조용히 버리지 않는다
     profile_id: str
     label: str
 
 
 class GoldenGroup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     rule: str
     candidates: list[GoldenCandidate]
 

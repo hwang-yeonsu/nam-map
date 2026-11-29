@@ -1023,6 +1023,7 @@ _STRAY = {"profile_id": "f" * 64, "label": "y"}  # 라이브러리에 없는 프
             "라이브러리에 없다: ['ffffffffffff']",
         ),
         ({"Blues_EoB_Vocal": {"rule": "x"}}, "candidates"),  # 모양이 틀린 파일
+        ({"Blues_EoB_Vocal": {"rule": "x", "candidates": [], "rules": "y"}}, "rules"),  # 모르는 키
         ([], "golden_candidates"),
     ],
 )
