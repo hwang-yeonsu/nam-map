@@ -562,6 +562,10 @@ def test_list_items_are_rows_on_every_listening_page(app, monkeypatch):
         page: _get(base + page)[2].decode()
         for page in ("/gate0", "/archetypes", "/blind?method=baseline", "/qtech")
     }
+    # 어느 청취 화면이든 '소리는 기준 IR을 거친다'는 안내가 한 번, 첫 재생기보다 앞에 나온다
+    note = f'<p class="note">{IR_NOTE}</p>'
+    assert {page: html.count(note) for page, html in pages.items()} == dict.fromkeys(pages, 1)
+    assert [html.index(note) < html.index("<audio") for html in pages.values()] == [True] * 4
     # 좁은 폭에서 '순위'와 입력 칸이 따로 줄바꿈되지 않는다
     assert pages["/qtech"].count('<label>순위 <input type="number"') == len(sample)
     lists = {page: re.findall(r"<(ul|ol)([^>]*)>", html) for page, html in pages.items()}
@@ -664,23 +668,34 @@ REF_META = {
     ],
     "amp_cab": [("twin.nam", {"gear_make": "Fender", "gear_model": "Twin 2x12", "gain": 0.25})],
 }
-REF_GUIDE = (
-    "여기 재생은 모두 기준 IR(캐비넷)을 한 번 거친다. 그래서 앰프 전용 캡처는 평범하게 마이킹한 "
-    "앰프 소리로, 풀 리그 캡처(캐비넷 포함)는 캐비넷을 두 번 지난 것처럼 먹먹하게 들린다."
-)
 REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
+IR_NOTE = "이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다."
+# 기준 예시 안내 한 줄: 재생기마다 어떻게 들리는지와 그것이 판단 단서라는 것
+REF_NOTES = [
+    "앰프 전용 캡처는 보통의 앰프 소리다. 풀 리그 캡처와 합성은 캐비넷이 두 번 걸려 먹먹하다 — "
+    "이 먹먹함이 판단 단서다.",
+]
+# '확인 필요' 설명: 무엇을 확인하는지와 저장 방식 → 두 버튼의 뜻 → 수치 읽는 법
+REVIEW_HELP = [
+    "엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 듣고 누르면 바로 저장된다.",
+    "기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 캐비넷일 가능성이 크다.",
+]
+REVIEW_BUTTONS = {
+    "앰프 전용(pass)": "캐비넷 없음. 점수·추천 대상에 넣는다.",
+    "캐비넷 포함(cab)": "캐비넷 있음. 대상에서 뺀다.",
+}
 
 
 def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _write_refs(store, kinds=("amp", "amp_cab"), cab_ir=True):
+def _write_refs(store, kinds=("amp", "amp_cab"), cab_ir=True, metas=REF_META):
     """`<root>/gate0_reference/`에 합성 예시를 쓴다. (종류, 이름) → 경로."""
     root = store.root / "gate0_reference"
     paths = {}
     for kind in kinds:
-        for k, (name, meta) in enumerate(REF_META[kind]):
+        for k, (name, meta) in enumerate(metas[kind]):
             seed = 900 + 10 * len(kind) + k
             paths[kind, name] = write_nam(root, a2_dict(meta, seed=seed), tone_id=kind, name=name)
     if cab_ir:  # 이름순 첫 파일(a_cab)만 쓴다. 여러 탭이라 소리가 달라진다
@@ -726,18 +741,30 @@ def _expected_render(nam_path, di_path, *ir_paths):
 
 
 @pytest.mark.parametrize(
-    "folders", [(), ("amp", "amp_cab", "cab_ir")], ids=["no-folder", "empty-folders"]
+    "folders",
+    [(), ("amp", "amp_cab", "cab_ir"), "cab-ir-only"],
+    ids=["no-folder", "empty-folders", "cab-ir-only"],
 )
 def test_gate0_reference_section_is_omitted_without_examples(app, folders):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
+    if folders == "cab-ir-only":  # 합성용 IR만 있고 들을 캡처가 없다
+        _write_refs(store, kinds=(), cab_ir=True)
+        folders = ()
     for name in folders:
         (store.root / "gate0_reference" / name).mkdir(parents=True)
     status, _, body = _get(base + "/gate0")
     html = body.decode()
     assert status == 200
-    assert re.findall(r"<h2>([^<]*)</h2>", html) == []
+    assert re.findall(r"<h2>([^<]*)</h2>", html) == ["확인 필요"]
     assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in _review_ids(store)]
+    # 무엇을 확인하는지와 두 버튼의 뜻이 제목과 목록 사이에 나온다
+    help_html = html.split("<h2>확인 필요</h2>")[1].split('<ul class="rows">')[0]
+    assert _texts(help_html, "p") == REVIEW_HELP
+    assert (
+        dict(zip(_texts(help_html, "dt"), _texts(help_html, "dd"), strict=True)) == REVIEW_BUTTONS
+    )
+    assert list(REVIEW_BUTTONS) == re.findall(r">([^<]*)</button>", html)[-2:]  # 버튼 글자 그대로
 
 
 @pytest.mark.parametrize(
@@ -747,7 +774,6 @@ def test_gate0_reference_section_is_omitted_without_examples(app, folders):
         (("amp", "amp_cab"), False),
         (("amp_cab",), True),
         (("amp",), False),
-        ((), True),  # IR만 있어도 폴더는 비어 있지 않다 — 구역은 그리고 재생기는 없다
     ],
 )
 def test_gate0_reference_players_come_before_the_review_items(app, kinds, cab_ir):
@@ -762,6 +788,8 @@ def test_gate0_reference_players_come_before_the_review_items(app, kinds, cab_ir
         *_ref_srcs(kinds, cab_ir, "riff"),
         *[f"/audio/{pid}?di=riff" for pid in review],
     ]
+    section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
+    assert (_texts(section, "p"), section.count("<table")) == (REF_NOTES, 0)
 
 
 def test_gate0_reference_section_names_each_example_and_leaves_the_review_list_alone(app):
@@ -775,18 +803,49 @@ def test_gate0_reference_section_names_each_example_and_leaves_the_review_list_a
     # DI 클립 고르기 바로 아래, 확인 필요 항목 위
     assert html.index("클립 적용") < html.index("<h2>기준 예시</h2>") < html.index("<h2>확인 필요")
     section, items = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")
-    assert _texts(section, "p") == [REF_GUIDE]
-    assert _texts(section, "li") == [
-        f"a_plexi.nam Marshall Plexi · gain 0.60 앰프 전용 캡처 {REF_CAB}",
-        f"b_null.nam 앰프 전용 캡처 {REF_CAB}",  # 장비 표시할 값이 없다
-        "twin.nam Fender Twin 2x12 · gain 0.25 풀 리그 캡처(Amp + Cab)",
+    # 안내 한 줄 → 예시 카드
+    assert _texts(section, "p") == REF_NOTES
+    assert section.index("<p") < section.index('<div class="refs">')
+    # 파일 이름마다 카드 하나: 위 칸은 앰프 전용 캡처, 아래 칸은 풀 리그 캡처
+    assert _texts(section, "section") == [
+        f"a_plexi Marshall Plexi · gain 0.60 앰프 전용 캡처 {REF_CAB} 예시 없음",
+        f"b_null 앰프 전용 캡처 {REF_CAB} 예시 없음",  # 장비 표시할 값이 없다
+        "twin 예시 없음 Fender Twin 2x12 · gain 0.25 풀 리그 캡처(Amp + Cab)",
     ]
-    assert re.findall(r"<(ul|ol)([^>]*)>", html) == [("ul", ' class="rows"')] * 2
+    assert re.findall(r"<(ul|ol)([^>]*)>", html) == [("ul", ' class="rows"')]
     # 예시는 라이브러리 밖이다: 확인 필요 항목·프로파일 표는 그대로
-    assert (_review_ids(store), items) == (review, before.split("</form>", 1)[1])
+    assert (_review_ids(store), items) == (review, before.split("<h2>확인 필요</h2>")[1])
     assert re.findall(r'name="profile_id" value="(\w+)"', html) == review
     assert re.findall(r'name="di" value="([^"]*)"', html) == ["di"] * len(review)
     assert _get(base + "/")[2].decode().count("<tr data-status=") == len(entries)
+
+
+def test_gate0_reference_cards_pair_the_two_captures_of_one_amp_by_file_name(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    metas = {
+        "amp": [("x.nam", {"gear_model": "X amp"}), ("y.nam", {"gear_model": "Y amp"})],
+        "amp_cab": [("y.nam", {"gear_model": "Y rig"}), ("z&co.nam", {"gear_model": "Z rig"})],
+    }
+    _write_refs(store, metas=metas)
+    html = _get(base + "/gate0")[2].decode()
+    section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
+    # 이름순이라 두 폴더의 순서가 같다. 파일 이름의 글자는 이스케이프한다
+    assert _texts(section, "h3") == ["x", "y", "z&amp;co"]
+    assert _texts(section, "section") == [
+        f"x X amp 앰프 전용 캡처 {REF_CAB} 예시 없음",
+        f"y Y amp 앰프 전용 캡처 {REF_CAB} Y rig 풀 리그 캡처(Amp + Cab)",
+        "z&amp;co 예시 없음 Z rig 풀 리그 캡처(Amp + Cab)",
+    ]
+    q = "/gate0-ref-audio?kind={}&amp;index={}&amp;cab={}&amp;di=di"
+    assert _srcs(section) == [
+        q.format("amp", 0, 0),  # x
+        q.format("amp", 0, 1),
+        q.format("amp", 1, 0),  # y: 앰프 전용 두 개, 이어서 같은 이름의 풀 리그
+        q.format("amp", 1, 1),
+        q.format("amp_cab", 0, 0),
+        q.format("amp_cab", 1, 0),  # z
+    ]
 
 
 def test_gate0_reference_audio_plays_plain_and_through_the_extra_cab(app):
@@ -872,7 +931,7 @@ def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
     paths["amp_cab", "twin.nam"].write_text("not json")
     html = _get(base + "/gate0")[2].decode()  # 화면은 뜬다 — 읽지 못한 예시는 이름만 보인다
     section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
-    assert _texts(section, "li")[-1] == "twin.nam 풀 리그 캡처(Amp + Cab)"
+    assert _texts(section, "section")[-1] == "twin 예시 없음 풀 리그 캡처(Amp + Cab)"
     status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp&index=0&cab=1")
     assert (status, "a_cab.wav" in body.decode()) == (409, True)
     status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp_cab&index=0&cab=0")

@@ -7,8 +7,8 @@
 
 /gate0의 '기준 예시'는 `<store.root>/gate0_reference/`에서 읽는다: `amp/*.nam`(앰프 전용 캡처),
 `amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab), `cab_ir/*.wav`(선택 — 이름순 첫 파일로 앰프 전용
-캡처에 캐비넷 IR을 한 번 더 건 소리를 합성한다). 라이브러리 밖 폴더라 점수·순위·추천·
-확인 필요 목록에 들지 않는다.
+캡처에 캐비넷 IR을 한 번 더 건 소리를 합성한다). 두 폴더에서 이름이 같은 파일은 같은 앰프로
+보고 한 카드에 묶는다. 라이브러리 밖 폴더라 점수·순위·추천·확인 필요 목록에 들지 않는다.
 """
 
 import html
@@ -36,6 +36,19 @@ NAV = (
 REF_DIR = "gate0_reference"
 # 하위 폴더 → 재생기 이름
 REF_LABELS = {"amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
+REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
+IR_NOTE = '<p class="note">이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다.</p>'
+REF_NOTES = (
+    '<p class="note">앰프 전용 캡처는 보통의 앰프 소리다. 풀 리그 캡처와 합성은 캐비넷이 두 번 '
+    "걸려 먹먹하다 — 이 먹먹함이 판단 단서다.</p>"
+)
+REVIEW_HELP = (
+    "<h2>확인 필요</h2>"
+    "<p>엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 듣고 누르면 바로 저장된다.</p>"
+    "<dl><dt>앰프 전용(pass)</dt><dd>캐비넷 없음. 점수·추천 대상에 넣는다.</dd>"
+    "<dt>캐비넷 포함(cab)</dt><dd>캐비넷 있음. 대상에서 뺀다.</dd></dl>"
+    '<p class="note">기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 캐비넷일 가능성이 크다.</p>'
+)
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
     ":root{color-scheme:light dark;--bg:#f7f7f8;--fg:#1d1f23;--muted:#5c6470;--line:#d3d7dd;"
@@ -73,6 +86,18 @@ _STYLE = (
     "select,input[type=number]{padding:5px 8px;border:1px solid var(--line);border-radius:6px;"
     "background:var(--card)}input[type=number]{width:5em}"
     ":focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+    ".note{color:var(--muted);font-size:.92rem}"
+    # 기준 예시: 앰프마다 카드 하나, 카드 안의 두 칸은 subgrid로 옆 카드와 줄을 맞춘다
+    ".refs{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;"
+    "margin:14px 0}"
+    ".ref{display:grid;grid-row:span 3;grid-template-rows:subgrid;gap:10px;min-width:0;"
+    "padding:12px 14px;border:1px solid var(--line);border-radius:6px;background:var(--card)}"
+    ".ref h3{font-size:1rem;margin:0}"
+    ".cap{display:flex;flex-direction:column;gap:6px;min-width:0;padding-top:10px;"
+    "border-top:1px solid var(--line)}"
+    ".cap audio{width:100%}.none{color:var(--muted)}"
+    "dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:10px 0}"
+    "dt{font-weight:600}dd{margin:0}"
 )
 
 
@@ -132,24 +157,32 @@ def _ref_player(label: str, kind: str, index: int, cab: int, clip: str | None) -
 
 
 def _ref_section(store: Store, clip: str | None) -> str:
-    """/gate0 맨 위의 기준 예시 구역. 예시 폴더가 없거나 모두 비었으면 빈 문자열."""
+    """/gate0의 기준 예시 구역. 들을 캡처(`amp/`·`amp_cab/`의 `.nam`)가 없으면 빈 문자열.
+
+    파일 이름마다 카드 하나를 그린다(같은 이름 = 같은 앰프): 위 칸은 앰프 전용 캡처, 아래 칸은
+    풀 리그 캡처.
+    """
     files, cab_ir = _refs(store)
-    if cab_ir is None and not any(files.values()):
+    if not any(files.values()):
         return ""
-    rows = []
-    for kind, paths in files.items():
-        for i, path in enumerate(paths):
-            players = _ref_player(REF_LABELS[kind], kind, i, 0, clip)
-            if kind == "amp" and cab_ir is not None:
-                players += _ref_player("앰프 전용 캡처 + 캐비넷 IR(합성)", kind, i, 1, clip)
-            gear = _gear(read_nam(path, path.parent).metadata)
-            rows.append(f'<li><span class="desc">{_e(path.name)}{gear}</span>{players}</li>')
-    return (
-        "<h2>기준 예시</h2><p>여기 재생은 모두 기준 IR(캐비넷)을 한 번 거친다. 그래서 "
-        "앰프 전용 캡처는 평범하게 마이킹한 앰프 소리로, 풀 리그 캡처(캐비넷 포함)는 "
-        "캐비넷을 두 번 지난 것처럼 먹먹하게 들린다.</p>"
-        f'<ul class="rows">{"".join(rows)}</ul><h2>확인 필요</h2>'
+    index = {kind: {p.name: i for i, p in enumerate(paths)} for kind, paths in files.items()}
+
+    def cap(kind: str, name: str) -> str:
+        if name not in index[kind]:
+            return '<div class="cap none">예시 없음</div>'
+        i = index[kind][name]
+        players = _ref_player(REF_LABELS[kind], kind, i, 0, clip)
+        if kind == "amp" and cab_ir is not None:
+            players += _ref_player(REF_CAB, kind, i, 1, clip)
+        path = files[kind][i]
+        return f'<div class="cap">{_gear(read_nam(path, path.parent).metadata)}{players}</div>'
+
+    cards = "".join(
+        f'<section class="ref"><h3>{_e(Path(name).stem)}</h3>'
+        f"{cap('amp', name)}{cap('amp_cab', name)}</section>"
+        for name in sorted({p.name for paths in files.values() for p in paths})
     )
+    return f'<h2>기준 예시</h2>{REF_NOTES}<div class="refs">{cards}</div>'
 
 
 def _with_di(url: str, clip: str | None) -> str:
@@ -181,7 +214,8 @@ def _picker(store: Store, clip: str | None, keep: dict[str, str] | None = None) 
     hidden = "".join(
         f'<input type="hidden" name="{_e(k)}" value="{_e(v)}">' for k, v in keep.items()
     )
-    return f'<form method="get"><p>{hidden}{select} <button>클립 적용</button></p></form>'
+    form = f'<form method="get"><p>{hidden}{select} <button>클립 적용</button></p></form>'
+    return IR_NOTE + form
 
 
 class App:
@@ -245,7 +279,7 @@ class App:
             )
         body = (
             f"{_picker(self.store, clip, {})}{_ref_section(self.store, clip)}"
-            f'<ul class="rows">{"".join(items)}</ul>'
+            f'{REVIEW_HELP}<ul class="rows">{"".join(items)}</ul>'
         )
         return _page("Gate 0 확인 필요", body, clip)
 
@@ -372,6 +406,7 @@ class App:
             for k in range(len(sample))
         )
         body = (  # Enter는 첫 제출 버튼을 누른다 — 순위 제출을 클립 적용보다 앞에 둔다
+            f"{IR_NOTE}"
             "<p>기술적 품질이 좋은 순서로 1부터 순위를 매긴다(1 = 최고). DI 클립은 아래에서 바꾼다"
             "(입력한 순위는 남는다).</p>"
             f'<form method="post" action="/qtech"><ol class="rows">{items}</ol>'
