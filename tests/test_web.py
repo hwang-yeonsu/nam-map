@@ -1108,9 +1108,10 @@ def test_guide_page_renders_on_an_empty_root(tmp_path):
     }
     assert _texts(html, "dt") == GUIDE_TERMS
     assert _nav(html) == NAV_NAMES
-    # 골든은 엔진에 주는 본보기다: 여러 개면 평균이 기준, 추천은 골든보다 맞는 것을 찾지 않는다
+    # 골든은 엔진에 주는 본보기다: 여러 개면 평균이 기준이다(평균에는 골든보다 가까운 캡처도 있다)
+    # 추천은 닮은 정도만 잰다 — 어느 쪽이 더 좋은 소리인지는 가리지 않는다
     why = {_texts(li, "b")[0]: re.findall(r'<div class="why">(.*?)</div>', li)[0] for li in steps}
-    assert ("평균" in why["골든 지정"], "골든보다" in why["추천"]) == (True, True)
+    assert ("평균" in why["골든 지정"], "닮은 정도만" in why["추천"]) == (True, True)
 
 
 def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
