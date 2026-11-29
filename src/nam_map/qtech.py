@@ -51,9 +51,10 @@ IQR_FLOOR = {
 }
 
 # 결함 검사 선: 고정된 가장 강한 결함 주입(alias_2·ring_2·gate_2)이 정상 캡처 29개에 낸 지표값의
-# 최솟값(2026-11-29 실측). 이 선에서 가장 강한 주입은 100% 걸리고 정상 29개는 0개 걸린다.
+# 최솟값(2026-11-29 실측, 소수 셋째 자리에서 내림 — 올리면 그 최솟값 캡처가 선 아래로 빠진다).
+# 이 선에서 가장 강한 주입은 100% 걸리고 정상 29개는 0개 걸린다.
 # silence_rms_dbfs·dc_db·mono_violation_rate는 대응하는 결함 주입이 없어 선을 두지 않는다.
-FAIL_LINE = {"asr_db": -23.668, "ring_peak_db": 5.966, "tail_dropout_ratio": 0.377}
+FAIL_LINE = {"asr_db": -23.668, "ring_peak_db": 5.965, "tail_dropout_ratio": 0.377}
 
 ASR_FLOOR_DB = -150.0  # float 연산 잔차 아래 바닥
 LEVEL_FLOOR = 1e-7  # −140 dBFS, 24-bit 바닥 아래. RMS·DC·포락선 dB 바닥

@@ -288,7 +288,7 @@ def _clean(**over) -> dict[str, float]:
 def test_fail_line_constants_pinned():
     assert qtech.FAIL_LINE == {
         "asr_db": -23.668,
-        "ring_peak_db": 5.966,
+        "ring_peak_db": 5.965,
         "tail_dropout_ratio": 0.377,
     }
 
