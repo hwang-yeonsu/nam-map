@@ -58,73 +58,86 @@ REVIEW_HELP = (
     '<p class="note">기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 캐비넷일 가능성이 크다.</p>'
 )
 QTECH_RHO_MIN = 0.6  # 스펙의 Q_tech 청취 합격선
-# 안내(/guide)의 흐름: (이름, 누가, 한 줄 — HTML, 그 단계의 화면). 수치는 엔진 상수에서 가져온다
+# 안내(/guide)의 흐름: (이름, 누가, 무엇을 하는지, 왜 하는지, 그 단계의 화면). 명령어는 싣지 않는다.
+# 수치는 엔진 상수에서 가져온다
 GUIDE_STEPS = (
     (
         "준비",
-        "명령",
-        "<code>set-reference-ir</code>·<code>set-di</code>로 들을 때 쓸 캐비넷과 연주 클립을 "
-        "정한다.",
+        "사람",
+        "들을 때 쓸 캐비넷 하나와 기타 연주 녹음을 정한다.",
+        "모든 캡처를 같은 조건으로 들어야 소리 차이가 캡처에서만 나온다.",
         None,
     ),
     (
-        "평가",
-        "명령",
-        "<code>evaluate &lt;폴더&gt;</code>가 프로파일을 재고, 앰프 캡처(앰프 전용·풀 리그)만 "
-        "남기고 페달 등은 뺀다.",
+        "측정",
+        "엔진",
+        "엔진이 캡처마다 시험 신호를 넣어 소리를 숫자로 잰다. "
+        "페달처럼 앰프가 아닌 것은 여기서 빠진다.",
+        "수백 개를 다 들어 볼 수는 없어서, 먼저 숫자로 비교할 수 있게 한다.",
         "/",
     ),
     (
-        "조정",
-        "명령",
-        "<code>gate0 calibrate</code>는 처음 한 번만, <code>qtech calibrate</code>는 Gate 0 확인 "
-        "뒤와 프로파일을 추가할 때마다 다시 돌린다.",
+        "기준 잡기",
+        "엔진",
+        "엔진이 라이브러리 전체를 보고 두 가지 기준을 정한다: "
+        "캐비넷이 섞였다고 볼 경계, 그리고 보통 품질.",
+        "판정과 점수는 이 기준에 견줘 매긴다. "
+        "보통 품질은 캡처가 늘거나 Gate 0 확인이 끝나면 다시 잰다.",
         None,
     ),
     (
         "Gate 0 확인",
         "사람",
-        "엔진이 못 가른 캡처를 듣고 정한다. 앰프 전용으로 정한 것만 점수·추천에 든다.",
+        "엔진이 캐비넷이 들었는지 가르지 못한 캡처를 직접 듣고 정한다.",
+        "캐비넷이 이미 든 캡처를 쓰면 캐비넷이 두 번 걸려 먹먹해지므로, 추천에서 빼야 한다.",
         "/gate0",
     ),
     (
         "Q_tech 청취",
         "사람",
-        "<code>verify spearman --sample</code> 뒤 표본을 듣고 순위를 매긴다. 점수가 귀와 맞는지 "
-        "보는 것이다.",
+        f"품질 점수가 고르게 다른 캡처 {5 * listening.SAMPLE_PER_QUINTILE}개를 듣고 "
+        "좋은 순서를 매긴다.",
+        "엔진의 품질 점수가 귀로 듣는 것과 맞는지 확인한다. 추천 순위에는 영향이 없다.",
         "/qtech",
     ),
     (
         "골든 지정",
         "사람",
-        "아키타입마다 기준으로 삼을 캡처를 듣고 고른다. 골든이 있어야 추천이 나온다.",
+        "아키타입마다 '이 소리가 기준'이라고 할 캡처를 듣고 고른다.",
+        "추천은 골든과 얼마나 닮았는지로 순위를 매긴다. 골든이 없으면 추천도 없다.",
         "/archetypes",
     ),
     (
         "자동 검증",
-        "명령",
-        "<code>verify hidden</code>이 골든 하나를 숨기고 나머지로 추천해 "
-        f"상위 {listening.TOP_K}에 오는지 본다. 골든이 2개 이상인 아키타입만 세고, "
-        f"{listening.AUTO_MIN_TRIALS}회 이상에서 {listening.AUTO_MIN_RATE:.0%} 이상이면 통과다.",
+        "엔진",
+        "골든 하나를 숨기고 나머지 골든으로 추천했을 때, 숨긴 골든이 "
+        f"상위 {listening.TOP_K} 안에 오는지 본다.",
+        "엔진이 닮았다고 보는 것이 내가 고른 것과 맞는지 미리 거른다. 골든이 2개 이상인 아키타입만 "
+        f"세고, {listening.AUTO_MIN_TRIALS}번 이상 해서 {listening.AUTO_MIN_RATE:.0%} 이상 맞으면 "
+        "통과다.",
         None,
     ),
     (
         "블라인드 청취",
         "사람",
-        "<code>verify blind-make</code> 뒤 메뉴의 블라인드 화면에서 골든과 닮은 보기를 "
-        f"{listening.N_TRIALS}번 고른다. {listening.PASS_MIN}번 이상이면 통과이고, 자동 검증을 "
-        "넘은 방식만 만들 수 있다.",
+        f"골든 소리를 듣고, 이름을 가린 보기 {1 + listening.N_CONTROLS}개 중 가장 닮은 것을 "
+        f"{listening.N_TRIALS}번 고른다.",
+        "엔진의 추천 1위가 귀에도 가장 닮게 들리는지 확인한다. "
+        f"{listening.PASS_MIN}번 이상 추천을 고르면 통과이고, "
+        "자동 검증을 넘은 방식만 해 볼 수 있다.",
         None,
     ),
     (
         "추천",
         "결과",
-        "아키타입 이름을 누르면 골든에 가까운 순서와 보정 EQ가 나온다.",
+        f"아키타입을 고르면 골든에 가까운 캡처 {listening.TOP_K}개와, "
+        "더 가깝게 만드는 EQ 보정값이 나온다.",
+        "실제로 쓸 캡처를 고르는 것이 이 모든 과정의 목적이다.",
         "/archetypes",
     ),
 )
 GUIDE_TERMS = (
-    ("프로파일", "장비(앰프·페달 등) 소리를 본뜬 <code>.nam</code> 파일 하나. 캡처라고도 한다."),
+    ("프로파일", "장비(앰프·페달 등) 소리를 본뜬 파일 하나. 캡처라고도 한다."),
     (REF_LABELS["amp"], "캐비넷 없이 앰프만 본뜬 것. 점수·추천은 이것만 쓴다."),
     (REF_LABELS["amp_cab"], "캐비넷까지 함께 본뜬 것. Gate 0에서 걸러 낸다."),
     ("기준 IR", "듣는 화면의 모든 재생에 한 번 거는 캐비넷 하나."),
@@ -184,7 +197,8 @@ _STYLE = (
     ".cap audio{width:100%}.none{color:var(--muted)}"
     "dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:10px 0}"
     "dt{font-weight:600}dd{margin:0}"
-    ".steps{padding-left:1.5em}.steps li{margin:8px 0}.status{color:var(--accent)}"
+    ".steps{padding-left:1.5em}.steps li{margin:14px 0}.status{color:var(--accent)}"
+    ".why{color:var(--muted)}"
 )
 
 
@@ -359,10 +373,10 @@ class App:
         steps = "".join(
             "<li><b>"
             + (name if url is None else f'<a href="{_e(_with_di(url, clip))}">{name}</a>')
-            + f'</b> <small class="gear">{who}</small> {text}'
+            + f'</b> <small class="gear">{who}</small>'
             + (f' <span class="status">{_e(status[name])}</span>' if name in status else "")
-            + "</li>"
-            for name, who, text, url in GUIDE_STEPS
+            + f'<div>{what}</div><div class="why">{why}</div></li>'
+            for name, who, what, why, url in GUIDE_STEPS
         )
         terms = "".join(f"<dt>{_e(term)}</dt><dd>{text}</dd>" for term, text in GUIDE_TERMS)
         body = f'<ol class="steps">{steps}</ol><h2>용어</h2><dl>{terms}</dl>'
