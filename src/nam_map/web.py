@@ -1,7 +1,8 @@
 """로컬 HTML 화면(계획 3.9). 표준 라이브러리 `http.server`, 127.0.0.1에만 바인드한다.
 
-페이지: 순위표(/), Gate 0 확인(/gate0), 골든 지정(/archetypes), 추천(/recommend),
-블라인드 시행(/blind), Q_tech 청취 순위(/qtech). 모든 재생은 `render.render`를 거치고
+페이지: 안내(/guide — 전체 흐름·용어), 순위표(/), Gate 0 확인(/gate0), 골든 지정(/archetypes),
+추천(/recommend), 블라인드 시행(/blind), Q_tech 청취 순위(/qtech).
+모든 재생은 `render.render`를 거치고
 청취 기록에 기준 IR·DI sha256이 남는다. 기준 IR·DI가 없으면 재생은 409 에러다.
 듣는 DI 클립은 페이지마다 고르고(`?di=<이름>`), 그 페이지의 모든 재생에 같은 클립을 쓴다.
 
@@ -31,6 +32,7 @@ from nam_map.store import Store
 
 HOST = "127.0.0.1"
 NAV = (
+    ("/guide", "안내"),
     ("/", "프로파일"),
     ("/gate0", "Gate 0 확인"),
     ("/archetypes", "아키타입·골든"),
@@ -54,6 +56,83 @@ REVIEW_HELP = (
     "<dl><dt>앰프 전용(pass)</dt><dd>캐비넷 없음. 점수·추천 대상에 넣는다.</dd>"
     "<dt>캐비넷 포함(cab)</dt><dd>캐비넷 있음. 대상에서 뺀다.</dd></dl>"
     '<p class="note">기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 캐비넷일 가능성이 크다.</p>'
+)
+QTECH_RHO_MIN = 0.6  # 스펙의 Q_tech 청취 합격선
+# 안내(/guide)의 흐름: (이름, 누가, 한 줄 — HTML, 그 단계의 화면). 수치는 엔진 상수에서 가져온다
+GUIDE_STEPS = (
+    (
+        "준비",
+        "명령",
+        "<code>set-reference-ir</code>·<code>set-di</code>로 들을 때 쓸 캐비넷과 연주 클립을 "
+        "정한다.",
+        None,
+    ),
+    (
+        "평가",
+        "명령",
+        "<code>evaluate &lt;폴더&gt;</code>가 프로파일을 재고 앰프 캡처만 남긴다.",
+        "/",
+    ),
+    (
+        "조정",
+        "명령",
+        "<code>gate0 calibrate</code>는 처음 한 번, <code>qtech calibrate</code>는 프로파일을 "
+        "추가할 때마다 돌린다.",
+        None,
+    ),
+    (
+        "Gate 0 확인",
+        "사람",
+        "엔진이 못 가른 캡처를 듣고 정한다. 앰프 전용으로 정한 것만 점수·추천에 든다.",
+        "/gate0",
+    ),
+    (
+        "Q_tech 청취",
+        "사람",
+        "<code>verify spearman --sample</code> 뒤 표본을 듣고 순위를 매긴다. 점수가 귀와 맞는지 "
+        "보는 것이다.",
+        "/qtech",
+    ),
+    (
+        "골든 지정",
+        "사람",
+        "아키타입마다 기준으로 삼을 캡처를 듣고 고른다. 골든이 있어야 추천이 나온다.",
+        "/archetypes",
+    ),
+    (
+        "자동 검증",
+        "명령",
+        "<code>verify hidden</code>이 골든 하나를 숨기고 나머지로 추천해 "
+        f"상위 {listening.TOP_K}에 오는지 본다. 골든이 2개 이상인 아키타입만 세고, "
+        f"{listening.AUTO_MIN_TRIALS}회 이상에서 {listening.AUTO_MIN_RATE:.0%} 이상이면 통과다.",
+        None,
+    ),
+    (
+        "블라인드 청취",
+        "사람",
+        "<code>verify blind-make</code> 뒤 메뉴의 블라인드 화면에서 골든과 닮은 보기를 "
+        f"{listening.N_TRIALS}번 고른다. {listening.PASS_MIN}번 이상이면 통과이고, 자동 검증을 "
+        "넘은 방식만 만들 수 있다.",
+        None,
+    ),
+    (
+        "추천",
+        "결과",
+        "아키타입 이름을 누르면 골든에 가까운 순서와 보정 EQ가 나온다.",
+        "/archetypes",
+    ),
+)
+GUIDE_TERMS = (
+    ("프로파일", "앰프 소리를 본뜬 <code>.nam</code> 파일 하나. 캡처라고도 한다."),
+    (REF_LABELS["amp"], "캐비넷 없이 앰프만 본뜬 것. 점수·추천은 이것만 쓴다."),
+    (REF_LABELS["amp_cab"], "캐비넷까지 함께 본뜬 것. Gate 0에서 걸러 낸다."),
+    ("기준 IR", "듣는 화면의 모든 재생에 한 번 거는 캐비넷 하나."),
+    ("DI 클립", "재생에 쓰는 기타 연주 녹음. 화면마다 고를 수 있다."),
+    ("Gate 0", "캡처에 캐비넷이 들었는지 가르는 판정."),
+    ("Q_tech", "캡처의 기술 결함을 0~100으로 매긴 참고 점수. 추천 순위에는 쓰지 않는다."),
+    ("아키타입", "목표로 삼는 톤의 이름표(예: 80년대 하드록 크런치)."),
+    ("골든", "아키타입의 기준으로, 사람이 듣고 지정한 앰프 전용 캡처."),
+    ("방식", "거리를 재는 두 방법(기준선·고차원). 추천마다 방식별 검증 상태가 함께 나온다."),
 )
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
@@ -104,6 +183,7 @@ _STYLE = (
     ".cap audio{width:100%}.none{color:var(--muted)}"
     "dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:10px 0}"
     "dt{font-weight:600}dd{margin:0}"
+    ".steps{padding-left:1.5em}.steps li{margin:8px 0}.status{color:var(--accent)}"
 )
 
 
@@ -254,6 +334,36 @@ class App:
         if name not in render.di_clips(self.store):
             raise HttpError(HTTPStatus.NOT_FOUND, f"없는 DI 클립: {name!r}")
         return name
+
+    def guide(self, q: dict) -> bytes:
+        """전체 흐름과 용어. 평가·조정 전에도 뜬다 — 그때는 수치 자리에 '아직 없음'이다."""
+        clip = self._clip(q)
+        try:
+            judg = pipeline.gate0_judgments(self.store, pipeline.list_profiles(self.store))
+            review = f"확인 필요 {sum(d.verdict == 'needs_review' for d in judg.values())}개"
+        except (ValueError, OSError):  # 평가나 Gate 0 조정이 아직 없다
+            review = "아직 없음"
+        rho = verify.listening_summary(self.store)["qtech_spearman"]
+        goldens = [len(a.goldens) for a in archetypes.load(self.store)]
+        trials = sum(n for n in goldens if n >= 2)  # 골든이 2개 이상인 아키타입만 센다
+        status = {
+            "Gate 0 확인": review,
+            "Q_tech 청취": "아직 없음"
+            if rho is None
+            else f"ρ = {rho:.3f} (합격선 {QTECH_RHO_MIN})",
+            "골든 지정": f"골든 {sum(goldens)}개 · 검증 시행 {trials}회",
+        }
+        steps = "".join(
+            "<li><b>"
+            + (name if url is None else f'<a href="{_e(_with_di(url, clip))}">{name}</a>')
+            + f'</b> <small class="gear">{who}</small> {text}'
+            + (f' <span class="status">{_e(status[name])}</span>' if name in status else "")
+            + "</li>"
+            for name, who, text, url in GUIDE_STEPS
+        )
+        terms = "".join(f"<dt>{_e(term)}</dt><dd>{text}</dd>" for term, text in GUIDE_TERMS)
+        body = f'<ol class="steps">{steps}</ol><h2>용어</h2><dl>{terms}</dl>'
+        return _page("안내", body, clip)
 
     def index(self, q: dict) -> bytes:
         clip = self._clip(q)
@@ -569,6 +679,7 @@ def _breakdown(br: dict[str, float]) -> str:
 def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> ThreadingHTTPServer:
     app = App(store, band_weights)
     gets: dict[str, Callable[[dict], bytes]] = {
+        "/guide": app.guide,
         "/": app.index,
         "/gate0": app.gate0,
         "/archetypes": app.archetypes_page,
