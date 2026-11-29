@@ -1104,7 +1104,7 @@ def test_guide_page_renders_on_an_empty_root(tmp_path):
     assert _status(steps) == {
         "Gate 0 확인": "아직 없음",
         "Q_tech 청취": "아직 없음",
-        "골든 지정": "골든 0개 · 검증 시행 0회",
+        "골든 지정": "골든 0개 · 2개 이상인 아키타입에 0개",
     }
     assert _texts(html, "dt") == GUIDE_TERMS
     assert _nav(html) == NAV_NAMES
@@ -1134,7 +1134,7 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
     assert _status(steps) == {
         "Gate 0 확인": f"확인 필요 {len(review)}개",
         "Q_tech 청취": "아직 없음",
-        "골든 지정": "골든 3개 · 검증 시행 2회",
+        "골든 지정": "골든 3개 · 2개 이상인 아키타입에 2개",
     }
     # 한 줄에 한 사실: 긴 문단·표가 없다
     assert (html.count("<table"), _texts(html, "p")) == (0, [])
@@ -1146,3 +1146,17 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
     assert _status(_guide(base)[1])["Q_tech 청취"] == f"ρ = {rho:.3f} (합격선 0.6)"
     # 안내를 여는 것만으로는 아무 기록도 남지 않는다
     assert (before, store.read_state("listening")) == (None, after)
+
+
+def test_guide_page_before_gate0_calibration_shows_no_count_but_reports_broken_state(app):
+    store, _, base, _ = app
+    # 평가는 했지만 Gate 0 조정 전: 확인 필요 개수는 아직 없다
+    gate0_cal = store.calibration_dir / "gate0.json"
+    saved = gate0_cal.read_text()
+    gate0_cal.unlink()
+    assert _status(_guide(base)[1])["Gate 0 확인"] == "아직 없음"
+    # 준비는 됐는데 상태 파일이 깨진 것은 '아직 없음'으로 덮지 않는다
+    gate0_cal.write_text(saved)
+    (store.state_dir / "labels.json").write_text("{not json")
+    status, ctype, _ = _get(base + "/guide")
+    assert (status, ctype) == (409, "text/plain; charset=utf-8")

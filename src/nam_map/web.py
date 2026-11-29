@@ -70,14 +70,15 @@ GUIDE_STEPS = (
     (
         "평가",
         "명령",
-        "<code>evaluate &lt;폴더&gt;</code>가 프로파일을 재고 앰프 캡처만 남긴다.",
+        "<code>evaluate &lt;폴더&gt;</code>가 프로파일을 재고, 앰프 캡처(앰프 전용·풀 리그)만 "
+        "남기고 페달 등은 뺀다.",
         "/",
     ),
     (
         "조정",
         "명령",
-        "<code>gate0 calibrate</code>는 처음 한 번, <code>qtech calibrate</code>는 프로파일을 "
-        "추가할 때마다 돌린다.",
+        "<code>gate0 calibrate</code>는 처음 한 번만, <code>qtech calibrate</code>는 Gate 0 확인 "
+        "뒤와 프로파일을 추가할 때마다 다시 돌린다.",
         None,
     ),
     (
@@ -123,7 +124,7 @@ GUIDE_STEPS = (
     ),
 )
 GUIDE_TERMS = (
-    ("프로파일", "앰프 소리를 본뜬 <code>.nam</code> 파일 하나. 캡처라고도 한다."),
+    ("프로파일", "장비(앰프·페달 등) 소리를 본뜬 <code>.nam</code> 파일 하나. 캡처라고도 한다."),
     (REF_LABELS["amp"], "캐비넷 없이 앰프만 본뜬 것. 점수·추천은 이것만 쓴다."),
     (REF_LABELS["amp_cab"], "캐비넷까지 함께 본뜬 것. Gate 0에서 걸러 낸다."),
     ("기준 IR", "듣는 화면의 모든 재생에 한 번 거는 캐비넷 하나."),
@@ -338,20 +339,22 @@ class App:
     def guide(self, q: dict) -> bytes:
         """전체 흐름과 용어. 평가·조정 전에도 뜬다 — 그때는 수치 자리에 '아직 없음'이다."""
         clip = self._clip(q)
-        try:
+        config = self.store.read_state("config") or {}
+        # 평가나 Gate 0 조정 전에는 셀 것이 없다. 그 밖의 에러(깨진 상태 파일)는 덮지 않는다
+        if "library_dir" not in config or self.store.read_calibration("gate0") is None:
+            review = "아직 없음"
+        else:
             judg = pipeline.gate0_judgments(self.store, pipeline.list_profiles(self.store))
             review = f"확인 필요 {sum(d.verdict == 'needs_review' for d in judg.values())}개"
-        except (ValueError, OSError):  # 평가나 Gate 0 조정이 아직 없다
-            review = "아직 없음"
         rho = verify.listening_summary(self.store)["qtech_spearman"]
         goldens = [len(a.goldens) for a in archetypes.load(self.store)]
-        trials = sum(n for n in goldens if n >= 2)  # 골든이 2개 이상인 아키타입만 센다
+        paired = sum(n for n in goldens if n >= 2)  # 자동 검증은 이런 아키타입의 골든만 센다
         status = {
             "Gate 0 확인": review,
             "Q_tech 청취": "아직 없음"
             if rho is None
             else f"ρ = {rho:.3f} (합격선 {QTECH_RHO_MIN})",
-            "골든 지정": f"골든 {sum(goldens)}개 · 검증 시행 {trials}회",
+            "골든 지정": f"골든 {sum(goldens)}개 · 2개 이상인 아키타입에 {paired}개",
         }
         steps = "".join(
             "<li><b>"
