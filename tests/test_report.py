@@ -11,7 +11,7 @@ from nam_map import gate0, pipeline, report, verify
 from nam_map.models import VerificationStatus
 
 W = np.linspace(0.1, 1.0, 32)
-USER_ROWS = {3, 5, 6, 7, 10, 13, 15, 16}  # 15: 스킬/MCP 해석(U11)이 사용자 확인 대상
+USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 15, 16}  # 15: 스킬/MCP 해석(U11)이 사용자 확인 대상
 SKILL = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "nam-map" / "SKILL.md"
 STATUSES = {s.value for s in VerificationStatus}
 
@@ -139,7 +139,7 @@ def _full_rates():
     }
 
 
-def test_report_prints_line_based_detection_and_normal_false_hits(built, monkeypatch):
+def test_report_prints_line_based_detection_and_flagged_originals(built, monkeypatch):
     store, _, tmp = built
     rates = {**_full_rates(), "n_missing": 1, "line_base_flagged": 2}
     monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
@@ -152,35 +152,39 @@ def test_report_prints_line_based_detection_and_normal_false_hits(built, monkeyp
     measured = rates["n_profiles"] - rates["n_missing"]
     want = (
         f"- 결함 검사 선 기준 검출률(강도 약 / 중 / 강): {kinds}; "
-        f"정상 오검출 {rates['line_base_flagged']}/{measured}개"
+        f"원본이 선에 걸린 것 {rates['line_base_flagged']}/{measured}개"
     )
-    assert [x for x in section.splitlines() if "선 기준 검출률" in x] == [want]
+    assert [x for x in section.splitlines() if x.startswith("- 결함 검사 선 기준")] == [want]
     assert md.count(want) == 1
 
 
+IN_SAMPLE = "선을 채점용 절반의 캡처로 정했다"
+
+
 @pytest.mark.parametrize(
-    ("override", "want"),
+    ("override", "in_sample_notes"),
     [
-        ({}, "통과"),  # 약한 주입은 놓쳐도 된다 — 가장 강한 주입만 본다
-        ({"half": "calibration"}, "통과"),  # 선은 상수라 어느 절반으로 재도 같은 검사다
-        ({"line_gate": [1.0, 1.0, 0.99]}, "미통과"),  # 가장 강한 주입을 하나라도 놓쳤다
-        ({"line_alias": [1.0, 1.0, float("nan")]}, "미통과"),  # 잰 것이 없다
-        ({"line_base_flagged": 1}, "미통과"),  # 정상 캡처가 선에 걸렸다
-        ({"n_missing": 1}, "미통과"),
-        (None, "미통과"),  # 결함 주입 결과가 없으면 통과로 쓰지 않는다
+        ({}, 1),  # 선을 정한 절반으로 잰 수치다 — 그 사실을 적는다
+        ({"half": "calibration"}, 0),  # 선을 정하지 않은 절반: 표본 밖 수치
+        ({"line_gate": [1.0, 1.0, 0.5]}, 1),  # 검출률이 낮아도 미통과로 매기지 않는다(합격선 미정)
+        (None, 0),  # 결함 주입 결과가 없다
     ],
 )
-def test_row2_defect_check_is_judged_by_the_engine_from_line_numbers(
-    built, monkeypatch, override, want
+def test_row2_defect_check_reports_numbers_without_a_pass_claim(
+    built, monkeypatch, override, in_sample_notes
 ):
     store, _, tmp = built
     rates = None if override is None else {**_full_rates(), **override}
     monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
     md = report.render(report.collect(store, W, tmp / "defects"))
-    assert dict(_rows(md))[2] == want
+    # 합격선을 사용자가 정하지 않았다: 엔진이 통과·미통과를 매기지 않는다
+    assert dict(_rows(md))[2] == "미검증(사용자 필요)"
     assert [x for x in md.splitlines() if x.startswith("| 2 |")] == [
-        f"| 2 | 결함 검사: 가장 강한 주입 검출 100%, 정상 오검출 0 | {want} |"
+        "| 2 | 결함 검사: 선 기준 검출률(합격선 미정) | 미검증(사용자 필요) |"
     ]
+    section = md.split("### 2.")[1].split("### 3.")[0]
+    assert section.count(IN_SAMPLE) == in_sample_notes
+    assert section.count("결함 회귀 미실행") == (1 if override is None else 0)
 
 
 def test_row12_follows_smoke_recommend_exit(built):

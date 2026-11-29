@@ -151,14 +151,14 @@ def _pct(x: float | None) -> str:
 
 
 def _line_evidence(r: dict) -> str:
-    """결함 검사 선 기준: 종류별 강도 0·1·2 검출률과 정상(원본) 오검출 — 집계만."""
+    """결함 검사 선 기준: 종류별 강도 0·1·2 검출률과 원본이 선에 걸린 개수 — 집계만."""
     kinds = ", ".join(
         f"{name} {' / '.join(_pct(x) for x in r[f'line_{k}'])}"
         for k, name in (("alias", "에일리어싱"), ("ring", "링잉"), ("gate", "게이트"))
     )
     return (
         f"결함 검사 선 기준 검출률(강도 약 / 중 / 강): {kinds}; "
-        f"정상 오검출 {r['line_base_flagged']}/{r['n_profiles'] - r['n_missing']}개"
+        f"원본이 선에 걸린 것 {r['line_base_flagged']}/{r['n_profiles'] - r['n_missing']}개"
     )
 
 
@@ -197,25 +197,29 @@ def _row1(d: dict) -> Row:
 
 
 def _row2(d: dict) -> Row:
-    """결함 검사(엔진 판정): 가장 강한 주입 3종이 모두 선에 걸리고 정상 캡처는 하나도 안 걸린다."""
+    """결함 검사: 선 기준 수치만 싣는다. 합격선이 정해지지 않아 통과·미통과를 매기지 않는다."""
     r = d["defects"]
-    title = "결함 검사: 가장 강한 주입 검출 100%, 정상 오검출 0"
+    title = "결함 검사: 선 기준 검출률(합격선 미정)"
     if r is None:
-        return Row(2, title, FAIL, ["결함 회귀 미실행(`nam-map defects run`)"])
-    strongest = [r[f"line_{k}"][-1] for k in ("alias", "ring", "gate")]
-    ok = r["n_missing"] == 0 and strongest == [1.0] * 3 and r["line_base_flagged"] == 0
-    half = "채점용" if r["half"] == "scoring" else "조정용"
+        return Row(2, title, USER, ["결함 회귀 미실행(`nam-map defects run`)"])
+    scoring = r["half"] == "scoring"
     return Row(
         2,
         title,
-        PASS if ok else FAIL,
+        USER,
         [
-            f"{half} 앰프 전용 Gate 0 pass {r['n_profiles']}개({r['n_tones']}톤), "
-            f"누락 {r['n_missing']} — 판정은 엔진이 한다(청취 없음)",
+            f"{'채점용' if scoring else '조정용'} 앰프 전용 Gate 0 pass {r['n_profiles']}개"
+            f"({r['n_tones']}톤), 누락 {r['n_missing']} — 거르는 판정은 엔진이 한다(청취 없음)",
             _line_evidence(r),
-            *([] if r["n_missing"] == 0 else ["합격 근거 아님: 누락 없이 측정해야 한다"]),
-            "선은 2026-11-29 정상 캡처 실측에서 정한 상수다 — 같은 캡처로 잰 수치는 "
-            "표본 내 확인이다",
+            *(
+                [
+                    "선을 채점용 절반의 캡처로 정했다 — 이 절반에서 '강' 100%는 당연한 결과다. "
+                    "표본 밖 수치는 조정용 절반(`defects run --half calibration`)으로 잰다"
+                ]
+                if scoring
+                else []
+            ),
+            "합격선은 정해지지 않았다 — 통과·미통과를 매기지 않고 수치만 싣는다",
             "선 경계(바로 아래·같음·위)와 추천·골든 제외 테스트"
             "(tests/test_qtech.py, tests/test_recommend.py, tests/test_archetypes.py)",
         ],

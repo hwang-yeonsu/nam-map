@@ -182,7 +182,7 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
     """읽기 시점 회귀율: Q_tech(변형) < Q_tech(원본)(엄격)인 비율. 현재 Q_tech 조정으로 계산.
 
     선 기준(`line_*`): 종류별 강도 0·1·2에서 그 종류의 지표가 결함 검사 선 이상인 비율과,
-    원본이 선에 걸린 개수(정상 오검출). 분모는 잰 프로파일(n_profiles − n_missing)이다.
+    원본이 선에 걸린 개수. 분모는 잰 프로파일(n_profiles − n_missing)이다.
     """
     saved_path = Path(out_dir) / NORMAL_SET
     if not saved_path.exists():

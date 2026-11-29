@@ -141,7 +141,7 @@ def hidden_golden(lb: Library, groups: Mapping[str, Sequence[str]]) -> dict[str,
 def usable_goldens(
     lb: Library, groups: Mapping[str, Sequence[str]]
 ) -> tuple[dict[str, list[str]], int]:
-    """지정 뒤 라이브러리에서 빠진 골든(재라벨·Gate 0 결정·재조정)을 뺀 묶음과 뺀 개수.
+    """지정 뒤 라이브러리에서 빠진 골든(재라벨·Gate 0 결정·재조정·결함 검사)을 뺀 묶음과 뺀 개수.
 
     한 아키타입의 낡은 골든이 다른 아키타입의 검증·시행 생성까지 멈추지 않게 하려는 것이다.
     (그 아키타입 자신의 추천은 `Library.index`가 에러로 멈춘다.)
