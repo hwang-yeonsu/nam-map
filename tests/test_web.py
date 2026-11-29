@@ -19,6 +19,7 @@ from scipy.signal import fftconvolve
 
 from nam_map import archetypes, pipeline, recommend, render, runner, verify, web
 from nam_map.nam_file import read_nam
+from nam_map.store import Store
 
 W = np.linspace(0.1, 1.0, 32)
 
@@ -495,6 +496,7 @@ def test_play_is_logged_only_after_the_wav_was_read(app, monkeypatch):
 # --- 화면 모양·내비 ---
 
 NAV_NAMES = [
+    ("/guide", "안내"),
     ("/", "프로파일"),
     ("/gate0", "Gate 0 확인"),
     ("/archetypes", "아키타입·골든"),
@@ -1034,3 +1036,127 @@ def test_archetypes_page_rejects_a_bad_candidates_file(app, groups, message):
     status, ctype, body = _get(base + "/archetypes")
     assert (status, ctype) == (409, "text/plain; charset=utf-8")
     assert message in body.decode()
+
+
+# ---- 안내(/guide): 전체 흐름과 용어 ----
+
+GUIDE_STEPS = [  # (이름, 누가)
+    ("준비", "명령"),
+    ("평가", "명령"),
+    ("조정", "명령"),
+    ("Gate 0 확인", "사람"),
+    ("Q_tech 청취", "사람"),
+    ("골든 지정", "사람"),
+    ("자동 검증", "명령"),
+    ("블라인드 청취", "사람"),
+    ("추천", "결과"),
+]
+GUIDE_LINKS = {  # 화면이 있는 단계만 이름이 링크다
+    "평가": "/",
+    "Gate 0 확인": "/gate0",
+    "Q_tech 청취": "/qtech",
+    "골든 지정": "/archetypes",
+    "추천": "/archetypes",
+}
+GUIDE_TERMS = [
+    "프로파일",
+    "앰프 전용 캡처",
+    "풀 리그 캡처(Amp + Cab)",
+    "기준 IR",
+    "DI 클립",
+    "Gate 0",
+    "Q_tech",
+    "아키타입",
+    "골든",
+    "방식",
+]
+
+
+def _guide(base, query=""):
+    status, ctype, body = _get(f"{base}/guide{query}")
+    assert (status, ctype) == (200, "text/html; charset=utf-8")
+    html = body.decode()
+    steps = re.findall(r"<li>(.*?)</li>", html.split('<ol class="steps">')[1].split("</ol>")[0])
+    return html, steps
+
+
+def _status(steps):
+    """단계 이름 → 그 줄 끝의 현재 수치(수치가 있는 단계만)."""
+    found = {}
+    for li in steps:
+        name = _texts(li, "b")[0]
+        for text in re.findall(r'<span class="status">([^<]*)</span>', li):
+            found[name] = text
+    return found
+
+
+def test_guide_page_renders_on_an_empty_root(tmp_path):
+    # 안내는 아무것도 준비하지 않았을 때 읽는다: 평가·조정·기준 IR이 없어도 떠야 한다
+    store = Store(tmp_path / "root")
+    server = web.make_server(store, W, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        html, steps = _guide(f"http://127.0.0.1:{server.server_address[1]}")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert [(_texts(li, "b")[0], _texts(li, "small")[0]) for li in steps] == GUIDE_STEPS
+    assert _status(steps) == {
+        "Gate 0 확인": "아직 없음",
+        "Q_tech 청취": "아직 없음",
+        "골든 지정": "골든 0개 · 2개 이상인 아키타입에 0개",
+    }
+    assert _texts(html, "dt") == GUIDE_TERMS
+    assert _nav(html) == NAV_NAMES
+
+
+def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    review = _review_ids(store)
+    lb = recommend.load_library(store, W)
+    for name, pid in [
+        ("Blues_EoB_Vocal", lb.ids[0]),
+        ("Blues_EoB_Vocal", lb.ids[1]),
+        ("Clean_Glassy_Funk", lb.ids[2]),  # 1개뿐인 아키타입은 검증 시행에 안 든다
+    ]:
+        archetypes.set_golden(store, name, pid)
+    before = store.read_state("listening")
+    html, steps = _guide(base, "?di=riff")
+    assert [(_texts(li, "b")[0], _texts(li, "small")[0]) for li in steps] == GUIDE_STEPS
+    links = {_texts(li, "b")[0]: re.findall(r'<b><a href="([^"]*)">', li) for li in steps}
+    assert links == {
+        name: [f"{GUIDE_LINKS[name]}?di=riff"] if name in GUIDE_LINKS else []
+        for name, _ in GUIDE_STEPS
+    }
+    assert len(review) >= 1
+    assert _status(steps) == {
+        "Gate 0 확인": f"확인 필요 {len(review)}개",
+        "Q_tech 청취": "아직 없음",
+        "골든 지정": "골든 3개 · 2개 이상인 아키타입에 2개",
+    }
+    # 한 줄에 한 사실: 긴 문단·표가 없다
+    assert (html.count("<table"), _texts(html, "p")) == (0, [])
+    assert len(_texts(html, "dd")) == len(GUIDE_TERMS)
+    # 순위를 내면 최신 ρ와 합격선이 나온다
+    sample = verify.qtech_sample(store, seed=1)
+    rho = verify.qtech_spearman(store, list(range(1, len(sample) + 1)))
+    after = store.read_state("listening")
+    assert _status(_guide(base)[1])["Q_tech 청취"] == f"ρ = {rho:.3f} (합격선 0.6)"
+    # 안내를 여는 것만으로는 아무 기록도 남지 않는다
+    assert (before, store.read_state("listening")) == (None, after)
+
+
+def test_guide_page_before_gate0_calibration_shows_no_count_but_reports_broken_state(app):
+    store, _, base, _ = app
+    # 평가는 했지만 Gate 0 조정 전: 확인 필요 개수는 아직 없다
+    gate0_cal = store.calibration_dir / "gate0.json"
+    saved = gate0_cal.read_text()
+    gate0_cal.unlink()
+    assert _status(_guide(base)[1])["Gate 0 확인"] == "아직 없음"
+    # 준비는 됐는데 상태 파일이 깨진 것은 '아직 없음'으로 덮지 않는다
+    gate0_cal.write_text(saved)
+    (store.state_dir / "labels.json").write_text("{not json")
+    status, ctype, _ = _get(base + "/guide")
+    assert (status, ctype) == (409, "text/plain; charset=utf-8")
