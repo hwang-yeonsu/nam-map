@@ -1,4 +1,4 @@
-"""숨긴 골든·대리·블라인드·Spearman을 상태와 묶는 배선(계획 3.7, M4·M5)."""
+"""숨긴 골든·대리·블라인드를 상태와 묶는 배선(계획 3.7, M4·M5)."""
 
 import json
 
@@ -195,15 +195,6 @@ def test_blind_answer_checks_the_clip_it_was_given(lib, monkeypatch):
     assert len(verify.blind_answers(store, "baseline")) == 1
 
 
-def test_spearman_refuses_after_reference_ir_changed(lib, tmp_path):
-    store, _ = lib
-    sample = verify.qtech_sample(store, seed=3)
-    _set_other_ir(store, tmp_path)
-    with pytest.raises(ValueError, match="기준 IR"):
-        verify.qtech_spearman(store, list(range(1, len(sample) + 1)))
-    assert [r for r in store.read_state("listening") or [] if r["kind"] == "qtech_spearman"] == []
-
-
 def test_blind_make_ignores_goldens_that_left_the_library(lib, monkeypatch):
     store, goldens = lib
     lb = recommend.load_library(store, W)
@@ -223,20 +214,19 @@ def test_blind_grade_without_trials_is_error(lib):
         verify.blind_grade(store, "high_dim", ["a" * 64] * 10)
 
 
-def test_qtech_sample_and_spearman(lib):
+def test_old_qtech_spearman_record_is_ignored_and_kept(lib, monkeypatch):
+    """Q_tech 청취 단계는 없어졌다 — 전에 남긴 기록은 읽는 쪽이 건너뛰고 그대로 둔다."""
     store, _ = lib
-    sample = verify.qtech_sample(store, seed=3)
-    assert len(set(sample)) == len(sample) == 15
-    assert verify.load_qtech_sample(store) == sample
-    scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
-    q = {p: s["1.0"].q for p, s in scores.items()}
-    best_first = sorted(sample, key=lambda p: -q[p])
-    ranks = [best_first.index(p) + 1 for p in sample]  # 사용자 순위가 Q_tech와 완전 일치
-    assert verify.qtech_spearman(store, ranks) == pytest.approx(1.0)
-    (rec,) = [r for r in store.read_state("listening") if r["kind"] == "qtech_spearman"]
-    assert (rec["rho"], rec["n"]) == (pytest.approx(1.0), 15)
-    with pytest.raises(ValueError):
-        verify.qtech_spearman(store, ranks[:-1])
+    old = {"kind": "qtech_spearman", "rho": 0.4, "n": 15, "ir_sha256": "a" * 64}
+    store.write_state("listening", [old])
+    assert verify.listening_summary(store) == {"blind_n_correct": {}, "gate0_decisions": 0}
+    hidden = _fake_hidden(10, 0.7)(None, None)
+    assert recommend.verdicts(hidden, store)["baseline"].status is VerificationStatus.NEEDS_USER
+    monkeypatch.setattr(recommend, "hidden_golden", _fake_hidden(10, 0.7))
+    ts = verify.blind_make(store, "baseline", 5, W)
+    verify.blind_grade(store, "baseline", [t.recommendation for t in ts.trials])
+    assert verify.listening_summary(store)["blind_n_correct"] == {"baseline": len(ts.trials)}
+    assert store.read_state("listening")[0] == old  # 새 기록은 뒤에 붙는다
 
 
 def test_old_format_trial_file_asks_for_a_remake(lib, monkeypatch):

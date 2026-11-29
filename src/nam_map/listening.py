@@ -1,4 +1,4 @@
-"""청취 절차(계획 3.7, U8, U9): 블라인드 시행 생성·채점, Spearman, Q_tech 청취 표본, 추천 합격 판정.
+"""청취 절차(계획 3.7, U8, U9): 블라인드 시행 생성·채점, 추천 합격 판정.
 
 계획은 이 기능을 `verify.py`에 두었으나, 동시 작업 충돌을 피하려 이 모듈로 나눴다.
 """
@@ -7,13 +7,10 @@ import hashlib
 import random
 import re
 from collections.abc import Mapping, Sequence
-from math import isfinite
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from scipy.stats import spearmanr
 
 from nam_map.models import Sha256, VerificationResult, VerificationStatus
 from nam_map.store import STATE_LOCK, Store
@@ -24,7 +21,6 @@ TOP_K = 5
 N_CONTROLS = 2
 AUTO_MIN_RATE = 0.7
 AUTO_MIN_TRIALS = 10
-SAMPLE_PER_QUINTILE = 3
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _hashes = TypeAdapter(list[Sha256])
 
@@ -142,43 +138,6 @@ def grade_blind(trial_set: BlindTrialSet, answers: Sequence[str]) -> BlindGrade:
         n_correct=sum(correct),
         passed=sum(correct) >= PASS_MIN,
     )
-
-
-def spearman(a: Sequence[float], b: Sequence[float]) -> float:
-    """Spearman 순위상관. 방향은 호출자가 맞춘다: Q_tech(높을수록 좋음)와 비교할 사용자 값도
-    높을수록 좋아야 한다. 사용자 순위(1 = 최고)를 그대로 넣으면 완전 일치가 −1이 된다.
-    """
-    if len(a) != len(b):
-        raise ValueError(f"길이가 다르다: {len(a)} ≠ {len(b)}")
-    if len(a) < 2:
-        raise ValueError(f"값이 2개 이상 필요하다: {len(a)}개")
-    if not all(isfinite(x) for x in (*a, *b)):
-        raise ValueError("유한하지 않은 값이 있다")
-    if len(set(a)) == 1 or len(set(b)) == 1:
-        raise ValueError("한쪽이 상수라 순위상관이 정의되지 않는다")
-    return float(spearmanr(a, b).statistic)
-
-
-def qtech_listening_sample(qtech_by_hash: Mapping[str, float], seed: int) -> list[str]:
-    """Q_tech 5분위에서 3개씩 15개를 시드 고정으로 뽑아 섞는다(#24).
-
-    분위는 (Q_tech, hash) 정렬 후 크기 차이 ≤ 1로 5등분한다.
-    """
-    need = 5 * SAMPLE_PER_QUINTILE
-    if len(qtech_by_hash) < need:
-        raise ValueError(f"프로파일이 {len(qtech_by_hash)}개 — {need}개 이상 필요")
-    bad = [p for p, q in qtech_by_hash.items() if not isfinite(q)]
-    if bad:
-        raise ValueError(f"Q_tech가 유한하지 않다: {bad}")
-    order = sorted(qtech_by_hash, key=lambda p: (qtech_by_hash[p], p))
-    rng = random.Random(seed)
-    sample = [
-        p
-        for chunk in np.array_split(np.array(order), 5)
-        for p in rng.sample(chunk.tolist(), SAMPLE_PER_QUINTILE)
-    ]
-    rng.shuffle(sample)  # 분위 순서로 들려주면 청취 순위가 오염된다
-    return sample
 
 
 def recommendation_verdict(

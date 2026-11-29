@@ -188,11 +188,36 @@ def _row1(d: dict) -> Row:
                     "측정해야 한다"
                 ]
             ),
-            _line_evidence(r),
             "무력화 검출 테스트: 지표 하나를 상수로 바꾸면 그 결함 회귀율 < 95%"
             "(tests/test_measure.py)",
-            "이 회귀는 '코드가 결함에 반응한다'를 보일 뿐, Q_tech 타당성은 "
-            "청취 Spearman(행 2)으로만 보인다",
+            "이 회귀는 '코드가 결함에 반응한다'를 보일 뿐이다. 캡처를 거르는 판정은 "
+            "결함 검사(행 2)가 한다",
+        ],
+    )
+
+
+def _row2(d: dict) -> Row:
+    """결함 검사(엔진 판정): 가장 강한 주입 3종이 모두 선에 걸리고 정상 캡처는 하나도 안 걸린다."""
+    r = d["defects"]
+    title = "결함 검사: 가장 강한 주입 검출 100%, 정상 오검출 0"
+    if r is None:
+        return Row(2, title, FAIL, ["결함 회귀 미실행(`nam-map defects run`)"])
+    strongest = [r[f"line_{k}"][-1] for k in ("alias", "ring", "gate")]
+    ok = r["n_missing"] == 0 and strongest == [1.0] * 3 and r["line_base_flagged"] == 0
+    half = "채점용" if r["half"] == "scoring" else "조정용"
+    return Row(
+        2,
+        title,
+        PASS if ok else FAIL,
+        [
+            f"{half} 앰프 전용 Gate 0 pass {r['n_profiles']}개({r['n_tones']}톤), "
+            f"누락 {r['n_missing']} — 판정은 엔진이 한다(청취 없음)",
+            _line_evidence(r),
+            *([] if r["n_missing"] == 0 else ["합격 근거 아님: 누락 없이 측정해야 한다"]),
+            "선은 2026-11-29 정상 캡처 실측에서 정한 상수다 — 같은 캡처로 잰 수치는 "
+            "표본 내 확인이다",
+            "선 경계(바로 아래·같음·위)와 추천·골든 제외 테스트"
+            "(tests/test_qtech.py, tests/test_recommend.py, tests/test_archetypes.py)",
         ],
     )
 
@@ -298,17 +323,7 @@ def rows(d: dict) -> list[Row]:
     user = USER
     return [
         _row1(d),
-        Row(
-            2,
-            "Q_tech 청취 Spearman ≥ 0.6",
-            user,
-            [
-                "표본(5분위 × 3) 생성·Spearman 계산 경로는 테스트로 확인",
-                f"사용자 결과: {lis['qtech_spearman']}"
-                if lis["qtech_spearman"] is not None
-                else "사용자 결과: 없음",
-            ],
-        ),
+        _row2(d),
         Row(3, "Gate 0 채점(실제 50개 ≥ 98%, 앰프 전용 오탈락 ≤ 5%)", user, _row3(d)),
         Row(
             4,

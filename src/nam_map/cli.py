@@ -148,12 +148,6 @@ def cmd_verify(a, store: Store) -> None:
         case "blind-grade":
             g = verify.blind_grade(store, a.method, a.answers.split(","))
             _print(g.model_dump(mode="json"))
-        case "spearman" if a.sample:
-            _print({"sample_size": len(verify.qtech_sample(store, a.seed))})
-        case "spearman":
-            if not a.ranks:
-                raise ValueError("spearman: --sample 또는 --ranks r1,r2,... 가 필요하다")
-            _print({"rho": verify.qtech_spearman(store, [int(r) for r in a.ranks.split(",")])})
 
 
 def cmd_report(a, store: Store) -> None:
@@ -274,13 +268,11 @@ def build_parser() -> argparse.ArgumentParser:
     ir_dir(s)
     s.set_defaults(func=cmd_recommend)
 
-    s = sub.add_parser("verify", help="숨긴 골든·대리·블라인드·Spearman")
-    s.add_argument("action", choices=["hidden", "proxy", "blind-make", "blind-grade", "spearman"])
+    s = sub.add_parser("verify", help="숨긴 골든·대리·블라인드")
+    s.add_argument("action", choices=["hidden", "proxy", "blind-make", "blind-grade"])
     s.add_argument("--method", choices=recommend.METHODS, default="baseline")
     s.add_argument("--seed", type=int, default=20261128)
     s.add_argument("--answers", default="", help="blind-grade: 고른 hash 10개(쉼표)")
-    s.add_argument("--sample", action="store_true", help="spearman: 청취 표본 15개 생성")
-    s.add_argument("--ranks", default="", help="spearman: 표본 순서대로 사용자 순위(쉼표)")
     ir_dir(s)
     s.set_defaults(func=cmd_verify)
 

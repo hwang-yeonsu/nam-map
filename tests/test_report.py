@@ -11,7 +11,7 @@ from nam_map import gate0, pipeline, report, verify
 from nam_map.models import VerificationStatus
 
 W = np.linspace(0.1, 1.0, 32)
-USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 15, 16}  # 15: 스킬/MCP 해석(U11)이 사용자 확인 대상
+USER_ROWS = {3, 5, 6, 7, 10, 13, 15, 16}  # 15: 스킬/MCP 해석(U11)이 사용자 확인 대상
 SKILL = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "nam-map" / "SKILL.md"
 STATUSES = {s.value for s in VerificationStatus}
 
@@ -144,14 +144,42 @@ def test_report_prints_line_based_detection_and_normal_false_hits(built, monkeyp
     rates = {**_full_rates(), "n_missing": 1, "line_base_flagged": 2}
     monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
     md = report.render(report.collect(store, W, tmp / "defects"))
+    section = md.split("### 2.")[1].split("### 3.")[0]  # 결함 검사 행의 증거다
     kinds = ", ".join(
         f"{name} " + " / ".join(f"{100 * x:.1f}%" for x in rates[f"line_{k}"])
         for k, name in (("alias", "에일리어싱"), ("ring", "링잉"), ("gate", "게이트"))
     )
     measured = rates["n_profiles"] - rates["n_missing"]
-    assert [x for x in md.splitlines() if "선 기준 검출률" in x] == [
+    want = (
         f"- 결함 검사 선 기준 검출률(강도 약 / 중 / 강): {kinds}; "
         f"정상 오검출 {rates['line_base_flagged']}/{measured}개"
+    )
+    assert [x for x in section.splitlines() if "선 기준 검출률" in x] == [want]
+    assert md.count(want) == 1
+
+
+@pytest.mark.parametrize(
+    ("override", "want"),
+    [
+        ({}, "통과"),  # 약한 주입은 놓쳐도 된다 — 가장 강한 주입만 본다
+        ({"half": "calibration"}, "통과"),  # 선은 상수라 어느 절반으로 재도 같은 검사다
+        ({"line_gate": [1.0, 1.0, 0.99]}, "미통과"),  # 가장 강한 주입을 하나라도 놓쳤다
+        ({"line_alias": [1.0, 1.0, float("nan")]}, "미통과"),  # 잰 것이 없다
+        ({"line_base_flagged": 1}, "미통과"),  # 정상 캡처가 선에 걸렸다
+        ({"n_missing": 1}, "미통과"),
+        (None, "미통과"),  # 결함 주입 결과가 없으면 통과로 쓰지 않는다
+    ],
+)
+def test_row2_defect_check_is_judged_by_the_engine_from_line_numbers(
+    built, monkeypatch, override, want
+):
+    store, _, tmp = built
+    rates = None if override is None else {**_full_rates(), **override}
+    monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
+    md = report.render(report.collect(store, W, tmp / "defects"))
+    assert dict(_rows(md))[2] == want
+    assert [x for x in md.splitlines() if x.startswith("| 2 |")] == [
+        f"| 2 | 결함 검사: 가장 강한 주입 검출 100%, 정상 오검출 0 | {want} |"
     ]
 
 
