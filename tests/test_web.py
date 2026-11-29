@@ -937,3 +937,100 @@ def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
     status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp_cab&index=0&cab=0")
     assert (status, "twin.nam" in body.decode()) == (409, True)
     assert store.read_state("listening") is None
+
+
+# ---- 골든 후보 묶음(state/golden_candidates.json) ----
+
+
+def _group_sections(html):
+    """`<h2>이름 후보 (n)</h2>` 구역들: [(제목, 구역 HTML)]. 마지막 '후보'는 전체 목록."""
+    parts = re.split(r"<h2>([^<]*)</h2>", html)[1:]
+    return list(zip(parts[0::2], parts[1::2], strict=True))
+
+
+def test_archetypes_page_groups_candidates_by_archetype_from_the_state_file(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    by_id = {e.profile_id: e for e in entries}
+    lb = recommend.load_library(store, W)
+    before = _get(base + "/archetypes")[2].decode()
+    a, b = lb.ids[1], lb.ids[0]  # 파일에 적은 순서를 지킨다(라이브러리 순서가 아니다)
+    groups = {
+        "Blues_EoB_Vocal": {
+            "rule": "Dumble & Two-Rock",
+            "candidates": [
+                {"profile_id": a, "label": "ODS <edge>"},
+                {"profile_id": b, "label": "SSS drive"},
+            ],
+        },
+        "Clean_Glassy_Funk": {"rule": "없음", "candidates": []},
+    }
+    store.write_state("golden_candidates", groups)
+    html = _get(base + "/archetypes")[2].decode()
+    sections = _group_sections(html)
+    assert [title for title, _ in sections] == [
+        "Blues_EoB_Vocal 후보 (2)",
+        "Clean_Glassy_Funk 후보 (0)",
+        "후보",
+    ]
+    blues, clean, full = (body for _, body in sections)
+    # 묶음의 한 줄 규칙 → 그 묶음의 후보 행(이름표·장비·재생·아키타입이 정해진 지정 버튼)
+    assert _texts(blues, "p") == ["Dumble &amp; Two-Rock"]
+    assert re.findall(rf'<span class="desc">([^<]*){GEAR} Q_tech ', blues) == [
+        ("ODS &lt;edge&gt;", _gear_of(by_id[a])),
+        ("SSS drive", _gear_of(by_id[b])),
+    ]
+    assert _srcs(blues) == [f"/audio/{a}?di=di", f"/audio/{b}?di=di"]
+    assert re.findall(r'name="(profile_id|archetype)" value="([^"]*)"', blues) == [
+        ("profile_id", a),
+        ("archetype", "Blues_EoB_Vocal"),
+        ("profile_id", b),
+        ("archetype", "Blues_EoB_Vocal"),
+    ]
+    assert (blues.count("<select"), blues.count("<button>골든 지정</button>")) == (0, 2)
+    assert (_texts(clean, "p"), _texts(clean, "li")) == (["없음"], [])
+    # 전체 목록은 그대로다
+    assert full == before.split("<h2>후보</h2>")[1]
+    # 묶음 행의 폼 값 그대로 지정하면, 그 행은 버튼 대신 지정됐다고 보여 준다
+    assert _post(base + "/golden", {"archetype": "Blues_EoB_Vocal", "profile_id": a})[0] == 200
+    assert [g.profile_id for g in archetypes.get(store, "Blues_EoB_Vocal").goldens] == [a]
+    blues = _group_sections(_get(base + "/archetypes")[2].decode())[0][1]
+    rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
+    assert [("골든으로 지정됨" in r, "<button>골든 지정</button>" in r) for r in rows] == [
+        (True, False),
+        (False, True),
+    ]
+
+
+def test_archetypes_page_without_candidate_groups_is_unchanged(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    before = _get(base + "/archetypes")[2].decode()
+    store.write_state("golden_candidates", {})
+    assert _get(base + "/archetypes")[2].decode() == before
+    assert [title for title, _ in _group_sections(before)] == ["후보"]
+
+
+_STRAY = {"profile_id": "f" * 64, "label": "y"}  # 라이브러리에 없는 프로파일
+
+
+@pytest.mark.parametrize(
+    ("groups", "message"),
+    [
+        ({"No_Such": {"rule": "x", "candidates": []}}, "아키타입이 없다: No_Such"),
+        (
+            {"Blues_EoB_Vocal": {"rule": "x", "candidates": [_STRAY]}},
+            "라이브러리에 없다: ['ffffffffffff']",
+        ),
+        ({"Blues_EoB_Vocal": {"rule": "x"}}, "candidates"),  # 모양이 틀린 파일
+        ({"Blues_EoB_Vocal": {"rule": "x", "candidates": [], "rules": "y"}}, "rules"),  # 모르는 키
+        ([], "golden_candidates"),
+    ],
+)
+def test_archetypes_page_rejects_a_bad_candidates_file(app, groups, message):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    store.write_state("golden_candidates", groups)
+    status, ctype, body = _get(base + "/archetypes")
+    assert (status, ctype) == (409, "text/plain; charset=utf-8")
+    assert message in body.decode()

@@ -13,7 +13,9 @@ import numpy as np
 
 # 측정 코드가 바뀌면 올린다. 저장된 결과의 버전이 다르면 다시 측정한다.
 ENGINE_VERSION = "1"
-STATE_NAMES = frozenset({"config", "archetypes", "labels", "approvals", "listening", "consumed"})
+STATE_NAMES = frozenset(
+    {"config", "archetypes", "labels", "approvals", "listening", "consumed", "golden_candidates"}
+)
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # 상태 파일 읽기-수정-쓰기를 한 프로세스의 스레드끼리 직렬화한다(ThreadingHTTPServer).
 # shortcut: 프로세스 사이(CLI와 서버 동시 실행)는 막지 못한다, 필요해지면 파일 잠금으로 바꾼다.
