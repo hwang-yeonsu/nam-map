@@ -132,7 +132,27 @@ def _full_rates():
         "n_variants": 9,
         "n_missing": 0,
         "half": "scoring",
+        "line_alias": [0.0, 0.5, 1.0],
+        "line_ring": [0.25, 1.0, 1.0],
+        "line_gate": [0.0, 0.0, 1.0],
+        "line_base_flagged": 0,
     }
+
+
+def test_report_prints_line_based_detection_and_normal_false_hits(built, monkeypatch):
+    store, _, tmp = built
+    rates = {**_full_rates(), "n_missing": 1, "line_base_flagged": 2}
+    monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
+    md = report.render(report.collect(store, W, tmp / "defects"))
+    kinds = ", ".join(
+        f"{name} " + " / ".join(f"{100 * x:.1f}%" for x in rates[f"line_{k}"])
+        for k, name in (("alias", "에일리어싱"), ("ring", "링잉"), ("gate", "게이트"))
+    )
+    measured = rates["n_profiles"] - rates["n_missing"]
+    assert [x for x in md.splitlines() if "선 기준 검출률" in x] == [
+        f"- 결함 검사 선 기준 검출률(강도 약 / 중 / 강): {kinds}; "
+        f"정상 오검출 {rates['line_base_flagged']}/{measured}개"
+    ]
 
 
 def test_row12_follows_smoke_recommend_exit(built):

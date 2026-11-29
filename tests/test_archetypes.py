@@ -5,9 +5,9 @@ import hashlib
 import numpy as np
 import pytest
 import soundfile as sf
-from pipeline_fixtures import build_library, by_name, write_gate0_thresholds
+from pipeline_fixtures import build_library, by_name, set_qtech_raw, write_gate0_thresholds
 
-from nam_map import archetypes, render
+from nam_map import archetypes, qtech, render
 from nam_map.store import Store
 
 
@@ -82,6 +82,23 @@ def test_set_golden_requires_reference_ir_and_library_profile(lib, tmp_path):
     with pytest.raises(ValueError, match="없는"):
         archetypes.set_golden(store, "Nope", e.profile_id)
     assert archetypes.get(store, "Blues_EoB_Vocal").goldens == []
+
+
+def test_set_golden_rejects_a_defect_capture_and_names_the_metrics(lib, tmp_path):
+    store, e, _ = lib
+    _with_ir(store, tmp_path)
+    line = qtech.FAIL_LINE
+    set_qtech_raw(
+        store, e.profile_id, asr_db=line["asr_db"], tail_dropout_ratio=line["tail_dropout_ratio"]
+    )
+    with pytest.raises(ValueError, match="결함: asr_db, tail_dropout_ratio"):
+        archetypes.set_golden(store, "Blues_EoB_Vocal", e.profile_id)
+    assert archetypes.get(store, "Blues_EoB_Vocal").goldens == []
+    set_qtech_raw(store, e.profile_id, **{k: v - 1.0 for k, v in line.items()})  # 선 아래로
+    archetypes.set_golden(store, "Blues_EoB_Vocal", e.profile_id)
+    assert [g.profile_id for g in archetypes.get(store, "Blues_EoB_Vocal").goldens] == [
+        e.profile_id
+    ]
 
 
 def test_get_unknown_is_error(store):

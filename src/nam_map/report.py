@@ -150,6 +150,18 @@ def _pct(x: float | None) -> str:
     return "—" if x is None or x != x else f"{100 * x:.1f}%"
 
 
+def _line_evidence(r: dict) -> str:
+    """결함 검사 선 기준: 종류별 강도 0·1·2 검출률과 정상(원본) 오검출 — 집계만."""
+    kinds = ", ".join(
+        f"{name} {' / '.join(_pct(x) for x in r[f'line_{k}'])}"
+        for k, name in (("alias", "에일리어싱"), ("ring", "링잉"), ("gate", "게이트"))
+    )
+    return (
+        f"결함 검사 선 기준 검출률(강도 약 / 중 / 강): {kinds}; "
+        f"정상 오검출 {r['line_base_flagged']}/{r['n_profiles'] - r['n_missing']}개"
+    )
+
+
 def _row1(d: dict) -> Row:
     r = d["defects"]
     title = "Q_tech 자동 회귀 ≥ 95%"
@@ -176,6 +188,7 @@ def _row1(d: dict) -> Row:
                     "측정해야 한다"
                 ]
             ),
+            _line_evidence(r),
             "무력화 검출 테스트: 지표 하나를 상수로 바꾸면 그 결함 회귀율 < 95%"
             "(tests/test_measure.py)",
             "이 회귀는 '코드가 결함에 반응한다'를 보일 뿐, Q_tech 타당성은 "

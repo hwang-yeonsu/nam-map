@@ -1,6 +1,7 @@
 """추천(계획 3.7, C1/U3/U8): 방식별 거리 오름차순 상위 5 + Q_tech·백분위·거리 분해·ΔEQ.
 
-- 라이브러리 = 포함된 앰프 전용 중 Gate 0 pass(needs_review 제외), max_value=1.0 특징.
+- 라이브러리 = 포함된 앰프 전용 중 Gate 0 pass(needs_review 제외)이고 결함 검사를 통과한 것,
+  max_value=1.0 특징.
 - 후보 풀 = 라이브러리 − 그 아키타입의 기준 골든. 골든이 없으면 GoldenRequired.
 - 숨긴 골든: 골든 ≥ 2인 묶음에서 골든마다 한 번씩 숨긴다(leave-one-out). 숨긴 것은 풀에 남는다.
 - 대리 실측: 같은 gear_make+gear_model 캡처 ≥ 3인 묶음 — 대부분 한 톤의 형제라 상한이다.
@@ -40,7 +41,8 @@ class Library:
         missing = [p for p in ids if p not in pos]
         if missing:
             raise ValueError(
-                f"라이브러리(포함된 앰프 전용, Gate 0 pass, 측정됨) 밖 프로파일: {missing}"
+                "라이브러리(포함된 앰프 전용, Gate 0 pass, 결함 검사 통과, 측정됨) 밖 프로파일: "
+                f"{missing}"
             )
         return [pos[p] for p in ids]
 
@@ -48,7 +50,8 @@ class Library:
 def load_library(store: Store, band_weights: np.ndarray) -> Library:
     profiles = pipeline.list_profiles(store)
     scores = pipeline.qtech_scores(store, profiles)
-    ids = sorted(scores)
+    defects = pipeline.qtech_defects(store, profiles)
+    ids = sorted(p for p in scores if not defects[p])
     feats = [pipeline.rank_measurement(store, p)["features"] for p in ids]
     high = np.array([f["high_dim"] for f in feats], dtype=np.float64)
     base = np.array([f["baseline"] for f in feats], dtype=np.float64)

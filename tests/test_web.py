@@ -14,10 +14,10 @@ import pyloudnorm as pyln
 import pytest
 import soundfile as sf
 from fixtures import a2_dict, write_nam
-from pipeline_fixtures import build_library, by_name, write_gate0_thresholds
+from pipeline_fixtures import build_library, by_name, set_qtech_raw, write_gate0_thresholds
 from scipy.signal import fftconvolve
 
-from nam_map import archetypes, pipeline, recommend, render, runner, verify, web
+from nam_map import archetypes, pipeline, qtech, recommend, render, runner, verify, web
 from nam_map.nam_file import read_nam
 from nam_map.store import Store
 
@@ -99,6 +99,32 @@ def test_index_lists_every_profile_with_status(app):
     assert html.count('data-status="excluded"') == sum(
         p.admission.status.value == "excluded" for p in profiles
     )
+
+
+def test_index_shows_why_a_defect_capture_is_left_out(app):
+    store, entries, base, _ = app
+    bad = recommend.load_library(store, W).ids[0]
+    line = qtech.FAIL_LINE
+    set_qtech_raw(store, bad, asr_db=line["asr_db"], ring_peak_db=line["ring_peak_db"])
+    html = _get(base + "/")[2].decode()
+    reasons = dict(
+        re.findall(
+            r'<tr data-status="[^"]*"><td>([^<]*) <small[^>]*>[^<]*</small></td>'
+            r"<td>[^<]*</td><td>([^<]*)</td>",
+            html,
+        )
+    )
+    want = {f"{e.spec.tone}/{e.path.name}": "" for e in entries}
+    want.update(
+        {
+            f"{e.spec.tone}/{e.path.name}": reason
+            for e, reason in (
+                (by_name(entries)["pedal"], "gear_type=pedal"),
+                (next(e for e in entries if e.profile_id == bad), "결함: asr_db, ring_peak_db"),
+            )
+        }
+    )
+    assert reasons == want
 
 
 def test_audio_requires_reference_ir(app):
@@ -1002,6 +1028,33 @@ def test_archetypes_page_groups_candidates_by_archetype_from_the_state_file(app)
         (True, False),
         (False, True),
     ]
+
+
+def test_candidate_group_shows_a_defect_capture_with_its_reason_and_no_button(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    ok, bad = recommend.load_library(store, W).ids[:2]
+    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    candidates = [{"profile_id": ok, "label": "ok"}, {"profile_id": bad, "label": "bad"}]
+    store.write_state(
+        "golden_candidates", {"Blues_EoB_Vocal": {"rule": "r", "candidates": candidates}}
+    )
+    status, _, body = _get(base + "/archetypes")
+    assert status == 200  # 결함 후보 하나 때문에 화면 전체가 막히지 않는다
+    blues, full = (section for _, section in _group_sections(body.decode()))
+    rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
+    assert [
+        ("Q_tech " in r, "결함: tail_dropout_ratio" in r, "<button>골든 지정</button>" in r)
+        for r in rows
+    ] == [(True, False, True), (False, True, False)]
+    assert _srcs(blues) == [f"/audio/{pid}?di=di" for pid in (ok, bad)]  # 결함 캡처도 들어 본다
+    lb = recommend.load_library(store, W)
+    assert bad not in lb.ids
+    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in lb.ids]  # 전체 목록에는 없다
+    # 폼을 직접 보내도 골든이 되지 않는다
+    status, text = _post(base + "/golden", {"archetype": "Blues_EoB_Vocal", "profile_id": bad})
+    assert (status, "결함: tail_dropout_ratio" in text) == (409, True)
+    assert archetypes.get(store, "Blues_EoB_Vocal").goldens == []
 
 
 def test_archetypes_page_without_candidate_groups_is_unchanged(app):

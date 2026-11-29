@@ -31,6 +31,8 @@ CONSUMED = "consumed.json"
 NORMAL_SET = "normal_set.json"
 HALVES = ("calibration", "scoring")
 PROXY_FILE = "verify/proxy.json"  # store.root 아래(집계만)
+# 결함 종류 → 그 결함을 결함 검사 선(`qtech.FAIL_LINE`)에서 잡아야 하는 지표
+LINE_METRIC = {"alias": "asr_db", "ring": "ring_peak_db", "gate": "tail_dropout_ratio"}
 QTECH_SAMPLE = "qtech_sample.json"  # state 디렉터리 아래
 
 
@@ -178,7 +180,11 @@ def run_defects(
 
 
 def defect_rates(store: Store, out_dir: Path) -> dict | None:
-    """읽기 시점 회귀율: Q_tech(변형) < Q_tech(원본)(엄격)인 비율. 현재 Q_tech 조정으로 계산."""
+    """읽기 시점 회귀율: Q_tech(변형) < Q_tech(원본)(엄격)인 비율. 현재 Q_tech 조정으로 계산.
+
+    선 기준(`line_*`): 종류별 강도 0·1·2에서 그 종류의 지표가 결함 검사 선 이상인 비율과,
+    원본이 선에 걸린 개수(정상 오검출). 분모는 잰 프로파일(n_profiles − n_missing)이다.
+    """
     saved_path = Path(out_dir) / NORMAL_SET
     if not saved_path.exists():
         return None
@@ -186,13 +192,17 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
     cal = pipeline.qtech_calibration(store)
     results = Store(root=Path(out_dir))
     hits: dict[str, list[bool]] = {k: [] for k in ("alias", "ring", "gate")}
+    line: dict[str, list[bool]] = {v.name: [] for v in defects.VARIANTS}
     kinds = {v.name: v.kind for v in defects.VARIANTS}
     present = [pid for pid in saved["profile_ids"] if results.has_result(pid)]
+    base_flagged = 0
     for pid in present:
         r = results.load_scalars(pid)
         q0 = qtech.score(r["base"], cal).log_q
+        base_flagged += bool(qtech.defects(r["base"]))
         for name, kind in kinds.items():
             hits[kind].append(qtech.score(r["variants"][name], cal).log_q < q0)
+            line[name].append(LINE_METRIC[kind] in qtech.defects(r["variants"][name]))
     flat = [h for hs in hits.values() for h in hs]
     profiles = pipeline.list_profiles(store)
 
@@ -207,6 +217,8 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
         "n_variants": len(defects.VARIANTS),
         "n_missing": len(saved["profile_ids"]) - len(present),
         "half": saved["half"],
+        **{f"line_{k}": [rate(line[n]) for n, kind in kinds.items() if kind == k] for k in hits},
+        "line_base_flagged": base_flagged,
     }
 
 

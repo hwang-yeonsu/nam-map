@@ -2,6 +2,7 @@
 
 import json
 
+import numpy as np
 import pytest
 from fixtures import a2_dict, write_nam
 from pipeline_fixtures import (
@@ -12,8 +13,9 @@ from pipeline_fixtures import (
     write_gate0_thresholds,
 )
 
-from nam_map import defects, gate0, measure, pipeline, runner, verify
+from nam_map import defects, gate0, measure, pipeline, qtech, runner, verify
 from nam_map.nam_file import read_nam
+from nam_map.store import Store, write_json_atomic
 
 
 def _scoring_amp(entries):
@@ -159,6 +161,9 @@ def test_defects_normal_set_is_scoring_half_gate0_pass(calibrated, tmp_path):
         "n_variants": len(defects.VARIANTS),
         "n_missing": 0,
         "half": "scoring",
+        # 가짜 측정은 원본·변형 모두 선 아래다(선 기준 검출은 아래 테스트가 본다)
+        **{f"line_{k}": [0.0, 0.0, 0.0] for k in kind},
+        "line_base_flagged": 0,
     }
     assert verify.defect_rates(store, out) == rates  # 읽기 시점 재계산도 같은 값
 
@@ -181,6 +186,60 @@ def test_defect_rates_missing_results_counted(calibrated, tmp_path):
     victim.unlink()
     r = verify.defect_rates(store, out)
     assert r["n_missing"] == 1 and r["half"] == "calibration"
+
+
+def _write_defect_results(out, rows):
+    """`run_defects`가 남기는 모양 그대로: 고정된 정상 세트 + 프로파일별 원본·변형 원시 지표."""
+    write_json_atomic(out / verify.NORMAL_SET, {"half": "scoring", "profile_ids": sorted(rows)})
+    for pid, (base, variants) in rows.items():
+        Store(root=out).save_result(pid, {"base": base, "variants": variants}, {})
+
+
+def _line_rows(entries):
+    """프로파일 둘: 선 바로 아래·같음·위를 강도 0·1·2에 놓은 것과, 원본이 선에 걸린 것."""
+    line = qtech.FAIL_LINE
+    clean = {**dict.fromkeys(qtech.METRICS, 0.0), **{k: v - 1.0 for k, v in line.items()}}
+    a, b = (e.profile_id for e in _scoring_amp(entries)[:2])
+    edge, plain = {}, {}
+    for v in defects.VARIANTS:
+        m = verify.LINE_METRIC[v.kind]
+        at = (float(np.nextafter(line[m], -np.inf)), line[m], line[m] + 1.0)[v.strength]
+        edge[v.name] = {**clean, m: at}
+        # 대상이 아닌 지표가 선을 넘어도 그 종류의 검출로 세지 않는다
+        other = next(k for k in line if k != m)
+        plain[v.name] = {**clean, other: line[other]}
+    return {a: (clean, edge), b: ({**clean, "ring_peak_db": line["ring_peak_db"]}, plain)}
+
+
+def test_defect_rates_line_detection_per_kind_and_strength(calibrated, tmp_path):
+    store, entries = calibrated
+    rows = _line_rows(entries)
+    _write_defect_results(tmp_path / "d", rows)
+    r = verify.defect_rates(store, tmp_path / "d")
+    assert verify.LINE_METRIC == {
+        "alias": "asr_db",
+        "ring": "ring_peak_db",
+        "gate": "tail_dropout_ratio",
+    }
+    for kind, m in verify.LINE_METRIC.items():
+        want = [
+            sum(v[f"{kind}_{s}"][m] >= qtech.FAIL_LINE[m] for _, v in rows.values()) / len(rows)
+            for s in range(3)
+        ]
+        assert want == [0.0, 0.5, 0.5]  # 한 프로파일만 선 같음·위에서 걸린다
+        assert r[f"line_{kind}"] == want
+    assert r["line_base_flagged"] == sum(bool(qtech.defects(b)) for b, _ in rows.values()) == 1
+    assert (r["n_profiles"], r["n_missing"]) == (len(rows), 0)
+
+
+def test_defect_rates_line_numbers_when_every_result_is_missing(calibrated, tmp_path):
+    store, entries = calibrated
+    ids = sorted(e.profile_id for e in _scoring_amp(entries)[:2])
+    write_json_atomic(tmp_path / "d" / verify.NORMAL_SET, {"half": "scoring", "profile_ids": ids})
+    r = verify.defect_rates(store, tmp_path / "d")
+    assert (r["n_missing"], r["line_base_flagged"]) == (len(ids), 0)
+    for kind in verify.LINE_METRIC:
+        assert [x != x for x in r[f"line_{kind}"]] == [True] * 3  # 잰 것이 없으면 NaN
 
 
 def test_defect_rates_absent_when_not_run(calibrated, tmp_path):

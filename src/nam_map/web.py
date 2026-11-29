@@ -14,6 +14,7 @@
 /archetypes는 `state/golden_candidates.json`이 있으면 전체 목록 위에 아키타입별 후보 묶음을 그린다:
 `{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`. 묶음은 듣기 편하게 미리 추린
 후보일 뿐이고, 골든은 사람이 듣고 지정한다. 없는 아키타입·라이브러리 밖 프로파일이 있으면 409다.
+결함 검사에 걸린 후보는 그 줄에 걸린 지표만 보이고 지정 버튼이 없다.
 """
 
 import html
@@ -257,6 +258,11 @@ def _gear(meta: dict) -> str:
     return f' <small class="gear">{_e(label)}</small>' if label else ""
 
 
+def _defect_note(metrics: tuple[str, ...]) -> str:
+    """결함 검사에 걸린 지표 표시. 걸린 것이 없으면 빈 문자열."""
+    return f"결함: {', '.join(metrics)}" if metrics else ""
+
+
 def _audio(src: str) -> str:
     return f'<audio controls preload="none" src="{_e(src)}"></audio>'
 
@@ -389,15 +395,18 @@ class App:
         profiles = pipeline.list_profiles(self.store)
         judg = pipeline.gate0_judgments(self.store, profiles)
         scores = pipeline.qtech_scores(self.store, profiles)
+        defects = pipeline.qtech_defects(self.store, profiles)
         rows = []
         for p in profiles:
             verdict = judg[p.profile_id].verdict if p.profile_id in judg else ""
             status = "needs_review" if verdict == "needs_review" else p.admission.status.value
             qt = scores.get(p.profile_id, {}).get(pipeline.RANK_MV)
+            # 결함 캡처는 포함 상태지만 추천·골든에서 빠진다 — 사유 칸에 걸린 지표를 보인다
+            reason = p.admission.reason or _defect_note(defects.get(p.profile_id, ()))
             row = (
                 f'<tr data-status="{status}"><td>{_e(p.path.parent.name)}/{_e(p.path.name)}'
                 f"{_gear(p.metadata)}</td>"
-                f"<td>{_e(status)}</td><td>{_e(p.admission.reason or '')}</td>"
+                f"<td>{_e(status)}</td><td>{_e(reason)}</td>"
                 f"<td>{_e(p.label or '')}</td><td>{_e(verdict)}</td>"
                 f"<td>{'' if qt is None else f'{qt.q:.1f}'}</td></tr>"
             )
@@ -445,7 +454,9 @@ class App:
     def archetypes_page(self, q: dict) -> bytes:
         clip = self._clip(q)
         lb = recommend.load_library(self.store, self.w)
-        meta = {p.profile_id: p.metadata for p in pipeline.list_profiles(self.store)}
+        profiles = pipeline.list_profiles(self.store)
+        meta = {p.profile_id: p.metadata for p in profiles}
+        defects = {k: v for k, v in pipeline.qtech_defects(self.store, profiles).items() if v}
         opts = "".join(f"<option>{_e(a.name)}</option>" for a in archetypes.load(self.store))
         arch = "".join(
             f'<li><a href="{_e(_with_di("/recommend?archetype=" + quote(a.name, safe=""), clip))}">'
@@ -457,8 +468,9 @@ class App:
 
         def row(pid: str, text: str, pick: str) -> str:
             """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
+            note = f"Q_tech {lb.q[pos[pid]]:.1f}" if pid in pos else _e(_defect_note(defects[pid]))
             return (
-                f'<li><span class="desc">{text}{_gear(meta[pid])} Q_tech {lb.q[pos[pid]]:.1f}'
+                f'<li><span class="desc">{text}{_gear(meta[pid])} {note}'
                 f"</span> {_audio(_with_di('/audio/' + pid, clip))}{pick}</li>"
             )
 
@@ -478,7 +490,12 @@ class App:
         for name, group in _GOLDEN_GROUPS.validate_python(raw or {}).items():
             if name not in goldens:
                 raise ValueError(f"{GOLDEN_GROUPS}.json의 아키타입이 없다: {name}")
-            missing = [c.profile_id[:12] for c in group.candidates if c.profile_id not in pos]
+            # 결함 캡처는 라이브러리 밖이지만 줄에 사유를 보인다 — 화면 전체를 막지 않는다
+            missing = [
+                c.profile_id[:12]
+                for c in group.candidates
+                if c.profile_id not in pos and c.profile_id not in defects
+            ]
             if missing:
                 raise ValueError(f"{GOLDEN_GROUPS}.json의 프로파일이 라이브러리에 없다: {missing}")
             hidden = f'<input type="hidden" name="archetype" value="{_e(name)}">'
@@ -488,6 +505,8 @@ class App:
                     _e(c.label),
                     " 골든으로 지정됨"
                     if c.profile_id in goldens[name]
+                    else ""
+                    if c.profile_id in defects
                     else form(c.profile_id, hidden),
                 )
                 for c in group.candidates
