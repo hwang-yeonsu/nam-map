@@ -150,6 +150,18 @@ def _pct(x: float | None) -> str:
     return "—" if x is None or x != x else f"{100 * x:.1f}%"
 
 
+def _line_evidence(r: dict) -> str:
+    """결함 검사 선 기준: 종류별 강도 0·1·2 검출률과 원본이 선에 걸린 개수 — 집계만."""
+    kinds = ", ".join(
+        f"{name} {' / '.join(_pct(x) for x in r[f'line_{k}'])}"
+        for k, name in (("alias", "에일리어싱"), ("ring", "링잉"), ("gate", "게이트"))
+    )
+    return (
+        f"결함 검사 선 기준 검출률(강도 약 / 중 / 강): {kinds}; "
+        f"원본이 선에 걸린 것 {r['line_base_flagged']}/{r['n_profiles'] - r['n_missing']}개"
+    )
+
+
 def _row1(d: dict) -> Row:
     r = d["defects"]
     title = "Q_tech 자동 회귀 ≥ 95%"
@@ -178,8 +190,38 @@ def _row1(d: dict) -> Row:
             ),
             "무력화 검출 테스트: 지표 하나를 상수로 바꾸면 그 결함 회귀율 < 95%"
             "(tests/test_measure.py)",
-            "이 회귀는 '코드가 결함에 반응한다'를 보일 뿐, Q_tech 타당성은 "
-            "청취 Spearman(행 2)으로만 보인다",
+            "이 회귀는 '코드가 결함에 반응한다'를 보일 뿐이다. 캡처를 거르는 판정은 "
+            "결함 검사(행 2)가 한다",
+        ],
+    )
+
+
+def _row2(d: dict) -> Row:
+    """결함 검사: 선 기준 수치만 싣는다. 합격선이 정해지지 않아 통과·미통과를 매기지 않는다."""
+    r = d["defects"]
+    title = "결함 검사: 선 기준 검출률(합격선 미정)"
+    if r is None:
+        return Row(2, title, USER, ["결함 회귀 미실행(`nam-map defects run`)"])
+    scoring = r["half"] == "scoring"
+    return Row(
+        2,
+        title,
+        USER,
+        [
+            f"{'채점용' if scoring else '조정용'} 앰프 전용 Gate 0 pass {r['n_profiles']}개"
+            f"({r['n_tones']}톤), 누락 {r['n_missing']} — 거르는 판정은 엔진이 한다(청취 없음)",
+            _line_evidence(r),
+            *(
+                [
+                    "선을 채점용 절반의 캡처로 정했다 — 이 절반에서 '강' 100%는 당연한 결과다. "
+                    "표본 밖 수치는 조정용 절반(`defects run --half calibration`)으로 잰다"
+                ]
+                if scoring
+                else []
+            ),
+            "합격선은 정해지지 않았다 — 통과·미통과를 매기지 않고 수치만 싣는다",
+            "선 경계(바로 아래·같음·위)와 추천·골든 제외 테스트"
+            "(tests/test_qtech.py, tests/test_recommend.py, tests/test_archetypes.py)",
         ],
     )
 
@@ -285,17 +327,7 @@ def rows(d: dict) -> list[Row]:
     user = USER
     return [
         _row1(d),
-        Row(
-            2,
-            "Q_tech 청취 Spearman ≥ 0.6",
-            user,
-            [
-                "표본(5분위 × 3) 생성·Spearman 계산 경로는 테스트로 확인",
-                f"사용자 결과: {lis['qtech_spearman']}"
-                if lis["qtech_spearman"] is not None
-                else "사용자 결과: 없음",
-            ],
-        ),
+        _row2(d),
         Row(3, "Gate 0 채점(실제 50개 ≥ 98%, 앰프 전용 오탈락 ≤ 5%)", user, _row3(d)),
         Row(
             4,

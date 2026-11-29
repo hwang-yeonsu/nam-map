@@ -145,6 +145,13 @@ def by_name(entries: list[Entry]) -> dict[str, Entry]:
     return {e.spec.name: e for e in entries}
 
 
+def set_qtech_raw(store: Store, profile_id: str, mv: str = "1.0", **over: float) -> None:
+    """저장된 측정값에서 한 서브모델의 Q_tech 원시 지표만 덮어쓴다(결함 캡처를 만들 때 쓴다)."""
+    scalars, arrays = store.load_result(profile_id)
+    scalars["submodels"][mv]["qtech"].update(over)
+    store.save_result(profile_id, scalars, arrays)
+
+
 # ---- 결함 회귀용 가짜 측정(워커에서 실행되므로 최상위 함수) ----
 
 FAKE_BASE = qtech_raw(0)

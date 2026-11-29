@@ -27,10 +27,10 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 �
 |---|---|
 | 라이브러리 평가(증분) | `uv run nam-map evaluate local/t3k/neural-models-t3k` |
 | 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate` |
-| 결함 회귀 | `defects run` |
+| 결함 회귀(결함 검사의 검증) | `defects run` |
 | 추천 | `recommend <아키타입>` |
 | 골든 지정 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`. `local/state/golden_candidates.json`(`{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`)이 있으면 /archetypes 화면이 전체 목록 위에 아키타입별 후보 묶음을 보여 준다 — 묶음은 미리 추린 후보일 뿐이고 지정은 사람이 듣고 한다 |
-| 검증 | `verify hidden` · `verify proxy` · `verify blind-make --method …` · `verify spearman --sample` |
+| 검증 | `verify hidden` · `verify proxy` · `verify blind-make --method …` |
 | 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8765/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report` |
 | TONE3000 | `t3k search --query … --archetype … --candidates <file>` → **사용자 승인** → `t3k approve --candidates <file>` → `t3k download --candidates <file>` |
@@ -38,7 +38,8 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 �
 ## 3. 규칙
 
 - `recommend`가 종료 코드 3이면 그 아키타입에 골든이 없다. 추천을 지어내지 말고 "골든 캡처 지정 필요"를 그대로 전하고, `serve`의 /archetypes 화면에서 기준 IR로 듣고 지정하도록 안내한다.
-- 골든 지정·블라인드 청취·Q_tech 청취 순위·Gate 0 확인 필요 결정은 **사람이 듣고** 한다. 에이전트가 대신 답하지 않는다.
+- 골든 지정·블라인드 청취·Gate 0 확인 필요 결정은 **사람이 듣고** 한다. 에이전트가 대신 답하지 않는다.
+- 결함 검사는 엔진이 한다(청취 없음). 측정값이 선 이상인 캡처는 추천 대상에서 빠지고 골든으로 지정할 수 없다. 지정이 거부되면 오류에 나온 지표 이름을 그대로 전한다.
 - 다운로드: `t3k approve --candidates <file>`은 사용자가 후보 목록을 직접 확인한 뒤, 사용자가 실행하거나 명시적으로 허락했을 때만 한다. 승인 없이 `t3k download`를 부르지 않는다(엔진도 막는다). 후보는 아키타입당 최대 20개.
 - 한 화면의 재생은 모두 그 화면에서 고른 DI 클립 하나로 한다(블라인드의 X와 보기도 같은 클립). 블라인드 시행을 만든 뒤 기록된 클립의 내용이 바뀌면 그 클립은 재생을 거부한다. 새로 넣은 클립은 쓸 수 있다.
 - 기준 IR이 설정되지 않았으면 청취 관련 명령은 에러다. 아무 IR로나 대신하지 않는다. 기준 IR 1순위인 69Mars412 GRN은 톤 82871의 710732다(#23 — TONE3000 공개 톤 페이지의 모델 ID 기준이며, 파일 바이트 대조는 못 했다).

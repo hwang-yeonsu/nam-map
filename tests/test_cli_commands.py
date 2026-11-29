@@ -113,6 +113,27 @@ def test_verify_proxy_and_hidden(lib, capsys, monkeypatch):
     assert json.loads(out)["high_dim"]["verification"]["status"] == "미검증(사용자 필요)"
 
 
+def test_verify_spearman_is_no_longer_a_command(lib, capsys):
+    _, _, root, _ = lib
+    for extra in (["spearman"], ["hidden", "--sample"], ["hidden", "--ranks", "1,2"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main([*root, "verify", *extra])
+        assert e.value.code == 2
+
+
+def test_commands_work_with_an_old_qtech_spearman_record_and_keep_it(lib, capsys, tmp_path):
+    store, _, root, ir_dir = lib
+    old = {"kind": "qtech_spearman", "rho": 0.4, "n": 15, "ir_sha256": "a" * 64}
+    store.write_state("listening", [old])
+    out = tmp_path / "r.md"
+    ir = ["--ir-dir", str(ir_dir)]
+    assert _run(capsys, [*root, "report", "--out", str(out), *ir])[0] == 0
+    rows = re.findall(r"^\| (\d+) \| ", out.read_text(), flags=re.M)
+    assert rows == [str(i) for i in range(1, 17)]
+    assert _run(capsys, [*root, "verify", "hidden", *ir])[0] == 0
+    assert store.read_state("listening") == [old]
+
+
 def test_state_dir_option_separates_state(lib, capsys, tmp_path):
     store, _, root, _ = lib
     smoke = tmp_path / "smoke-state"

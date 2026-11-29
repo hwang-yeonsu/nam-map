@@ -12,6 +12,7 @@ from pipeline_fixtures import (
     by_name,
     gate0_raw,
     qtech_raw,
+    set_qtech_raw,
     write_gate0_thresholds,
 )
 
@@ -348,6 +349,32 @@ def test_qtech_scores_reject_stale_calibration_after_gate0_change(tmp_path):
     write_gate0_thresholds(store, theta_slope=-25.0)
     with pytest.raises(ValueError, match="qtech calibrate"):
         pipeline.qtech_scores(store, pipeline.list_profiles(store))
+
+
+def test_qtech_defects_cover_gate0_pass_and_read_the_rank_submodel(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)  # Q_tech 조정 없이도 된다(선은 상수다)
+    profiles = pipeline.list_profiles(store)
+    j = pipeline.gate0_judgments(store, profiles)
+    passed = sorted(pid for pid, d in j.items() if d.verdict == "pass")
+    hit, lite_only = passed[0], passed[1]
+    review = by_name(entries)["cal-near"].profile_id
+    line = qtech.FAIL_LINE
+    set_qtech_raw(store, hit, asr_db=line["asr_db"], tail_dropout_ratio=line["tail_dropout_ratio"])
+    set_qtech_raw(store, lite_only, mv="0.5", ring_peak_db=line["ring_peak_db"])  # 순위 기준 밖
+    set_qtech_raw(store, review, asr_db=line["asr_db"])  # Gate 0 pass가 아니면 대상이 아니다
+    assert pipeline.qtech_defects(store, profiles) == {
+        **dict.fromkeys(passed, ()),
+        hit: ("asr_db", "tail_dropout_ratio"),
+    }
+
+
+def test_qtech_defects_of_an_empty_library_and_without_gate0_calibration(tmp_path):
+    store, _ = build_library(tmp_path, specs=[])
+    with pytest.raises(ValueError, match="gate0 calibrate"):
+        pipeline.qtech_defects(store, pipeline.list_profiles(store))
+    write_gate0_thresholds(store)
+    assert pipeline.qtech_defects(store, pipeline.list_profiles(store)) == {}
 
 
 def test_profiles_status_counts(tmp_path):

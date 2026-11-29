@@ -132,7 +132,59 @@ def _full_rates():
         "n_variants": 9,
         "n_missing": 0,
         "half": "scoring",
+        "line_alias": [0.0, 0.5, 1.0],
+        "line_ring": [0.25, 1.0, 1.0],
+        "line_gate": [0.0, 0.0, 1.0],
+        "line_base_flagged": 0,
     }
+
+
+def test_report_prints_line_based_detection_and_flagged_originals(built, monkeypatch):
+    store, _, tmp = built
+    rates = {**_full_rates(), "n_missing": 1, "line_base_flagged": 2}
+    monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
+    md = report.render(report.collect(store, W, tmp / "defects"))
+    section = md.split("### 2.")[1].split("### 3.")[0]  # 결함 검사 행의 증거다
+    kinds = ", ".join(
+        f"{name} " + " / ".join(f"{100 * x:.1f}%" for x in rates[f"line_{k}"])
+        for k, name in (("alias", "에일리어싱"), ("ring", "링잉"), ("gate", "게이트"))
+    )
+    measured = rates["n_profiles"] - rates["n_missing"]
+    want = (
+        f"- 결함 검사 선 기준 검출률(강도 약 / 중 / 강): {kinds}; "
+        f"원본이 선에 걸린 것 {rates['line_base_flagged']}/{measured}개"
+    )
+    assert [x for x in section.splitlines() if x.startswith("- 결함 검사 선 기준")] == [want]
+    assert md.count(want) == 1
+
+
+IN_SAMPLE = "선을 채점용 절반의 캡처로 정했다"
+
+
+@pytest.mark.parametrize(
+    ("override", "in_sample_notes"),
+    [
+        ({}, 1),  # 선을 정한 절반으로 잰 수치다 — 그 사실을 적는다
+        ({"half": "calibration"}, 0),  # 선을 정하지 않은 절반: 표본 밖 수치
+        ({"line_gate": [1.0, 1.0, 0.5]}, 1),  # 검출률이 낮아도 미통과로 매기지 않는다(합격선 미정)
+        (None, 0),  # 결함 주입 결과가 없다
+    ],
+)
+def test_row2_defect_check_reports_numbers_without_a_pass_claim(
+    built, monkeypatch, override, in_sample_notes
+):
+    store, _, tmp = built
+    rates = None if override is None else {**_full_rates(), **override}
+    monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
+    md = report.render(report.collect(store, W, tmp / "defects"))
+    # 합격선을 사용자가 정하지 않았다: 엔진이 통과·미통과를 매기지 않는다
+    assert dict(_rows(md))[2] == "미검증(사용자 필요)"
+    assert [x for x in md.splitlines() if x.startswith("| 2 |")] == [
+        "| 2 | 결함 검사: 선 기준 검출률(합격선 미정) | 미검증(사용자 필요) |"
+    ]
+    section = md.split("### 2.")[1].split("### 3.")[0]
+    assert section.count(IN_SAMPLE) == in_sample_notes
+    assert section.count("결함 회귀 미실행") == (1 if override is None else 0)
 
 
 def test_row12_follows_smoke_recommend_exit(built):

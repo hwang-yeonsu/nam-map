@@ -1,8 +1,6 @@
 import hashlib
 import threading
-from collections import Counter
 
-import numpy as np
 import pytest
 
 from nam_map.listening import (
@@ -10,9 +8,7 @@ from nam_map.listening import (
     append_listening,
     grade_blind,
     make_blind_trials,
-    qtech_listening_sample,
     recommendation_verdict,
-    spearman,
 )
 from nam_map.models import VerificationStatus
 from nam_map.store import Store
@@ -169,79 +165,6 @@ def test_grade_answer_not_among_options_errors():
     answers[4] = ts.trials[4].golden
     with pytest.raises(ValueError, match="보기"):
         grade_blind(ts, answers)
-
-
-# --- Spearman ---
-
-
-def test_spearman_matches_formula_without_ties():
-    a, b = [1.0, 2.0, 3.0, 4.0, 5.0], [2.0, 1.0, 4.0, 3.0, 5.0]
-    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
-    n = len(a)
-    expected = 1 - 6 * float(np.sum((ra - rb) ** 2)) / (n * (n**2 - 1))
-    assert spearman(a, b) == pytest.approx(expected)
-
-
-def test_spearman_is_rank_based():
-    a = [0.1, 0.5, 0.2, 0.9]
-    assert spearman(a, list(np.exp(a))) == pytest.approx(1.0)
-    assert spearman(a, [-x for x in a]) == pytest.approx(-1.0)
-
-
-@pytest.mark.parametrize(
-    ("a", "b"),
-    [
-        ([], []),
-        ([1.0], [1.0]),
-        ([1.0, 2.0], [1.0, 2.0, 3.0]),
-        ([1.0, 1.0, 1.0], [1.0, 2.0, 3.0]),
-        ([1.0, float("nan"), 3.0], [1.0, 2.0, 3.0]),
-    ],
-    ids=["empty", "single", "length-mismatch", "constant", "nan"],
-)
-def test_spearman_invalid_input_errors(a, b):
-    with pytest.raises(ValueError):
-        spearman(a, b)
-
-
-# --- Q_tech 청취 표본 ---
-
-
-def _qtech(n: int, seed: int = 0) -> dict[str, float]:
-    rng = np.random.default_rng(seed)
-    return {h(i): float(v) for i, v in enumerate(rng.uniform(0, 100, n))}
-
-
-def _quintile_of(q: dict[str, float]) -> dict[str, int]:
-    order = sorted(q, key=lambda p: (q[p], p))
-    return {p: k for k, chunk in enumerate(np.array_split(order, 5)) for p in chunk}
-
-
-@pytest.mark.parametrize("n", [15, 23, 100])
-def test_qtech_sample_takes_three_per_quintile(n):
-    q = _qtech(n)
-    sample = qtech_listening_sample(q, seed=1)
-    quint = _quintile_of(q)
-    assert len(sample) == 15 and len(set(sample)) == 15
-    assert Counter(quint[p] for p in sample) == {k: 3 for k in range(5)}
-
-
-def test_qtech_sample_seed_reproducible():
-    q = _qtech(40)
-    assert qtech_listening_sample(q, seed=2) == qtech_listening_sample(q, seed=2)
-    assert qtech_listening_sample(q, seed=2) != qtech_listening_sample(q, seed=3)
-
-
-def test_qtech_sample_too_few_profiles_errors():
-    with pytest.raises(ValueError, match="15"):
-        qtech_listening_sample(_qtech(14), seed=0)
-
-
-def test_qtech_sample_non_finite_errors():
-    q = _qtech(20)
-    q[h(0)] = float("nan")
-    with pytest.raises(ValueError, match="유한"):
-        qtech_listening_sample(q, seed=0)
 
 
 # --- 추천 합격 판정 ---

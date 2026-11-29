@@ -100,11 +100,17 @@ def edit(store: Store, name: str, description: str) -> None:
 def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0) -> None:
     a = get(store, name)
     _, ir_sha = render.reference_ir(store)
-    j = pipeline.gate0_judgments(store, pipeline.list_profiles(store)).get(profile_id)
+    profiles = pipeline.list_profiles(store)
+    j = pipeline.gate0_judgments(store, profiles).get(profile_id)
     if j is None or j.verdict != "pass":
         raise ValueError(
             f"골든은 포함·측정된 앰프 전용 Gate 0 pass 프로파일이어야 한다: {profile_id} "
             f"(현재 {'측정 없음·제외' if j is None else j.verdict})"
+        )
+    bad = pipeline.qtech_defects(store, profiles)[profile_id]
+    if bad:
+        raise ValueError(
+            f"골든은 결함 검사를 통과한 프로파일이어야 한다: {profile_id} (결함: {', '.join(bad)})"
         )
     if profile_id in {g.profile_id for g in a.goldens}:
         raise ValueError(f"이미 {name}의 골든이다: {profile_id}")

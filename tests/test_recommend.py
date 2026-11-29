@@ -3,9 +3,15 @@
 import numpy as np
 import pytest
 import soundfile as sf
-from pipeline_fixtures import build_library, by_name, features_raw, write_gate0_thresholds
+from pipeline_fixtures import (
+    build_library,
+    by_name,
+    features_raw,
+    set_qtech_raw,
+    write_gate0_thresholds,
+)
 
-from nam_map import archetypes, dsp, pipeline, recommend, render
+from nam_map import archetypes, dsp, pipeline, qtech, recommend, render
 from nam_map.models import VerificationStatus
 
 W = np.linspace(0.1, 1.0, dsp.N_ERB)
@@ -37,6 +43,21 @@ def test_library_is_gate0_pass_amp_with_features(lib):
         e = next(e for e in entries if e.profile_id == pid)
         np.testing.assert_array_equal(lb.high[i], features_raw(e.spec, e.index)["high_dim"])
         np.testing.assert_array_equal(lb.base[i], features_raw(e.spec, e.index)["baseline"])
+
+
+def test_library_leaves_out_defect_captures_but_keeps_their_score(tmp_path):
+    store, _ = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    passed = _pass_ids(store)
+    bad = passed[3]
+    set_qtech_raw(store, bad, ring_peak_db=qtech.FAIL_LINE["ring_peak_db"])
+    lb = recommend.load_library(store, W)
+    assert lb.ids == [p for p in passed if p != bad]
+    assert (len(lb.high), len(lb.base), len(lb.q)) == (len(passed) - 1,) * 3
+    assert _pass_ids(store) == passed  # 점수 계산 대상은 그대로다
+    with pytest.raises(ValueError, match="결함 검사 통과"):
+        lb.index([bad])
 
 
 def test_no_golden_raises_golden_required(lib):

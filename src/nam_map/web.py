@@ -1,7 +1,7 @@
 """로컬 HTML 화면(계획 3.9). 표준 라이브러리 `http.server`, 127.0.0.1에만 바인드한다.
 
 페이지: 안내(/guide — 전체 흐름·용어), 순위표(/), Gate 0 확인(/gate0), 골든 지정(/archetypes),
-추천(/recommend), 블라인드 시행(/blind), Q_tech 청취 순위(/qtech).
+추천(/recommend), 블라인드 시행(/blind).
 모든 재생은 `render.render`를 거치고
 청취 기록에 기준 IR·DI sha256이 남는다. 기준 IR·DI가 없으면 재생은 409 에러다.
 듣는 DI 클립은 페이지마다 고르고(`?di=<이름>`), 그 페이지의 모든 재생에 같은 클립을 쓴다.
@@ -14,6 +14,7 @@
 /archetypes는 `state/golden_candidates.json`이 있으면 전체 목록 위에 아키타입별 후보 묶음을 그린다:
 `{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`. 묶음은 듣기 편하게 미리 추린
 후보일 뿐이고, 골든은 사람이 듣고 지정한다. 없는 아키타입·라이브러리 밖 프로파일이 있으면 409다.
+결함 검사에 걸린 후보는 그 줄에 걸린 지표만 보이고 지정 버튼이 없다.
 """
 
 import html
@@ -38,7 +39,6 @@ NAV = (
     ("/archetypes", "아키타입·골든"),
     ("/blind?method=baseline", "블라인드 · 기준선"),
     ("/blind?method=high_dim", "블라인드 · 고차원"),
-    ("/qtech", "Q_tech 청취"),
 )
 GOLDEN_GROUPS = "golden_candidates"  # state 파일 이름
 REF_DIR = "gate0_reference"
@@ -57,7 +57,6 @@ REVIEW_HELP = (
     "<dt>캐비넷 포함(cab)</dt><dd>캐비넷 있음. 대상에서 뺀다.</dd></dl>"
     '<p class="note">기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 캐비넷일 가능성이 크다.</p>'
 )
-QTECH_RHO_MIN = 0.6  # 스펙의 Q_tech 청취 합격선
 # 안내(/guide)의 흐름: (이름, 누가, 무엇을 하는지, 왜 하는지, 그 단계의 화면). 명령어는 싣지 않는다.
 # 수치는 엔진 상수에서 가져온다
 GUIDE_STEPS = (
@@ -93,12 +92,11 @@ GUIDE_STEPS = (
         "/gate0",
     ),
     (
-        "Q_tech 청취",
-        "사람",
-        f"품질 점수가 고르게 다른 캡처 {5 * listening.SAMPLE_PER_QUINTILE}개를 듣고 "
-        "좋은 순서를 매긴다.",
-        "엔진의 품질 점수가 귀로 듣는 것과 맞는지 확인한다. 추천 순위에는 영향이 없다.",
-        "/qtech",
+        "결함 검사",
+        "엔진",
+        "심하게 망가진 캡처를 측정값으로 걸러 낸다.",
+        "일부러 심어 본 가장 강한 결함만큼 나쁜 캡처는 추천에서 뺀다. 귀로 들을 필요가 없다.",
+        None,
     ),
     (
         "골든 지정",
@@ -145,7 +143,11 @@ GUIDE_TERMS = (
     ("기준 IR", "듣는 화면의 모든 재생에 한 번 거는 캐비넷 하나."),
     ("DI 클립", "재생에 쓰는 기타 연주 녹음. 화면마다 고를 수 있다."),
     ("Gate 0", "캡처에 캐비넷이 들었는지 가르는 판정."),
-    ("Q_tech", "캡처의 기술 결함을 0~100으로 매긴 참고 점수. 추천 순위에는 쓰지 않는다."),
+    (
+        "Q_tech",
+        "캡처의 기술 결함을 잰 값. 심하게 나쁜 캡처는 추천에서 빠진다. "
+        "0~100 점수는 참고로만 보여 준다.",
+    ),
     ("아키타입", "목표로 삼는 톤의 이름표(예: 80년대 하드록 크런치)."),
     ("골든", "아키타입의 기준으로, 사람이 듣고 지정한 앰프 전용 캡처."),
     ("방식", "거리를 재는 두 방법(기준선·고차원). 추천마다 방식별 검증 상태가 함께 나온다."),
@@ -184,8 +186,8 @@ _STYLE = (
     "color:var(--on-accent)}"
     "button[value=cab]{background:transparent;border:2px dashed var(--accent);"
     "color:var(--accent)}"
-    "select,input[type=number]{padding:5px 8px;border:1px solid var(--line);border-radius:6px;"
-    "background:var(--card)}input[type=number]{width:5em}"
+    "select{padding:5px 8px;border:1px solid var(--line);border-radius:6px;"
+    "background:var(--card)}"
     ":focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
     ".note{color:var(--muted);font-size:.92rem}"
     # 기준 예시: 앰프마다 카드 하나, 카드 안의 두 칸은 subgrid로 옆 카드와 줄을 맞춘다
@@ -257,6 +259,11 @@ def _gear(meta: dict) -> str:
     return f' <small class="gear">{_e(label)}</small>' if label else ""
 
 
+def _defect_note(metrics: tuple[str, ...]) -> str:
+    """결함 검사에 걸린 지표 표시. 걸린 것이 없으면 빈 문자열."""
+    return f"결함: {', '.join(metrics)}" if metrics else ""
+
+
 def _audio(src: str) -> str:
     return f'<audio controls preload="none" src="{_e(src)}"></audio>'
 
@@ -314,10 +321,10 @@ def _hidden_di(clip: str | None) -> str:
     return "" if clip is None else f'<input type="hidden" name="di" value="{_e(clip)}">'
 
 
-def _picker(store: Store, clip: str | None, keep: dict[str, str] | None = None) -> str:
+def _picker(store: Store, clip: str | None, keep: dict[str, str]) -> str:
     """DI 클립 고르기. 한 페이지의 재생은 모두 고른 클립 하나로 한다(블라인드 X와 보기도 같은 클립).
 
-    `keep`이 None이면 이미 있는 폼 안에 넣는다. 그 폼을 GET으로 다시 보내 입력한 값을 지킨다.
+    `keep`은 클립을 바꿔도 지킬 그 페이지의 쿼리 값이다.
     """
     default = render.default_di_name(store)
     unset = '<option value="" selected>(기본 클립 미설정)</option>' if clip is None else ""
@@ -327,8 +334,6 @@ def _picker(store: Store, clip: str | None, keep: dict[str, str] | None = None) 
         for n in render.di_clips(store)
     )
     select = f'<label>DI 클립 <select name="di">{opts}</select></label>'
-    if keep is None:
-        return f'<p>{select} <button formmethod="get" formnovalidate>클립 적용</button></p>'
     hidden = "".join(
         f'<input type="hidden" name="{_e(k)}" value="{_e(v)}">' for k, v in keep.items()
     )
@@ -358,18 +363,18 @@ class App:
         config = self.store.read_state("config") or {}
         # 평가나 Gate 0 조정 전에는 셀 것이 없다. 그 밖의 에러(깨진 상태 파일)는 덮지 않는다
         if "library_dir" not in config or self.store.read_calibration("gate0") is None:
-            review = "아직 없음"
+            review = defects = "아직 없음"
         else:
-            judg = pipeline.gate0_judgments(self.store, pipeline.list_profiles(self.store))
+            profiles = pipeline.list_profiles(self.store)
+            judg = pipeline.gate0_judgments(self.store, profiles)
             review = f"확인 필요 {sum(d.verdict == 'needs_review' for d in judg.values())}개"
-        rho = verify.listening_summary(self.store)["qtech_spearman"]
+            bad = pipeline.qtech_defects(self.store, profiles)
+            defects = f"결함 {sum(map(bool, bad.values()))}개"
         goldens = [len(a.goldens) for a in archetypes.load(self.store)]
         paired = sum(n for n in goldens if n >= 2)  # 자동 검증은 이런 아키타입의 골든만 센다
         status = {
             "Gate 0 확인": review,
-            "Q_tech 청취": "아직 없음"
-            if rho is None
-            else f"ρ = {rho:.3f} (합격선 {QTECH_RHO_MIN})",
+            "결함 검사": defects,
             "골든 지정": f"골든 {sum(goldens)}개 · 2개 이상인 아키타입에 {paired}개",
         }
         steps = "".join(
@@ -389,15 +394,18 @@ class App:
         profiles = pipeline.list_profiles(self.store)
         judg = pipeline.gate0_judgments(self.store, profiles)
         scores = pipeline.qtech_scores(self.store, profiles)
+        defects = pipeline.qtech_defects(self.store, profiles)
         rows = []
         for p in profiles:
             verdict = judg[p.profile_id].verdict if p.profile_id in judg else ""
             status = "needs_review" if verdict == "needs_review" else p.admission.status.value
             qt = scores.get(p.profile_id, {}).get(pipeline.RANK_MV)
+            # 결함 캡처는 포함 상태지만 추천·골든에서 빠진다 — 사유 칸에 걸린 지표를 보인다
+            reason = p.admission.reason or _defect_note(defects.get(p.profile_id, ()))
             row = (
                 f'<tr data-status="{status}"><td>{_e(p.path.parent.name)}/{_e(p.path.name)}'
                 f"{_gear(p.metadata)}</td>"
-                f"<td>{_e(status)}</td><td>{_e(p.admission.reason or '')}</td>"
+                f"<td>{_e(status)}</td><td>{_e(reason)}</td>"
                 f"<td>{_e(p.label or '')}</td><td>{_e(verdict)}</td>"
                 f"<td>{'' if qt is None else f'{qt.q:.1f}'}</td></tr>"
             )
@@ -445,7 +453,9 @@ class App:
     def archetypes_page(self, q: dict) -> bytes:
         clip = self._clip(q)
         lb = recommend.load_library(self.store, self.w)
-        meta = {p.profile_id: p.metadata for p in pipeline.list_profiles(self.store)}
+        profiles = pipeline.list_profiles(self.store)
+        meta = {p.profile_id: p.metadata for p in profiles}
+        defects = {k: v for k, v in pipeline.qtech_defects(self.store, profiles).items() if v}
         opts = "".join(f"<option>{_e(a.name)}</option>" for a in archetypes.load(self.store))
         arch = "".join(
             f'<li><a href="{_e(_with_di("/recommend?archetype=" + quote(a.name, safe=""), clip))}">'
@@ -457,8 +467,9 @@ class App:
 
         def row(pid: str, text: str, pick: str) -> str:
             """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
+            note = f"Q_tech {lb.q[pos[pid]]:.1f}" if pid in pos else _e(_defect_note(defects[pid]))
             return (
-                f'<li><span class="desc">{text}{_gear(meta[pid])} Q_tech {lb.q[pos[pid]]:.1f}'
+                f'<li><span class="desc">{text}{_gear(meta[pid])} {note}'
                 f"</span> {_audio(_with_di('/audio/' + pid, clip))}{pick}</li>"
             )
 
@@ -478,7 +489,12 @@ class App:
         for name, group in _GOLDEN_GROUPS.validate_python(raw or {}).items():
             if name not in goldens:
                 raise ValueError(f"{GOLDEN_GROUPS}.json의 아키타입이 없다: {name}")
-            missing = [c.profile_id[:12] for c in group.candidates if c.profile_id not in pos]
+            # 결함 캡처는 라이브러리 밖이지만 줄에 사유를 보인다 — 화면 전체를 막지 않는다
+            missing = [
+                c.profile_id[:12]
+                for c in group.candidates
+                if c.profile_id not in pos and c.profile_id not in defects
+            ]
             if missing:
                 raise ValueError(f"{GOLDEN_GROUPS}.json의 프로파일이 라이브러리에 없다: {missing}")
             hidden = f'<input type="hidden" name="archetype" value="{_e(name)}">'
@@ -488,6 +504,8 @@ class App:
                     _e(c.label),
                     " 골든으로 지정됨"
                     if c.profile_id in goldens[name]
+                    else ""
+                    if c.profile_id in defects
                     else form(c.profile_id, hidden),
                 )
                 for c in group.candidates
@@ -575,38 +593,6 @@ class App:
         nxt = _with_di(f"/blind?method={quote(method, safe='')}", clip)
         return _page("저장", f'<a href="{_e(nxt)}">다음 시행</a>', clip)
 
-    # ---- Q_tech 청취 ----
-
-    def qtech(self, q: dict) -> bytes:
-        clip = self._clip(q)
-        sample = verify.load_qtech_sample(self.store)
-        # 클립을 바꾸면 같은 폼을 GET으로 다시 보내므로, 입력하던 순위를 그 자리에 되살린다
-        typed = q.get("rank") or [""] * len(sample)
-        if len(typed) != len(sample):
-            msg = f"rank는 {len(sample)}칸이어야 한다: {len(typed)}칸"
-            raise HttpError(HTTPStatus.BAD_REQUEST, msg)
-        items = "".join(
-            f'<li><span class="desc">보기 {k + 1}</span> '
-            f"{_audio(_with_di(f'/qtech-audio?index={k}', clip))} <label>순위 "
-            f'<input type="number" name="rank" min="1" max="{len(sample)}" required '
-            f'value="{_e(typed[k])}"></label></li>'
-            for k in range(len(sample))
-        )
-        body = (  # Enter는 첫 제출 버튼을 누른다 — 순위 제출을 클립 적용보다 앞에 둔다
-            f"{IR_NOTE}"
-            "<p>기술적 품질이 좋은 순서로 1부터 순위를 매긴다(1 = 최고). DI 클립은 아래에서 바꾼다"
-            "(입력한 순위는 남는다).</p>"
-            f'<form method="post" action="/qtech"><ol class="rows">{items}</ol>'
-            "<button>제출</button>"
-            f"{_picker(self.store, clip)}</form>"
-        )
-        return _page("Q_tech 청취 순위", body, clip)
-
-    def qtech_post(self, form: dict) -> bytes:
-        clip = self._clip(form)  # 저장하기 전에 확인한다
-        rho = verify.qtech_spearman(self.store, [int(r) for r in form.get("rank", [])])
-        return _page("Spearman", f"<p>ρ = {rho:.3f}</p>", clip)
-
     # ---- 오디오 ----
 
     def _wav(self, pid: str, clip: str | None) -> bytes:
@@ -634,11 +620,6 @@ class App:
         if _one(q, "option") == "golden":
             return self._wav(t.golden, clip)
         return self._wav(_pick(t.options, _int(q, "option")), clip)
-
-    def qtech_audio(self, q: dict) -> bytes:
-        verify.require_qtech_sample_input(self.store)
-        pid = _pick(verify.load_qtech_sample(self.store), _int(q, "index"))
-        return self._wav(pid, self._clip(q))
 
     def gate0_ref_audio(self, q: dict) -> bytes:
         """기준 예시 재생. 파일은 폴더 목록에서 번호로만 찾는다(요청 값을 경로에 잇지 않는다)."""
@@ -704,16 +685,13 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
         "/archetypes": app.archetypes_page,
         "/recommend": app.recommend_page,
         "/blind": app.blind,
-        "/qtech": app.qtech,
         "/blind-audio": app.blind_audio,
-        "/qtech-audio": app.qtech_audio,
         "/gate0-ref-audio": app.gate0_ref_audio,
     }
     posts: dict[str, Callable[[dict], bytes]] = {
         "/gate0/decide": app.gate0_decide,
         "/golden": app.golden,
         "/blind": app.blind_post,
-        "/qtech": app.qtech_post,
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -743,11 +721,11 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
             if not self._trusted():
                 return self._send(403, "text/plain; charset=utf-8", b"forbidden")
             u = urlsplit(self.path)
-            q = parse_qs(u.query, keep_blank_values=True)  # /qtech가 빈 순위 칸의 자리를 지킨다
+            q = parse_qs(u.query)
             if u.path.startswith("/audio/"):
                 pid = u.path.removeprefix("/audio/")
                 self._dispatch(lambda: app.audio(pid, q), "audio/wav")
-            elif u.path in ("/blind-audio", "/qtech-audio", "/gate0-ref-audio"):
+            elif u.path in ("/blind-audio", "/gate0-ref-audio"):
                 self._dispatch(lambda: gets[u.path](q), "audio/wav")
             elif u.path in gets:
                 self._dispatch(lambda: gets[u.path](q), "text/html; charset=utf-8")

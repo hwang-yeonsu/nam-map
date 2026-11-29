@@ -275,3 +275,49 @@ def test_d_dyn_worse_with_tail_dropout():
     base = _raw(tail_dropout_ratio=qtech.tail_dropout_ratio(y, notes))
     bad = _raw(tail_dropout_ratio=qtech.tail_dropout_ratio(g, notes))
     assert qtech.score(bad, cal).components["d_dyn"] < qtech.score(base, cal).components["d_dyn"]
+
+
+# ---- 결함 검사 ----
+
+
+def _clean(**over) -> dict[str, float]:
+    """선이 있는 지표가 모두 선보다 1만큼 아래인 원시 지표."""
+    return _raw(**{**{k: v - 1.0 for k, v in qtech.FAIL_LINE.items()}, **over})
+
+
+def test_fail_line_constants_pinned():
+    assert qtech.FAIL_LINE == {
+        "asr_db": -23.668,
+        "ring_peak_db": 5.965,
+        "tail_dropout_ratio": 0.377,
+    }
+
+
+@pytest.mark.parametrize("metric", list(qtech.FAIL_LINE))
+def test_defects_flags_a_metric_at_or_above_its_line(metric):
+    line = qtech.FAIL_LINE[metric]
+    assert qtech.defects(_clean(**{metric: float(np.nextafter(line, -np.inf))})) == ()
+    assert qtech.defects(_clean(**{metric: line})) == (metric,)
+    assert qtech.defects(_clean(**{metric: float(np.nextafter(line, np.inf))})) == (metric,)
+
+
+def test_defects_lists_every_flagged_metric_in_metrics_order():
+    raw = _clean(**dict(reversed(qtech.FAIL_LINE.items())))  # 넣는 순서는 결과와 상관없다
+    assert qtech.defects(raw) == tuple(k for k in qtech.METRICS if k in qtech.FAIL_LINE)
+
+
+def test_defects_ignores_metrics_without_a_line():
+    no_line = [k for k in qtech.METRICS if k not in qtech.FAIL_LINE]
+    assert no_line == ["silence_rms_dbfs", "dc_db", "mono_violation_rate"]
+    assert qtech.defects(_clean(**dict.fromkeys(no_line, 1e9))) == ()
+
+
+@pytest.mark.parametrize("metric", list(qtech.FAIL_LINE))
+def test_defects_rejects_a_missing_or_non_finite_metric(metric):
+    missing = {k: v for k, v in _clean().items() if k != metric}
+    with pytest.raises(ValueError, match=metric):
+        qtech.defects(missing)
+    with pytest.raises(ValueError, match=metric):
+        qtech.defects(_clean(**{metric: float("nan")}))  # NaN은 선과 비교하면 통과로 샌다
+    with pytest.raises(ValueError):
+        qtech.defects({})

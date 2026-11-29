@@ -50,6 +50,14 @@ IQR_FLOOR = {
     "tail_dropout_ratio": 0.01,
 }
 
+# 결함 검사 선: 고정된 가장 강한 결함 주입(alias_2·ring_2·gate_2)이 채점용 절반의 캡처 29개에 낸
+# 지표값의 최솟값(2026-11-29 실측, 소수 셋째 자리에서 내림 — 올리면 그 캡처가 선 아래로 빠진다).
+# 그 29개에서는 가장 강한 주입이 100% 걸리고 원본은 0개 걸린다(선을 정한 표본이라 당연하다).
+# 선을 정하지 않은 조정용 절반 217개에서는 가장 강한 주입의 97.7%·93.5%·99.1%
+# (에일리어싱·링잉·끊김)가 걸리고 원본은 4개 걸린다. 합격선은 정해지지 않았다(사용자 확인 필요).
+# silence_rms_dbfs·dc_db·mono_violation_rate는 대응하는 결함 주입이 없어 선을 두지 않는다.
+FAIL_LINE = {"asr_db": -23.668, "ring_peak_db": 5.965, "tail_dropout_ratio": 0.377}
+
 ASR_FLOOR_DB = -150.0  # float 연산 잔차 아래 바닥
 LEVEL_FLOOR = 1e-7  # −140 dBFS, 24-bit 바닥 아래. RMS·DC·포락선 dB 바닥
 RING_BAND_HZ = (8000.0, 12000.0)
@@ -134,6 +142,14 @@ def score(raw: Mapping[str, float], cal: Calibration) -> QtechScore:
         components={c: math.exp(v) for c, v in comp_log.items()},
         sigmas={k: math.exp(v) for k, v in logs.items()},
     )
+
+
+def defects(raw: Mapping[str, float]) -> tuple[str, ...]:
+    """원시 지표가 결함 검사 선 이상인 지표 이름(METRICS 순서). 빈 튜플이면 통과."""
+    for k in FAIL_LINE:
+        if k not in raw or not math.isfinite(raw[k]):
+            raise ValueError(f"defects: 지표 {k}가 없거나 유한하지 않다")
+    return tuple(k for k in METRICS if k in FAIL_LINE and raw[k] >= FAIL_LINE[k])
 
 
 # ---- 원시 지표 ----

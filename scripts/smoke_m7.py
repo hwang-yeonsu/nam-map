@@ -4,7 +4,7 @@
   공유하지만 조정은 결정적이라 같은 값을 다시 쓴다. Gate 0 채점은 리허설(조정용 절반)만 한다.
 - 아키타입은 대리 아키타입(같은 gear_make+gear_model ≥ 3)으로 채운다.
 - 렌더·서버는 코드로 합성한 DI와 로컬 IR 710732로 돌린다 — "스모크 — 기준 IR 아님".
-- 블라인드·Spearman 답은 기계가 넣은 값이다(명령 동작 확인용, 청취 결과 아님).
+- 블라인드 답은 기계가 넣은 값이다(명령 동작 확인용, 청취 결과 아님).
 결과(종료 코드 집계)는 `local/verify/smoke.json`.
 
     uv run python scripts/smoke_m7.py
@@ -92,9 +92,6 @@ def main() -> int:
         ts = verify.load_blind(store, method)
         answers = ",".join(t.options[0] for t in ts.trials)
         run("verify blind-grade", "verify", "blind-grade", "--method", method, "--answers", answers)
-    run("verify spearman --sample", "verify", "spearman", "--sample")
-    ranks = ",".join(str(r) for r in range(1, 16))
-    run("verify spearman --ranks", "verify", "spearman", "--ranks", ranks)
     run("label", "label", lb.ids[0], "amp")
     judg = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
     review = next(p for p, d in judg.items() if d.verdict == "needs_review")
@@ -104,7 +101,7 @@ def main() -> int:
     server = web.make_server(store, w, port=0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://{web.HOST}:{server.server_address[1]}"
-    for path in ("/", "/gate0", "/archetypes", "/recommend?archetype=proxy_00", "/qtech"):
+    for path in ("/", "/gate0", "/archetypes", "/recommend?archetype=proxy_00"):
         with urllib.request.urlopen(base + path) as r:
             codes[f"serve {path}"] = 0 if r.status == 200 else r.status
     with urllib.request.urlopen(f"{base}/audio/{lb.ids[0]}") as r:

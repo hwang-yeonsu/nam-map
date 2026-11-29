@@ -1,4 +1,4 @@
-"""로컬 화면(계획 3.9): 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천·블라인드·Q_tech 청취."""
+"""로컬 화면(계획 3.9): 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천·블라인드."""
 
 import hashlib
 import http.client
@@ -14,10 +14,10 @@ import pyloudnorm as pyln
 import pytest
 import soundfile as sf
 from fixtures import a2_dict, write_nam
-from pipeline_fixtures import build_library, by_name, write_gate0_thresholds
+from pipeline_fixtures import build_library, by_name, set_qtech_raw, write_gate0_thresholds
 from scipy.signal import fftconvolve
 
-from nam_map import archetypes, pipeline, recommend, render, runner, verify, web
+from nam_map import archetypes, pipeline, qtech, recommend, render, runner, verify, web
 from nam_map.nam_file import read_nam
 from nam_map.store import Store
 
@@ -99,6 +99,32 @@ def test_index_lists_every_profile_with_status(app):
     assert html.count('data-status="excluded"') == sum(
         p.admission.status.value == "excluded" for p in profiles
     )
+
+
+def test_index_shows_why_a_defect_capture_is_left_out(app):
+    store, entries, base, _ = app
+    bad = recommend.load_library(store, W).ids[0]
+    line = qtech.FAIL_LINE
+    set_qtech_raw(store, bad, asr_db=line["asr_db"], ring_peak_db=line["ring_peak_db"])
+    html = _get(base + "/")[2].decode()
+    reasons = dict(
+        re.findall(
+            r'<tr data-status="[^"]*"><td>([^<]*) <small[^>]*>[^<]*</small></td>'
+            r"<td>[^<]*</td><td>([^<]*)</td>",
+            html,
+        )
+    )
+    want = {f"{e.spec.tone}/{e.path.name}": "" for e in entries}
+    want.update(
+        {
+            f"{e.spec.tone}/{e.path.name}": reason
+            for e, reason in (
+                (by_name(entries)["pedal"], "gear_type=pedal"),
+                (next(e for e in entries if e.profile_id == bad), "결함: asr_db, ring_peak_db"),
+            )
+        }
+    )
+    assert reasons == want
 
 
 def test_audio_requires_reference_ir(app):
@@ -193,22 +219,18 @@ def test_blind_flow_hides_identity_and_grades(app, monkeypatch):
     assert (g["n_correct"], g["passed"]) == (6, False)
 
 
-def test_qtech_listen_submits_ranks(app, tmp_path):
-    store, entries, base, tmp = app
-    _configure_audio(store, tmp)
-    sample = verify.qtech_sample(store, seed=1)
-    status, _, body = _get(base + "/qtech")
-    assert status == 200 and body.decode().count('name="rank"') == len(sample)
-    ranks = list(range(1, len(sample) + 1))
-    status, _ = _post(base + "/qtech", [("rank", r) for r in ranks])
-    assert status == 200
-    (rec,) = [r for r in store.read_state("listening") if r["kind"] == "qtech_spearman"]
-    assert rec["n"] == len(sample)
-
-
 def test_unknown_path_is_404(app):
     _, _, base, _ = app
     assert _get(base + "/nope")[0] == 404
+
+
+def test_removed_qtech_listening_routes_are_404(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    got = [_get(base + "/qtech")[0], _get(base + "/qtech-audio?index=0")[0]]
+    got.append(_post(base + "/qtech", [("rank", 1)])[0])
+    assert got == [404, 404, 404]
+    assert store.read_state("listening") is None
 
 
 def test_cross_origin_post_and_foreign_host_are_rejected(app):
@@ -257,18 +279,6 @@ def test_blind_audio_is_409_after_reference_ir_changed(app, monkeypatch):
     assert status == 409
     assert "기준 IR" in body.decode()
     assert store.read_state("listening") is None  # 재생 기록도 남지 않았다
-
-
-def test_qtech_audio_is_409_after_reference_ir_changed(app):
-    store, _, base, tmp_path = app
-    _configure_audio(store, tmp_path)
-    verify.qtech_sample(store, seed=1)
-    other = tmp_path / "ir2.wav"
-    sf.write(other, np.r_[0.5, np.zeros(99)].astype(np.float32), 48000)
-    render.set_reference_ir(store, other)
-    status, _, body = _get(f"{base}/qtech-audio?index=0")
-    assert status == 409
-    assert "기준 IR" in body.decode()
 
 
 def test_malformed_content_length_is_400(app):
@@ -411,44 +421,15 @@ def test_blind_audio_refuses_a_recorded_clip_changed_after_the_trials(app, monke
     assert store.read_state("listening") is None
 
 
-def test_qtech_clip_switch_keeps_the_typed_ranks(app):
-    store, _, base, tmp = app
-    _configure_audio(store, tmp)
-    _write_clip(store, "riff")
-    sample = verify.qtech_sample(store, seed=1)
-    typed = [str(len(sample) - k) for k in range(len(sample))]
-    typed[1:4] = ["", "-1", "1.5"]  # 비운 칸·잘못 친 값도 친 그대로 제자리를 지킨다
-    query = urllib.parse.urlencode([("di", "riff"), *[("rank", r) for r in typed]])
-    html = _get(f"{base}/qtech?{query}")[2].decode()
-    assert re.findall(r'name="rank"[^>]*value="([^"]*)"', html) == typed
-    # Enter는 첫 제출 버튼을 누른다 — 순위 제출이 클립 적용보다 앞에 있어야 한다
-    assert html.index("<button>제출</button>") < html.index('formmethod="get"')
-    assert _srcs(html) == [f"/qtech-audio?index={k}&amp;di=riff" for k in range(len(sample))]
-    assert re.findall(r"<button [^>]*formmethod=\"get\"[^>]*>", html) == [
-        '<button formmethod="get" formnovalidate>'
-    ]
-
-
-@pytest.mark.parametrize("ranks", [["1"], ["1"] * 16], ids=["too-few", "too-many"])
-def test_qtech_page_rejects_a_wrong_number_of_typed_ranks(app, ranks):
-    store, _, base, tmp = app
-    _configure_audio(store, tmp)
-    assert len(verify.qtech_sample(store, seed=1)) == 15
-    query = urllib.parse.urlencode([("rank", r) for r in ranks])
-    assert _get(f"{base}/qtech?{query}")[0] == 400
-
-
-@pytest.mark.parametrize("path", ["/gate0/decide", "/golden", "/qtech"])
+@pytest.mark.parametrize("path", ["/gate0/decide", "/golden"])
 def test_post_with_an_unknown_clip_saves_nothing(app, path):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
     pid = by_name(entries)["cal-near"].profile_id
     lb = recommend.load_library(store, W)
-    sample = verify.qtech_sample(store, seed=1)
     forms = {
         "/gate0/decide": {"profile_id": pid, "decision": "pass", "di": "nope"},
         "/golden": {"archetype": "Clean_Glassy_Funk", "profile_id": lb.ids[0], "di": "nope"},
-        "/qtech": [("di", "nope"), *[("rank", r) for r in range(1, len(sample) + 1)]],
     }
     assert _post(base + path, forms[path])[0] == 404
     assert pipeline.gate0_decisions(store) == {}
@@ -502,7 +483,6 @@ NAV_NAMES = [
     ("/archetypes", "아키타입·골든"),
     ("/blind?method=baseline", "블라인드 · 기준선"),
     ("/blind?method=high_dim", "블라인드 · 고차원"),
-    ("/qtech", "Q_tech 청취"),
 ]
 
 
@@ -559,23 +539,19 @@ def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
 def test_list_items_are_rows_on_every_listening_page(app, monkeypatch):
     store, _, base, tmp_path = app
     _make_blind(store, tmp_path, monkeypatch)
-    sample = verify.qtech_sample(store, seed=1)
     pages = {
         page: _get(base + page)[2].decode()
-        for page in ("/gate0", "/archetypes", "/blind?method=baseline", "/qtech")
+        for page in ("/gate0", "/archetypes", "/blind?method=baseline")
     }
     # 어느 청취 화면이든 '소리는 기준 IR을 거친다'는 안내가 한 번, 첫 재생기보다 앞에 나온다
     note = f'<p class="note">{IR_NOTE}</p>'
     assert {page: html.count(note) for page, html in pages.items()} == dict.fromkeys(pages, 1)
-    assert [html.index(note) < html.index("<audio") for html in pages.values()] == [True] * 4
-    # 좁은 폭에서 '순위'와 입력 칸이 따로 줄바꿈되지 않는다
-    assert pages["/qtech"].count('<label>순위 <input type="number"') == len(sample)
+    assert [html.index(note) < html.index("<audio") for html in pages.values()] == [True] * 3
     lists = {page: re.findall(r"<(ul|ol)([^>]*)>", html) for page, html in pages.items()}
     assert lists == {
         "/gate0": [("ul", ' class="rows"')],
         "/archetypes": [("ul", ""), ("ul", ' class="rows"')],  # 아키타입 목록, 후보 행
         "/blind?method=baseline": [("ol", ' class="rows"')],
-        "/qtech": [("ol", ' class="rows"')],
     }
 
 
@@ -645,20 +621,16 @@ def test_pages_show_the_gear_of_every_capture(app, monkeypatch):
     ]
 
 
-def test_blind_and_qtech_pages_show_no_gear(app, monkeypatch):
+def test_blind_page_shows_no_gear(app, monkeypatch):
     store, entries, base, tmp_path = app
     _make_blind(store, tmp_path, monkeypatch)
-    sample = verify.qtech_sample(store, seed=1)
     # 같은 픽스처의 /archetypes에는 장비명이 실제로 나온다 — 아래 단언이 빈말이 아니다
     shown = re.findall(r"Acme \w+", _get(base + "/archetypes")[2].decode())
     assert len(shown) == len(recommend.load_library(store, W).ids)
     blind = _get(base + "/blind?method=baseline")[2].decode()
     assert _texts(blind, "li") == ["보기 A", "보기 B", "보기 C"]
     assert _texts(blind, "p")[-1] == "X"
-    qtech = _get(base + "/qtech")[2].decode()
-    assert _texts(qtech, "li") == [f"보기 {k + 1} 순위" for k in range(len(sample))]
-    for html in (blind, qtech):
-        assert re.findall(r"Acme|<small", html) == []
+    assert re.findall(r"Acme|<small", blind) == []
 
 
 # --- Gate 0 기준 예시 ---
@@ -1004,6 +976,33 @@ def test_archetypes_page_groups_candidates_by_archetype_from_the_state_file(app)
     ]
 
 
+def test_candidate_group_shows_a_defect_capture_with_its_reason_and_no_button(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    ok, bad = recommend.load_library(store, W).ids[:2]
+    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    candidates = [{"profile_id": ok, "label": "ok"}, {"profile_id": bad, "label": "bad"}]
+    store.write_state(
+        "golden_candidates", {"Blues_EoB_Vocal": {"rule": "r", "candidates": candidates}}
+    )
+    status, _, body = _get(base + "/archetypes")
+    assert status == 200  # 결함 후보 하나 때문에 화면 전체가 막히지 않는다
+    blues, full = (section for _, section in _group_sections(body.decode()))
+    rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
+    assert [
+        ("Q_tech " in r, "결함: tail_dropout_ratio" in r, "<button>골든 지정</button>" in r)
+        for r in rows
+    ] == [(True, False, True), (False, True, False)]
+    assert _srcs(blues) == [f"/audio/{pid}?di=di" for pid in (ok, bad)]  # 결함 캡처도 들어 본다
+    lb = recommend.load_library(store, W)
+    assert bad not in lb.ids
+    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in lb.ids]  # 전체 목록에는 없다
+    # 폼을 직접 보내도 골든이 되지 않는다
+    status, text = _post(base + "/golden", {"archetype": "Blues_EoB_Vocal", "profile_id": bad})
+    assert (status, "결함: tail_dropout_ratio" in text) == (409, True)
+    assert archetypes.get(store, "Blues_EoB_Vocal").goldens == []
+
+
 def test_archetypes_page_without_candidate_groups_is_unchanged(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
@@ -1045,7 +1044,7 @@ GUIDE_STEPS = [  # (이름, 누가)
     ("측정", "엔진"),
     ("기준 잡기", "엔진"),
     ("Gate 0 확인", "사람"),
-    ("Q_tech 청취", "사람"),
+    ("결함 검사", "엔진"),
     ("골든 지정", "사람"),
     ("자동 검증", "엔진"),
     ("블라인드 청취", "사람"),
@@ -1054,7 +1053,6 @@ GUIDE_STEPS = [  # (이름, 누가)
 GUIDE_LINKS = {  # 화면이 있는 단계만 이름이 링크다
     "측정": "/",
     "Gate 0 확인": "/gate0",
-    "Q_tech 청취": "/qtech",
     "골든 지정": "/archetypes",
     "추천": "/archetypes",
 }
@@ -1103,7 +1101,7 @@ def test_guide_page_renders_on_an_empty_root(tmp_path):
     assert [(_texts(li, "b")[0], _texts(li, "small")[0]) for li in steps] == GUIDE_STEPS
     assert _status(steps) == {
         "Gate 0 확인": "아직 없음",
-        "Q_tech 청취": "아직 없음",
+        "결함 검사": "아직 없음",
         "골든 지정": "골든 0개 · 2개 이상인 아키타입에 0개",
     }
     assert _texts(html, "dt") == GUIDE_TERMS
@@ -1112,6 +1110,12 @@ def test_guide_page_renders_on_an_empty_root(tmp_path):
     # 추천은 닮은 정도만 잰다 — 어느 쪽이 더 좋은 소리인지는 가리지 않는다
     why = {_texts(li, "b")[0]: re.findall(r'<div class="why">(.*?)</div>', li)[0] for li in steps}
     assert ("평균" in why["골든 지정"], "닮은 정도만" in why["추천"]) == (True, True)
+    # 결함 검사는 엔진이 측정값으로 한다 — 귀로 들을 필요가 없다는 것을 그 줄이 말한다
+    what = {_texts(li, "b")[0]: re.findall(r"<div>(.*?)</div>", li)[0] for li in steps}
+    assert ("측정값" in what["결함 검사"], "귀로 들을 필요가 없다" in why["결함 검사"]) == (
+        True,
+        True,
+    )
 
 
 def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
@@ -1137,7 +1141,7 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
     assert len(review) >= 1
     assert _status(steps) == {
         "Gate 0 확인": f"확인 필요 {len(review)}개",
-        "Q_tech 청취": "아직 없음",
+        "결함 검사": "결함 0개",
         "골든 지정": "골든 3개 · 2개 이상인 아키타입에 2개",
     }
     # 한 줄에 한 사실: 긴 문단·표가 없다
@@ -1149,13 +1153,13 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
         re.findall(r"<code>|calibrate|verify|evaluate|set-di|set-reference-ir|nam-map", html) == []
     )
     assert len(_texts(html, "dd")) == len(GUIDE_TERMS)
-    # 순위를 내면 최신 ρ와 합격선이 나온다
-    sample = verify.qtech_sample(store, seed=1)
-    rho = verify.qtech_spearman(store, list(range(1, len(sample) + 1)))
-    after = store.read_state("listening")
-    assert _status(_guide(base)[1])["Q_tech 청취"] == f"ρ = {rho:.3f} (합격선 0.6)"
+    # 선에 걸린 캡처가 생기면 그 개수가 나온다(Gate 0 pass만 센다)
+    bad = [lb.ids[3], lb.ids[4]]
+    for pid in (*bad, review[0]):
+        set_qtech_raw(store, pid, ring_peak_db=qtech.FAIL_LINE["ring_peak_db"])
+    assert _status(_guide(base)[1])["결함 검사"] == f"결함 {len(bad)}개"
     # 안내를 여는 것만으로는 아무 기록도 남지 않는다
-    assert (before, store.read_state("listening")) == (None, after)
+    assert (before, store.read_state("listening")) == (None, None)
 
 
 def test_guide_page_before_gate0_calibration_shows_no_count_but_reports_broken_state(app):
@@ -1164,9 +1168,32 @@ def test_guide_page_before_gate0_calibration_shows_no_count_but_reports_broken_s
     gate0_cal = store.calibration_dir / "gate0.json"
     saved = gate0_cal.read_text()
     gate0_cal.unlink()
-    assert _status(_guide(base)[1])["Gate 0 확인"] == "아직 없음"
+    status = _status(_guide(base)[1])
+    assert (status["Gate 0 확인"], status["결함 검사"]) == ("아직 없음", "아직 없음")
     # 준비는 됐는데 상태 파일이 깨진 것은 '아직 없음'으로 덮지 않는다
     gate0_cal.write_text(saved)
     (store.state_dir / "labels.json").write_text("{not json")
     status, ctype, _ = _get(base + "/guide")
     assert (status, ctype) == (409, "text/plain; charset=utf-8")
+
+
+def test_pages_work_with_an_old_qtech_spearman_record_and_leave_it_alone(app):
+    store, entries, base, tmp_path = app
+    sha = _configure_audio(store, tmp_path)
+    old = {"kind": "qtech_spearman", "rho": 0.4, "n": 15, "ir_sha256": sha}
+    store.write_state("listening", [old])
+    # 없어진 단계가 남긴 표본 파일도 그대로 둔다
+    sample = store.state_dir / "qtech_sample.json"
+    sample.write_text('{"seed": 1, "profile_ids": [], "ir_sha256": "' + sha + '"}')
+    lb = recommend.load_library(store, W)
+    archetypes.set_golden(store, "Blues_EoB_Vocal", lb.ids[0])
+    pages = ("/guide", "/", "/gate0", "/archetypes", "/recommend?archetype=Blues_EoB_Vocal")
+    assert [_get(base + page)[0] for page in pages] == [200] * len(pages)
+    pid = by_name(entries)["cal-near"].profile_id
+    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
+    assert [r["kind"] for r in store.read_state("listening")] == [
+        "qtech_spearman",
+        "gate0_decision",
+    ]
+    assert store.read_state("listening")[0] == old
+    assert sample.is_file()

@@ -393,5 +393,14 @@ def qtech_scores(
     return out
 
 
+def qtech_defects(store: Store, profiles: Sequence[Profile]) -> dict[str, tuple[str, ...]]:
+    """Gate 0 pass 프로파일마다 RANK_MV 서브모델의 결함 지표(빈 튜플이면 통과). 조정과 무관하다."""
+    return {
+        pid: qtech.defects(rank_measurement(store, pid)["qtech"])
+        for pid, d in gate0_judgments(store, profiles).items()
+        if d.verdict == "pass"
+    }
+
+
 def esr_count(profiles: Sequence[Profile]) -> int:
     return sum(p.has_esr for p in profiles)

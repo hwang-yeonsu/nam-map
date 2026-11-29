@@ -1,6 +1,6 @@
-"""Gate 0 1회 채점, 결함 주입 회귀, 숨긴 골든·대리·블라인드·Spearman 상태 배선(계획 3.3~3.7).
+"""Gate 0 1회 채점, 결함 주입 회귀, 숨긴 골든·대리·블라인드 상태 배선(계획 3.3~3.7).
 
-블라인드·Spearman의 순수 계산은 `listening.py`에 있고, 여기서는 상태(state 디렉터리)와 묶는다.
+블라인드의 순수 계산은 `listening.py`에 있고, 여기서는 상태(state 디렉터리)와 묶는다.
 """
 
 import json
@@ -31,7 +31,8 @@ CONSUMED = "consumed.json"
 NORMAL_SET = "normal_set.json"
 HALVES = ("calibration", "scoring")
 PROXY_FILE = "verify/proxy.json"  # store.root 아래(집계만)
-QTECH_SAMPLE = "qtech_sample.json"  # state 디렉터리 아래
+# 결함 종류 → 그 결함을 결함 검사 선(`qtech.FAIL_LINE`)에서 잡아야 하는 지표
+LINE_METRIC = {"alias": "asr_db", "ring": "ring_peak_db", "gate": "tail_dropout_ratio"}
 
 
 # ---- Gate 0 채점 ----
@@ -178,7 +179,11 @@ def run_defects(
 
 
 def defect_rates(store: Store, out_dir: Path) -> dict | None:
-    """읽기 시점 회귀율: Q_tech(변형) < Q_tech(원본)(엄격)인 비율. 현재 Q_tech 조정으로 계산."""
+    """읽기 시점 회귀율: Q_tech(변형) < Q_tech(원본)(엄격)인 비율. 현재 Q_tech 조정으로 계산.
+
+    선 기준(`line_*`): 종류별 강도 0·1·2에서 그 종류의 지표가 결함 검사 선 이상인 비율과,
+    원본이 선에 걸린 개수. 분모는 잰 프로파일(n_profiles − n_missing)이다.
+    """
     saved_path = Path(out_dir) / NORMAL_SET
     if not saved_path.exists():
         return None
@@ -186,13 +191,17 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
     cal = pipeline.qtech_calibration(store)
     results = Store(root=Path(out_dir))
     hits: dict[str, list[bool]] = {k: [] for k in ("alias", "ring", "gate")}
+    line: dict[str, list[bool]] = {v.name: [] for v in defects.VARIANTS}
     kinds = {v.name: v.kind for v in defects.VARIANTS}
     present = [pid for pid in saved["profile_ids"] if results.has_result(pid)]
+    base_flagged = 0
     for pid in present:
         r = results.load_scalars(pid)
         q0 = qtech.score(r["base"], cal).log_q
+        base_flagged += bool(qtech.defects(r["base"]))
         for name, kind in kinds.items():
             hits[kind].append(qtech.score(r["variants"][name], cal).log_q < q0)
+            line[name].append(LINE_METRIC[kind] in qtech.defects(r["variants"][name]))
     flat = [h for hs in hits.values() for h in hs]
     profiles = pipeline.list_profiles(store)
 
@@ -207,6 +216,8 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
         "n_variants": len(defects.VARIANTS),
         "n_missing": len(saved["profile_ids"]) - len(present),
         "half": saved["half"],
+        **{f"line_{k}": [rate(line[n]) for n, kind in kinds.items() if kind == k] for k in hits},
+        "line_base_flagged": base_flagged,
     }
 
 
@@ -359,65 +370,11 @@ def blind_grade(
     return grade
 
 
-# ---- Q_tech 청취 Spearman ----
-
-
-def qtech_sample(store: Store, seed: int) -> list[str]:
-    scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
-    sample = listening.qtech_listening_sample(
-        {p: s[pipeline.RANK_MV].q for p, s in scores.items()}, seed
-    )
-    _, ir_sha = render.reference_ir(store)
-    write_json_atomic(
-        store.state_dir / QTECH_SAMPLE, {"seed": seed, "profile_ids": sample, "ir_sha256": ir_sha}
-    )
-    return sample
-
-
-def _qtech_sample_file(store: Store) -> dict:
-    path = store.state_dir / QTECH_SAMPLE
-    if not path.exists():
-        raise FileNotFoundError("Q_tech 청취 표본 없음 — `nam-map verify spearman --sample` 먼저")
-    return json.loads(path.read_text())
-
-
-def load_qtech_sample(store: Store) -> list[str]:
-    return _qtech_sample_file(store)["profile_ids"]
-
-
-def require_qtech_sample_input(store: Store) -> str:
-    """청취는 표본을 만들 때의 기준 IR로만 한다. 현재 기준 IR sha256을 돌려준다."""
-    _, ir_sha = render.reference_ir(store)
-    if _qtech_sample_file(store).get("ir_sha256") != ir_sha:
-        raise ValueError(
-            "기준 IR이 표본 생성 뒤 바뀌었다(또는 기록이 없다) — "
-            "`verify spearman --sample`을 다시 실행할 것"
-        )
-    return ir_sha
-
-
-def qtech_spearman(store: Store, ranks: Sequence[int]) -> float:
-    """사용자 순위(1 = 최고, 표본 순서) ↔ Q_tech Spearman. 순위는 부호를 뒤집어 방향을 맞춘다."""
-    sample = load_qtech_sample(store)
-    ir_sha = require_qtech_sample_input(store)
-    if sorted(ranks) != list(range(1, len(sample) + 1)):
-        raise ValueError(f"순위는 1~{len(sample)}의 순열이어야 한다: {list(ranks)}")
-    scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
-    q = [scores[p][pipeline.RANK_MV].q for p in sample]
-    rho = listening.spearman(q, [-r for r in ranks])
-    listening.append_listening(
-        store, "qtech_spearman", {"rho": rho, "n": len(sample), "ir_sha256": ir_sha}
-    )
-    return rho
-
-
 def listening_summary(store: Store) -> dict:
     """리포트용 청취 결과 집계(최신)."""
     recs = store.read_state("listening") or []
     blind = {r["method"]: r["n_correct"] for r in recs if r["kind"] == "blind_grade"}
-    rho = [r["rho"] for r in recs if r["kind"] == "qtech_spearman"]
     return {
         "blind_n_correct": blind,
-        "qtech_spearman": rho[-1] if rho else None,
         "gate0_decisions": len(pipeline.gate0_decisions(store)),
     }
