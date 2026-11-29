@@ -39,23 +39,15 @@ REF_LABELS = {"amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp +
 REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
 IR_NOTE = '<p class="note">이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다.</p>'
 REF_NOTES = (
-    "<p>먹먹하게 들리는 것은 의도된 판단 단서다. 풀 리그 캡처가 나쁜 캡처라는 뜻이 아니며, "
-    "기준 IR 없이 그대로 쓰면 정상으로 들린다.</p>"
-    "<p>앰프 전용 원음은 캐비넷이 없어 귀로 판단하기 어려워서, 듣고 판단하는 단계는 기준 IR "
-    "하나로 고정해 듣는다.</p>"
+    '<p class="note">앰프 전용 캡처는 보통의 앰프 소리다. 풀 리그 캡처와 합성은 캐비넷이 두 번 '
+    "걸려 먹먹하다 — 이 먹먹함이 판단 단서다.</p>"
 )
 REVIEW_HELP = (
     "<h2>확인 필요</h2>"
-    "<p>엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 라벨과 측정값이 엇갈리거나 측정값이 경계 "
-    "근처일 때 여기에 온다. 하나씩 듣고 정한다. 정하기 전까지는 점수·순위·추천에서 빠져 있다.</p>"
-    "<dl><dt>앰프 전용(pass)</dt><dd>캐비넷이 들어 있지 않은 앰프 전용 캡처로 정한다. "
-    "점수·순위·추천 대상에 들어간다.</dd>"
-    "<dt>캐비넷 포함(cab)</dt><dd>캐비넷이 이미 들어 있는 풀 리그 캡처로 정한다. "
-    "대상에서 빠진다.</dd></dl>"
-    "<p>버튼을 누르면 바로 저장되고 이 목록에서 사라진다. 판단이 서지 않으면 그대로 둔다.</p>"
-    "<p>기울기는 고역이 떨어지는 정도다. 켑스트럼은 스펙트럼에 주기적으로 생기는 굴곡의 크기로, "
-    "캐비넷의 반사·공진이 있으면 커진다. 기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 "
-    "캐비넷이 들어 있을 가능성이 크다. 둘 다 엔진이 기준 IR을 거치지 않은 원출력에서 잰 값이다.</p>"
+    "<p>엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 듣고 누르면 바로 저장된다.</p>"
+    "<dl><dt>앰프 전용(pass)</dt><dd>캐비넷 없음. 점수·추천 대상에 넣는다.</dd>"
+    "<dt>캐비넷 포함(cab)</dt><dd>캐비넷 있음. 대상에서 뺀다.</dd></dl>"
+    '<p class="note">기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 캐비넷일 가능성이 크다.</p>'
 )
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
@@ -168,7 +160,7 @@ def _ref_section(store: Store, clip: str | None) -> str:
     """/gate0의 기준 예시 구역. 들을 캡처(`amp/`·`amp_cab/`의 `.nam`)가 없으면 빈 문자열.
 
     파일 이름마다 카드 하나를 그린다(같은 이름 = 같은 앰프): 위 칸은 앰프 전용 캡처, 아래 칸은
-    풀 리그 캡처. 안내 표에는 실제로 있는 재생기만 나온다.
+    풀 리그 캡처.
     """
     files, cab_ir = _refs(store)
     if not any(files.values()):
@@ -190,21 +182,7 @@ def _ref_section(store: Store, clip: str | None) -> str:
         f"{cap('amp', name)}{cap('amp_cab', name)}</section>"
         for name in sorted({p.name for paths in files.values() for p in paths})
     )
-    guide = [  # (재생기, 지나는 캐비넷, 들리는 소리, 이 재생기가 있는가)
-        (REF_LABELS["amp"], "기준 IR 한 번", "일반적인 기타 앰프 소리", bool(files["amp"])),
-        (REF_CAB, "다른 캐비넷 IR + 기준 IR", "먹먹함", bool(files["amp"]) and cab_ir is not None),
-        (REF_LABELS["amp_cab"], "캡처에 든 캐비넷 + 기준 IR", "먹먹함", bool(files["amp_cab"])),
-    ]
-    rows = "".join(
-        f"<tr><td>{_e(player)}</td><td>{_e(cabs)}</td><td>{_e(sound)}</td></tr>"
-        for player, cabs, sound, shown in guide
-        if shown
-    )
-    return (
-        "<h2>기준 예시</h2>"
-        f"<table><tr><th>재생기</th><th>지나는 캐비넷</th><th>들리는 소리</th></tr>{rows}</table>"
-        f'{REF_NOTES}<div class="refs">{cards}</div>'
-    )
+    return f'<h2>기준 예시</h2>{REF_NOTES}<div class="refs">{cards}</div>'
 
 
 def _with_di(url: str, clip: str | None) -> str:

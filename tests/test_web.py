@@ -670,43 +670,20 @@ REF_META = {
 }
 REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
 IR_NOTE = "이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다."
-# 재생기 종류 → 안내 표의 한 줄(재생기, 지나는 캐비넷, 들리는 소리)
-REF_ROWS = {
-    "amp": "앰프 전용 캡처 기준 IR 한 번 일반적인 기타 앰프 소리",
-    "cab": f"{REF_CAB} 다른 캐비넷 IR + 기준 IR 먹먹함",
-    "amp_cab": "풀 리그 캡처(Amp + Cab) 캡처에 든 캐비넷 + 기준 IR 먹먹함",
-}
+# 기준 예시 안내 한 줄: 재생기마다 어떻게 들리는지와 그것이 판단 단서라는 것
 REF_NOTES = [
-    "먹먹하게 들리는 것은 의도된 판단 단서다. 풀 리그 캡처가 나쁜 캡처라는 뜻이 아니며, "
-    "기준 IR 없이 그대로 쓰면 정상으로 들린다.",
-    "앰프 전용 원음은 캐비넷이 없어 귀로 판단하기 어려워서, 듣고 판단하는 단계는 기준 IR 하나로 "
-    "고정해 듣는다.",
+    "앰프 전용 캡처는 보통의 앰프 소리다. 풀 리그 캡처와 합성은 캐비넷이 두 번 걸려 먹먹하다 — "
+    "이 먹먹함이 판단 단서다.",
 ]
-# '확인 필요' 설명: 무엇을 확인하는지 → 두 버튼의 뜻 → 저장 방식과 수치 읽는 법
+# '확인 필요' 설명: 무엇을 확인하는지와 저장 방식 → 두 버튼의 뜻 → 수치 읽는 법
 REVIEW_HELP = [
-    "엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 라벨과 측정값이 엇갈리거나 측정값이 경계 "
-    "근처일 때 여기에 온다. 하나씩 듣고 정한다. 정하기 전까지는 점수·순위·추천에서 빠져 있다.",
-    "버튼을 누르면 바로 저장되고 이 목록에서 사라진다. 판단이 서지 않으면 그대로 둔다.",
-    "기울기는 고역이 떨어지는 정도다. 켑스트럼은 스펙트럼에 주기적으로 생기는 굴곡의 크기로, "
-    "캐비넷의 반사·공진이 있으면 커진다. 기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 "
-    "캐비넷이 들어 있을 가능성이 크다. 둘 다 엔진이 기준 IR을 거치지 않은 원출력에서 잰 값이다.",
+    "엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 듣고 누르면 바로 저장된다.",
+    "기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 캐비넷일 가능성이 크다.",
 ]
 REVIEW_BUTTONS = {
-    "앰프 전용(pass)": (
-        "캐비넷이 들어 있지 않은 앰프 전용 캡처로 정한다. 점수·순위·추천 대상에 들어간다."
-    ),
-    "캐비넷 포함(cab)": "캐비넷이 이미 들어 있는 풀 리그 캡처로 정한다. 대상에서 빠진다.",
+    "앰프 전용(pass)": "캐비넷 없음. 점수·추천 대상에 넣는다.",
+    "캐비넷 포함(cab)": "캐비넷 있음. 대상에서 뺀다.",
 }
-
-
-def _guide_rows(kinds, cab_ir):
-    """있는 재생기 종류만 안내 표에 나온다. 하나도 없으면 표가 없다."""
-    shown = [
-        k
-        for k in ("amp", "cab", "amp_cab")
-        if (k in kinds if k != "cab" else "amp" in kinds and cab_ir)
-    ]
-    return ["재생기 지나는 캐비넷 들리는 소리", *[REF_ROWS[k] for k in shown]]
 
 
 def _sha(path):
@@ -812,7 +789,7 @@ def test_gate0_reference_players_come_before_the_review_items(app, kinds, cab_ir
         *[f"/audio/{pid}?di=riff" for pid in review],
     ]
     section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
-    assert _texts(section, "tr") == _guide_rows(kinds, cab_ir)
+    assert (_texts(section, "p"), section.count("<table")) == (REF_NOTES, 0)
 
 
 def test_gate0_reference_section_names_each_example_and_leaves_the_review_list_alone(app):
@@ -826,10 +803,9 @@ def test_gate0_reference_section_names_each_example_and_leaves_the_review_list_a
     # DI 클립 고르기 바로 아래, 확인 필요 항목 위
     assert html.index("클립 적용") < html.index("<h2>기준 예시</h2>") < html.index("<h2>확인 필요")
     section, items = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")
-    # 안내 표 → 먹먹함이 판단 단서라는 것과 기준 IR을 쓰는 이유 → 예시 행
-    assert _texts(section, "tr") == _guide_rows(("amp", "amp_cab"), True)
+    # 안내 한 줄 → 예시 카드
     assert _texts(section, "p") == REF_NOTES
-    assert section.index("</table>") < section.index("<p>") < section.index('<div class="refs">')
+    assert section.index("<p") < section.index('<div class="refs">')
     # 파일 이름마다 카드 하나: 위 칸은 앰프 전용 캡처, 아래 칸은 풀 리그 캡처
     assert _texts(section, "section") == [
         f"a_plexi Marshall Plexi · gain 0.60 앰프 전용 캡처 {REF_CAB} 예시 없음",
