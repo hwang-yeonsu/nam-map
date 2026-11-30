@@ -24,9 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-import numpy as np
-
-from nam_map import archetypes, listening, pipeline, ranking, recommend, render, verify
+from nam_map import archetypes, listening, pipeline, ranking, render
 from nam_map.nam_file import read_nam
 from nam_map.store import Store
 
@@ -159,8 +157,7 @@ _STYLE = (
     ".desc{flex:1 1 240px}.gear{color:var(--muted)}td .gear{display:block}"
     ".play{display:flex;flex-direction:column;font-size:.9rem}"
     "audio{width:280px;max-width:100%;height:36px;vertical-align:middle}"
-    "td audio{width:220px;max-width:none}"
-    "button,select,input{font:inherit;color:inherit}"
+    "button,select{font:inherit;color:inherit}"
     "button{padding:6px 14px;border:1px solid var(--line);border-radius:6px;"
     "background:var(--alt);cursor:pointer}"
     "button:hover{border-color:var(--accent)}"
@@ -290,7 +287,7 @@ def _hidden_di(clip: str | None) -> str:
 
 
 def _picker(store: Store, clip: str | None, keep: dict[str, str]) -> str:
-    """DI 클립 고르기. 한 페이지의 재생은 모두 고른 클립 하나로 한다(블라인드 X와 보기도 같은 클립).
+    """DI 클립 고르기. 한 페이지의 재생은 모두 고른 클립 하나로 한다.
 
     `keep`은 클립을 바꿔도 지킬 그 페이지의 쿼리 값이다.
     """
@@ -310,9 +307,8 @@ def _picker(store: Store, clip: str | None, keep: dict[str, str]) -> str:
 
 
 class App:
-    def __init__(self, store: Store, band_weights: np.ndarray) -> None:
+    def __init__(self, store: Store) -> None:
         self.store = store
-        self.w = np.asarray(band_weights)
 
     # ---- 페이지 ----
 
@@ -419,12 +415,11 @@ class App:
 
     def archetypes_page(self, q: dict) -> bytes:
         clip = self._clip(q)
-        lb = recommend.load_library(self.store, self.w)
         profiles = pipeline.list_profiles(self.store)
+        usable = pipeline.usable_qtech(self.store, profiles)
         meta = {p.profile_id: p.metadata for p in profiles}
         defects = pipeline.qtech_defects(self.store, profiles)
         items = archetypes.load(self.store)
-        pos = {pid: i for i, pid in enumerate(lb.ids)}
         name = (q.get("archetype") or [None])[0]
         if name is not None and name not in {a.name for a in items}:
             raise HttpError(HTTPStatus.NOT_FOUND, f"없는 아키타입: {name}")
@@ -439,7 +434,7 @@ class App:
 
         def row(pid: str, text: str, pick: str, why: str = "") -> str:
             """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
-            note = f"Q_tech {lb.q[pos[pid]]:.1f}" if pid in pos else _e(_defect_note(defects[pid]))
+            note = f"Q_tech {usable[pid]:.1f}" if pid in usable else _e(_defect_note(defects[pid]))
             reason = f' <small class="why">{_e(why)}</small>' if why else ""
             return (
                 f'<li><span class="desc">{text}{_gear(meta[pid])} {note}{reason}'
@@ -493,7 +488,7 @@ class App:
         else:
             opts = "".join(f"<option>{_e(a.name)}</option>" for a in items)
             select = f'<select name="archetype">{opts}</select>'
-            cands = "".join(row(pid, _e(pid[:12]), form(pid, select)) for pid in lb.ids)
+            cands = "".join(row(pid, _e(pid[:12]), form(pid, select)) for pid in usable)
             section = f'<h2>후보</h2><ul class="rows">{cands}</ul>'
 
         def tab(url: str, text: str, current: bool) -> str:
@@ -510,7 +505,7 @@ class App:
                 )
                 for a in items
             ]
-            tabs.append(tab("/archetypes?all=1", f"전체 ({len(lb.ids)})", not on_tab))
+            tabs.append(tab("/archetypes?all=1", f"전체 ({len(usable)})", not on_tab))
             head = f'<p class="tabs">{"".join(tabs)}</p>'
         else:  # 탭이 없을 때만 아키타입 목록을 보인다 — 같은 이름이 두 번 나오지 않게
             ignored = len(ranking.load_tags(self.store))  # 태그는 있는데 쓸 것이 하나도 없다
@@ -539,71 +534,6 @@ class App:
         back = _with_di(f"/archetypes?{tab}", clip)
         return _page("골든 지정됨", f'<a href="{_e(back)}">돌아가기</a>', clip)
 
-    def recommend_page(self, q: dict) -> bytes:
-        name, clip = _one(q, "archetype"), self._clip(q)
-        try:
-            out = recommend.recommend(self.store, name, self.w)
-        except recommend.GoldenRequired as e:
-            raise HttpError(HTTPStatus.CONFLICT, f"{e} — /archetypes에서 골든을 지정할 것") from e
-        meta = {p.profile_id: p.metadata for p in pipeline.list_profiles(self.store)}
-        parts = [
-            _picker(self.store, clip, {"archetype": name}),
-            f"<p>기준 골든(목록에서 제외): {len(out['reference_goldens'])}개</p>",
-        ]
-        for method, res in out["methods"].items():
-            v = res["verification"]
-            rows = "".join(
-                f'<tr data-method="{method}" data-rank="{r.rank}" data-profile="{r.profile_id}">'
-                f"<td>{r.rank}</td><td>{_e(r.profile_id[:12])}{_gear(meta[r.profile_id])}</td>"
-                f"<td>{r.distance:.3f}</td>"
-                f"<td>{_breakdown(r.distance_breakdown)}</td>"
-                f"<td>{r.q_tech:.1f} ({r.q_tech_percentile:.0f}%)</td>"
-                f"<td>{_e(', '.join(f'{b.freq_hz:.0f}Hz Q{b.q:.1f} {b.gain_db:+.1f}dB' for b in r.delta_eq))}</td>"  # noqa: E501
-                f"<td>{_audio(_with_di('/audio/' + r.profile_id, clip))}</td></tr>"
-                for r in res["top5"]
-            )
-            parts.append(
-                f"<h2>{_e(method)} — {_e(v.status.value)}: {_e(v.detail)}</h2><table><tr>"
-                "<th>순위</th><th>프로파일</th><th>거리</th><th>분해</th><th>Q_tech(백분위)</th>"
-                f"<th>ΔEQ</th><th>재생</th></tr>{rows}</table>"
-            )
-        return _page(f"추천: {name}", "".join(parts), clip)
-
-    # ---- 블라인드 ----
-
-    def blind(self, q: dict) -> bytes:
-        method, clip = _one(q, "method"), self._clip(q)
-        verify.load_blind(self.store, method)  # 시행이 없으면 여기서 에러
-        done = verify.blind_answers(self.store, method)
-        if len(done) == listening.N_TRIALS:
-            return _page(f"블라인드 {method}", "<p>10회 완료 — 채점 기록됨</p>", clip)
-        i = len(done)
-        src = f"/blind-audio?method={method}&trial={i}&option="
-        opts = "".join(
-            f'<li><label class="desc"><input type="radio" name="choice" value="{k}" required>'
-            f" 보기 {'ABC'[k]}"
-            f"</label> {_audio(_with_di(f'{src}{k}', clip))}</li>"
-            for k in range(3)
-        )
-        body = (
-            f"{_picker(self.store, clip, {'method': method})}"
-            f"<p>시행 {i + 1}/{listening.N_TRIALS}. 기준 X를 듣고 가장 닮은 보기를 고른다.</p>"
-            f"<p>X {_audio(_with_di(src + 'golden', clip))}</p>"
-            f'<form method="post" action="/blind"><input type="hidden" name="method" '
-            f'value="{_e(method)}"><input type="hidden" name="trial" value="{i}">{_hidden_di(clip)}'
-            f'<ol class="rows">{opts}</ol><button>제출</button></form>'
-        )
-        return _page(f"블라인드 {method}", body, clip)
-
-    def blind_post(self, form: dict) -> bytes:
-        method, clip = _one(form, "method"), self._clip(form)
-        g = verify.blind_answer(self.store, method, _int(form, "trial"), _int(form, "choice"), clip)
-        if g is not None:
-            body = f"<p>{g.n_correct}/{listening.N_TRIALS} — 통과 {g.passed}</p>"
-            return _page("채점", body, clip)
-        nxt = _with_di(f"/blind?method={quote(method, safe='')}", clip)
-        return _page("저장", f'<a href="{_e(nxt)}">다음 시행</a>', clip)
-
     # ---- 오디오 ----
 
     def _wav(self, pid: str, clip: str | None) -> bytes:
@@ -621,16 +551,6 @@ class App:
 
     def audio(self, pid: str, q: dict) -> bytes:
         return self._wav(pid, self._clip(q))
-
-    def blind_audio(self, q: dict) -> bytes:
-        ts = verify.load_blind(self.store, _one(q, "method"))
-        clip = self._clip(q)
-        # 시행 생성 뒤 IR이나 기록된 클립의 내용이 바뀌었으면 재생하지 않는다(기록 = 들은 것)
-        verify.require_trial_inputs(self.store, ts, clip)
-        t = _pick(ts.trials, _int(q, "trial"))
-        if _one(q, "option") == "golden":
-            return self._wav(t.golden, clip)
-        return self._wav(_pick(t.options, _int(q, "option")), clip)
 
     def gate0_ref_audio(self, q: dict) -> bytes:
         """기준 예시 재생. 파일은 폴더 목록에서 번호로만 찾는다(요청 값을 경로에 잇지 않는다)."""
@@ -683,26 +603,18 @@ def _pick(seq, i: int):
     return seq[i]
 
 
-def _breakdown(br: dict[str, float]) -> str:
-    return _e(" ".join(f"{k}={v:.2f}" for k, v in br.items()))
-
-
-def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> ThreadingHTTPServer:
-    app = App(store, band_weights)
+def make_server(store: Store, port: int = 8765) -> ThreadingHTTPServer:
+    app = App(store)
     gets: dict[str, Callable[[dict], bytes]] = {
         "/guide": app.guide,
         "/": app.index,
         "/gate0": app.gate0,
         "/archetypes": app.archetypes_page,
-        "/recommend": app.recommend_page,
-        "/blind": app.blind,
-        "/blind-audio": app.blind_audio,
         "/gate0-ref-audio": app.gate0_ref_audio,
     }
     posts: dict[str, Callable[[dict], bytes]] = {
         "/gate0/decide": app.gate0_decide,
         "/golden": app.golden,
-        "/blind": app.blind_post,
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -719,7 +631,7 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
             except HttpError as e:
                 self._send(e.status, "text/plain; charset=utf-8", str(e).encode())
             except (ValueError, OSError) as e:
-                # 설정 누락(기준 IR·DI·시행 없음)·읽을 수 없는 파일은 409, 입력 오류도 사유를 남긴다
+                # 설정 누락(기준 IR·DI 없음)·읽을 수 없는 파일은 409, 입력 오류도 사유를 남긴다
                 self._send(409, "text/plain; charset=utf-8", str(e).encode())
 
         def _trusted(self) -> bool:
@@ -736,7 +648,7 @@ def make_server(store: Store, band_weights: np.ndarray, port: int = 8765) -> Thr
             if u.path.startswith("/audio/"):
                 pid = u.path.removeprefix("/audio/")
                 self._dispatch(lambda: app.audio(pid, q), "audio/wav")
-            elif u.path in ("/blind-audio", "/gate0-ref-audio"):
+            elif u.path == "/gate0-ref-audio":
                 self._dispatch(lambda: gets[u.path](q), "audio/wav")
             elif u.path in gets:
                 self._dispatch(lambda: gets[u.path](q), "text/html; charset=utf-8")

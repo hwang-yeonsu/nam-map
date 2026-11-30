@@ -1,15 +1,18 @@
-"""`nam-map` 나머지 하위 명령: 상태 명령, 추천 종료 코드 3, 리포트, 검증 배선."""
+"""`nam-map` 나머지 하위 명령: 상태 명령, 추천(요구사항 기준 서열), 리포트."""
 
+import hashlib
 import json
 import re
 
 import numpy as np
 import pytest
 import soundfile as sf
-from pipeline_fixtures import build_library, by_name
+from pipeline_fixtures import build_library, by_name, set_qtech_raw, write_retired_leftovers
 
-from nam_map import archetypes, cli, features, gate0, pipeline, recommend
+from nam_map import archetypes, cli, features, gate0, pipeline, qtech, ranking
 from nam_map.store import Store
+
+BLUES = "Blues_EoB_Vocal"
 
 
 @pytest.fixture
@@ -31,14 +34,84 @@ def _run(capsys, argv):
     return code, out.out, out.err
 
 
-def test_recommend_without_golden_exits_3(lib, capsys):
-    _, _, root, ir_dir = lib
-    code, _, err = _run(capsys, [*root, "recommend", "Clean_Glassy_Funk", "--ir-dir", str(ir_dir)])
-    assert code == cli.EXIT_GOLDEN_REQUIRED == 3
-    assert "골든 캡처 지정 필요: Clean_Glassy_Funk" in err
+def _usable(store):
+    return list(pipeline.usable_qtech(store, pipeline.list_profiles(store)))
 
 
-def test_archetype_commands_and_recommend(lib, capsys, tmp_path):
+def _tag(tier, why="근거"):
+    return {"archetype": BLUES, "tier": tier, "why": why}
+
+
+def test_recommend_prints_the_requirement_ranking_as_json(lib, capsys):
+    store, _, root, ir_dir = lib
+    _run(capsys, [*root, "set-reference-ir", str(ir_dir / pipeline.REFERENCE_TONE / "0.wav")])
+    core, family, bad = _usable(store)[:3]
+    set_qtech_raw(store, bad, ring_peak_db=qtech.FAIL_LINE["ring_peak_db"])
+    archetypes.set_golden(store, BLUES, family)
+    store.write_state(
+        "tags",
+        {
+            family: {"label": "ODS", "tags": [_tag("계열", "Dumble 계보")]},
+            core: {"label": "Twin", "tags": [_tag("핵심")]},
+            bad: {"label": "bad", "tags": [_tag("핵심")]},
+            "f" * 64: {"label": "gone", "tags": [_tag("핵심")]},  # 라이브러리에서 빠진 캡처
+        },
+    )
+    want = ranking.rank(store, BLUES, pipeline.qtech_defects(store, pipeline.list_profiles(store)))
+    rows = [
+        {
+            "rank": r.rank,
+            "profile_id": r.profile_id,
+            "label": r.label,
+            "tier": r.tier,
+            "fit": r.fit,
+            "why": r.why,
+            "defects": list(r.defects),
+            "golden": r.golden,
+        }
+        for r in want.rows
+    ]
+    # 등급 → 점수 순, 골든은 표시일 뿐 목록에 남고, 결함 캡처는 순위 없이 끝이다
+    assert [(r["profile_id"], r["rank"], r["golden"], r["defects"]) for r in rows] == [
+        (core, 1, False, []),
+        (family, 2, True, []),
+        (bad, None, False, ["ring_peak_db"]),
+    ]
+    code, out, _ = _run(capsys, [*root, "recommend", BLUES])
+    assert (code, json.loads(out)) == (
+        0,
+        {"archetype": BLUES, "terms": list(want.terms), "stale": 1, "rows": rows},
+    )
+    for top in (1, 2, len(rows), len(rows) + 1):
+        code, out, _ = _run(capsys, [*root, "recommend", BLUES, "--top", str(top)])
+        got = json.loads(out)
+        assert (code, got["rows"], got["stale"]) == (0, rows[:top], 1)
+
+
+def test_recommend_without_tags_is_an_empty_ranking_and_exits_0(lib, capsys):
+    _, _, root, _ = lib
+    code, out, _ = _run(capsys, [*root, "recommend", BLUES])
+    assert (code, json.loads(out)) == (
+        0,
+        {"archetype": BLUES, "terms": list(ranking.SIGNATURES[BLUES]), "stale": 0, "rows": []},
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["recommend", "No_Such"], "없는 아키타입: 'No_Such'"),
+        (["recommend", BLUES, "--top", "0"], "--top은 1 이상이어야 한다: 0"),
+        (["recommend", BLUES, "--top", "-1"], "--top은 1 이상이어야 한다: -1"),
+    ],
+)
+def test_recommend_rejects_an_unknown_archetype_and_a_top_below_one(lib, capsys, argv, message):
+    _, _, root, _ = lib
+    code, out, err = _run(capsys, [*root, *argv])
+    assert (code, out, message in err) == (cli.EXIT_ERROR, "", True)
+
+
+def test_archetype_commands(lib, capsys, tmp_path):
     store, entries, root, ir_dir = lib
     code, out, _ = _run(capsys, [*root, "archetype", "list"])
     assert code == 0
@@ -48,14 +121,10 @@ def test_archetype_commands_and_recommend(lib, capsys, tmp_path):
     assert archetypes.get(store, "Surf").description == "Showman"
     ir = ir_dir / pipeline.REFERENCE_TONE / "0.wav"
     assert _run(capsys, [*root, "set-reference-ir", str(ir)])[0] == 0
-    lb = recommend.load_library(store, np.ones(32))
-    assert _run(capsys, [*root, "archetype", "golden", "Surf", lb.ids[0]])[0] == 0
-    code, out, _ = _run(capsys, [*root, "recommend", "Surf", "--ir-dir", str(ir_dir)])
-    assert code == 0
-    got = json.loads(out)
-    assert sorted(got["methods"]) == ["baseline", "high_dim"]
-    assert [r["rank"] for r in got["methods"]["high_dim"]["top5"]] == [1, 2, 3, 4, 5]
-    assert _run(capsys, [*root, "archetype", "ungolden", "Surf", lb.ids[0]])[0] == 0
+    pid = _usable(store)[0]
+    assert _run(capsys, [*root, "archetype", "golden", "Surf", pid])[0] == 0
+    assert [g.profile_id for g in archetypes.get(store, "Surf").goldens] == [pid]
+    assert _run(capsys, [*root, "archetype", "ungolden", "Surf", pid])[0] == 0
     assert archetypes.get(store, "Surf").goldens == []
 
 
@@ -110,47 +179,54 @@ def test_features_prints_named_vector(lib, capsys):
 
 
 def test_report_command_writes_markdown(lib, capsys, tmp_path):
-    _, _, root, ir_dir = lib
-    out = tmp_path / "r.md"
-    argv = [*root, "report", "--out", str(out), "--ir-dir", str(ir_dir)]
-    assert _run(capsys, argv)[0] == 0
-    rows = re.findall(r"^\| (\d+) \| ", out.read_text(), flags=re.M)
-    assert rows == [str(i) for i in range(1, 17)]
-
-
-def test_verify_proxy_and_hidden(lib, capsys, monkeypatch):
-    store, _, root, ir_dir = lib
-    monkeypatch.setattr(
-        recommend,
-        "hidden_golden",
-        lambda lb, g: {m: {"trials": 3, "hits": 3, "rate": 1.0} for m in recommend.METHODS},
-    )
-    code, out, _ = _run(capsys, [*root, "verify", "proxy", "--ir-dir", str(ir_dir)])
-    assert code == 0 and json.loads(out)["baseline"]["trials"] == 3
-    code, out, _ = _run(capsys, [*root, "verify", "hidden", "--ir-dir", str(ir_dir)])
-    assert code == 0
-    assert json.loads(out)["high_dim"]["verification"]["status"] == "미검증(사용자 필요)"
-
-
-def test_verify_spearman_is_no_longer_a_command(lib, capsys):
     _, _, root, _ = lib
-    for extra in (["spearman"], ["hidden", "--sample"], ["hidden", "--ranks", "1,2"]):
-        with pytest.raises(SystemExit) as e:
-            cli.main([*root, "verify", *extra])
-        assert e.value.code == 2
-
-
-def test_commands_work_with_an_old_qtech_spearman_record_and_keep_it(lib, capsys, tmp_path):
-    store, _, root, ir_dir = lib
-    old = {"kind": "qtech_spearman", "rho": 0.4, "n": 15, "ir_sha256": "a" * 64}
-    store.write_state("listening", [old])
     out = tmp_path / "r.md"
-    ir = ["--ir-dir", str(ir_dir)]
-    assert _run(capsys, [*root, "report", "--out", str(out), *ir])[0] == 0
+    assert _run(capsys, [*root, "report", "--out", str(out)])[0] == 0
     rows = re.findall(r"^\| (\d+) \| ", out.read_text(), flags=re.M)
     assert rows == [str(i) for i in range(1, 17)]
-    assert _run(capsys, [*root, "verify", "hidden", *ir])[0] == 0
-    assert store.read_state("listening") == [old]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["verify", "hidden"],
+        ["verify", "proxy"],
+        ["verify", "blind-make"],
+        ["verify", "blind-grade"],
+        ["recommend", BLUES, "--ir-dir", "x"],
+        ["report", "--ir-dir", "x"],
+        ["serve", "--ir-dir", "x"],
+    ],
+)
+def test_retired_commands_and_options_are_usage_errors(argv):
+    with pytest.raises(SystemExit) as e:
+        cli.build_parser().parse_args(argv)  # 명령을 실행하지 않고 인자만 읽는다
+    assert e.value.code == 2
+
+
+def test_commands_work_with_leftovers_of_retired_features_and_keep_them(lib, capsys, tmp_path):
+    store, _, root, ir_dir = lib
+    old, files = write_retired_leftovers(store)
+    old = [{"kind": "qtech_spearman", "rho": 0.4, "n": 15, "ir_sha256": "a" * 64}, *old]
+    store.write_state("listening", old)
+    out = tmp_path / "r.md"
+    assert _run(capsys, [*root, "report", "--out", str(out)])[0] == 0
+    rows = re.findall(r"^\| (\d+) \| ", out.read_text(), flags=re.M)
+    assert rows == [str(i) for i in range(1, 17)]
+    assert [
+        _run(capsys, [*root, *argv])[0] for argv in (["recommend", BLUES], ["archetype", "list"])
+    ] == [0, 0]
+    assert store.read_state("listening") == old
+    # 옛 기록이 든 파일에도 새 기록이 덧붙는다
+    ir = ir_dir / pipeline.REFERENCE_TONE / "0.wav"
+    _run(capsys, [*root, "set-reference-ir", str(ir)])
+    j = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
+    pid = next(p for p, d in j.items() if d.verdict == "needs_review")
+    assert _run(capsys, [*root, "gate0", "decide", pid, "--decision", "pass"])[0] == 0
+    sha = hashlib.sha256(ir.read_bytes()).hexdigest()
+    new = {"kind": "gate0_decision", "profile_id": pid, "decision": "pass", "ir_sha256": sha}
+    assert store.read_state("listening") == [*old, new]
+    assert {path: path.read_bytes() for path in files} == files
 
 
 def test_state_dir_option_separates_state(lib, capsys, tmp_path):

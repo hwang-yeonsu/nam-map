@@ -1,8 +1,9 @@
 """1단계 실측 리포트(계획 §0 머지 바 3·4, §5). 집계만 내보낸다 — 모델별 점수·목록·ID 없음.
 
 `collect`는 키 화이트리스트(REPORT_KEYS)만 담고, `render`는 인수 조건 16행마다 상태를 정확히
-하나("통과" / "미통과" / "미검증(사용자 필요)") 붙인다. 사용자 몫이 있는 행은 부분 증거가
-있어도 전체 상태가 "미검증(사용자 필요)"다.
+하나("통과" / "미통과" / "미검증(사용자 필요)" / "폐기(사용자 결정)") 붙인다. 사용자 몫이 있는
+행은 부분 증거가 있어도 전체 상태가 "미검증(사용자 필요)"다. 골든 거리 추천과 그 검증을 다루던
+행(5·6·7·11·12)은 번호와 제목만 남기고 "폐기(사용자 결정)"로 둔다 — 통과도 옛 수치도 아니다.
 """
 
 import datetime
@@ -18,6 +19,11 @@ from nam_map.models import AdmissionStatus, VerificationStatus
 from nam_map.store import Store
 
 PASS, FAIL, USER = (s.value for s in VerificationStatus)
+RETIRED = "폐기(사용자 결정)"
+RETIRED_NOTE = (
+    "2026-11-30 사용자 결정으로 폐기: 추천은 요구사항 기준 서열(`ranking.rank`)로 바뀌었고, "
+    "골든 거리 방식과 그 검증(숨긴 골든·대리 실측·블라인드 청취)은 제거됐다"
+)
 SMOKE_FILE = "verify/smoke.json"  # store.root 아래
 REPORT_KEYS = frozenset(
     {
@@ -31,8 +37,6 @@ REPORT_KEYS = frozenset(
         "gate0_scoring",
         "qtech",
         "defects",
-        "proxy",
-        "hidden",
         "listening",
         "smoke",
     }
@@ -59,7 +63,7 @@ def _read_json(path: Path) -> dict | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
-def collect(store: Store, band_weights: np.ndarray, defects_dir: Path) -> dict:
+def collect(store: Store, defects_dir: Path) -> dict:
     profiles = pipeline.list_profiles(store)
     status = Counter(p.admission.status for p in profiles)
     judg = pipeline.gate0_judgments(store, profiles)
@@ -126,8 +130,6 @@ def collect(store: Store, band_weights: np.ndarray, defects_dir: Path) -> dict:
             },
         },
         "defects": verify.defect_rates(store, defects_dir),
-        "proxy": verify.read_proxy(store),
-        "hidden": verify.hidden(store, band_weights),
         "listening": verify.listening_summary(store),
         "smoke": _read_json(store.root / SMOKE_FILE),
     }
@@ -221,7 +223,8 @@ def _row2(d: dict) -> Row:
             ),
             "합격선은 정해지지 않았다 — 통과·미통과를 매기지 않고 수치만 싣는다",
             "선 경계(바로 아래·같음·위)와 추천·골든 제외 테스트"
-            "(tests/test_qtech.py, tests/test_recommend.py, tests/test_archetypes.py)",
+            "(tests/test_qtech.py, tests/test_pipeline.py, tests/test_ranking.py, "
+            "tests/test_archetypes.py)",
         ],
     )
 
@@ -279,17 +282,8 @@ def _last_run(inp: dict, run: dict | None) -> str:
     )
 
 
-def _row12(d: dict) -> Row:
-    smoke = d["smoke"]
-    ok = smoke is not None and smoke["commands"].get("recommend") == 0
-    ev = ["형식 테스트: tests/test_recommend.py(상위 5·Q_tech·백분위·분해·ΔEQ 기대값 비교)"]
-    ev.append(
-        f"스모크: 대리 아키타입으로 `recommend` 종료 코드 {smoke['commands'].get('recommend')}"
-        f" — {smoke.get('note', '')}"
-        if smoke
-        else "스모크 미실행"
-    )
-    return Row(12, "추천 결과 형식", PASS if ok else FAIL, ev)
+def _retired(no: int, title: str) -> Row:
+    return Row(no, title, RETIRED, [RETIRED_NOTE])
 
 
 def _cab_evidence(verdicts: dict[str, int]) -> str:
@@ -302,27 +296,9 @@ def _cab_evidence(verdicts: dict[str, int]) -> str:
 
 
 def rows(d: dict) -> list[Row]:
-    inp, ev, p, h = d["inputs"], d["evaluation"], d["proxy"], d["hidden"]
+    inp, ev = d["inputs"], d["evaluation"]
     v = d["gate0_verdicts"]
     review = {k: n for k, n in v.items() if k.endswith("/needs_review")}
-    proxy = (
-        [
-            f"대리 실측(판정 아님): 같은 gear_make+gear_model ≥ 3 그룹 {p['n_groups']}개 "
-            f"(크기 {p['group_sizes']}), 기준선 {_pct(p['baseline']['rate'])}"
-            f"({p['baseline']['trials']}회), 고차원 {_pct(p['high_dim']['rate'])}"
-            f"({p['high_dim']['trials']}회)",
-            *[
-                f"대리 수치가 합격선(70%) 미달: {m} {_pct(p[m]['rate'])}"
-                for m in ("baseline", "high_dim")
-                if p[m]["rate"] < 0.7
-            ],
-            "계획은 대리 비율을 낙관적 상한으로 가정했다. 같은 모델 묶음에는 게인·노브 설정이 "
-            "다른 캡처가 섞여 톤 아키타입 대리로 맞지 않을 수 있다 — 실제 판정은 골든 지정 뒤",
-        ]
-        if p
-        else ["대리 실측 미실행"]
-    )
-    hidden = [f"실제 골든 숨긴 골든 {m}: {r['verification']['detail']}" for m, r in h.items()]
     lis = d["listening"]
     user = USER
     return [
@@ -338,17 +314,9 @@ def rows(d: dict) -> list[Row]:
                 f"로컬 needs_review: {review}; 사용자 결정 {lis['gate0_decisions']}건",
             ],
         ),
-        Row(5, "추천 자동 검증 ≥ 70%(두 방식)", user, [*proxy, *hidden]),
-        Row(
-            6,
-            "블라인드 청취 7/10",
-            user,
-            [
-                "시행 생성·채점 테스트(tests/test_listening.py, tests/test_verify_listening.py)",
-                f"사용자 결과: {lis['blind_n_correct'] or '없음'}",
-            ],
-        ),
-        Row(7, "추천 합격", user, ["판정 로직 테스트(tests/test_listening.py)", *hidden]),
+        _retired(5, "추천 자동 검증 ≥ 70%(두 방식)"),
+        _retired(6, "블라인드 청취 7/10"),
+        _retired(7, "추천 합격"),
         Row(
             8,
             "입력 범위 제외(사유)",
@@ -374,8 +342,8 @@ def rows(d: dict) -> list[Row]:
             user,
             ["목 트랜스포트 테스트(tests/test_t3k.py)", "실계정 OAuth·검색·다운로드는 사용자"],
         ),
-        Row(11, "골든 없음 안내", PASS, ["GoldenRequired·종료 코드 3 테스트"]),
-        _row12(d),
+        _retired(11, "골든 없음 안내"),
+        _retired(12, "추천 결과 형식"),
         Row(
             13,
             "청취 기준(IR 고정·기록, Gate 0 원출력)",
@@ -405,9 +373,7 @@ def rows(d: dict) -> list[Row]:
             [
                 _last_run(inp, ev["last_measuring_run"]),
                 (
-                    f"스모크(전 하위 명령, 합성 DI): {d['smoke']['commands']}; 기대한 비0 종료 "
-                    f"{d['smoke'].get('expected_nonzero', {})}(골든 없음 3, 자동 검증 미통과 방식의"
-                    " 블라인드 생성 거부 1)"
+                    f"스모크(전 하위 명령, 합성 DI): {d['smoke']['commands']}"
                     if d["smoke"]
                     else "스모크 미실행"
                 ),
@@ -447,8 +413,8 @@ def render(d: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write(store: Store, band_weights: np.ndarray, defects_dir: Path, out: Path) -> str:
-    md = render(collect(store, band_weights, defects_dir))
+def write(store: Store, defects_dir: Path, out: Path) -> str:
+    md = render(collect(store, defects_dir))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md)
     return md

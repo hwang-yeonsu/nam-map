@@ -92,38 +92,10 @@ class Archetype(_Frozen):
     goldens: list[Golden] = []
 
 
-class EqBand(_Frozen):
-    """피킹 바이쿼드 1밴드(계획 3.6, U6 게인 한계 ±4.5 dB)."""
-
-    freq_hz: float = Field(ge=100.0, le=10_000.0)
-    q: float = Field(ge=0.5, le=4.0)
-    gain_db: float = Field(ge=-4.5, le=4.5)
-
-
-class Recommendation(_Frozen):
-    """방식별 상위 5 중 한 후보(계획 3.7)."""
-
-    archetype: str
-    method: Literal["baseline", "high_dim"]
-    rank: int = Field(ge=1)
-    profile_id: Sha256
-    distance: float = Field(ge=0.0)
-    distance_breakdown: dict[str, float]
-    q_tech: float = Field(ge=0.0, le=100.0)
-    q_tech_percentile: float = Field(ge=0.0, le=100.0)
-    delta_eq: list[EqBand]
-
-
 class VerificationStatus(StrEnum):
     PASSED = "통과"
     FAILED = "미통과"
     NEEDS_USER = "미검증(사용자 필요)"
-
-
-class VerificationResult(_Frozen):
-    name: str
-    status: VerificationStatus
-    detail: str
 
 
 class Approval(_Frozen):

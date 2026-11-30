@@ -145,38 +145,6 @@ def test_loudness_gain_requires_irs():
         dsp.loudness_gain_db(_noise(), [])
 
 
-# ---- 기준 IR 대역 가중 ----
-
-
-def _delta(n: int = 1024) -> np.ndarray:
-    h = np.zeros(n)
-    h[0] = 1.0
-    return h
-
-
-def test_band_weights_flat_ir_all_ones():
-    np.testing.assert_allclose(dsp.reference_band_weights([_delta()]), np.ones(32), rtol=1e-9)
-
-
-def test_band_weights_mean_of_linear_powers_normalized_and_floored():
-    sos = butter(4, 1000, fs=FS, output="sos")
-    lp = sosfilt(sos, _delta(8192))
-    irs = [_delta(8192), lp]
-    lin = np.mean([10 ** (dsp.erb_band_db(h, nfft=FS) / 10) for h in irs], axis=0)
-    expected = np.maximum(lin / lin.max(), dsp.BAND_WEIGHT_FLOOR)
-    w = dsp.reference_band_weights(irs)
-    np.testing.assert_allclose(w, expected, rtol=1e-9)
-    assert w.max() == pytest.approx(1.0)
-    # 저역통과 IR 하나만이면 고역 밴드가 바닥값 0.1로 묶인다
-    w_lp = dsp.reference_band_weights([lp])
-    assert w_lp[-1] == dsp.BAND_WEIGHT_FLOOR == 0.1
-
-
-def test_band_weights_requires_irs():
-    with pytest.raises(ValueError):
-        dsp.reference_band_weights([])
-
-
 # ---- IR 로더·포함 기준 ----
 
 

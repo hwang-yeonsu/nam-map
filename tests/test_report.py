@@ -3,17 +3,23 @@
 import re
 from pathlib import Path
 
-import numpy as np
 import pytest
-from pipeline_fixtures import build_library
+from pipeline_fixtures import build_library, write_retired_leftovers
 
 from nam_map import gate0, pipeline, report, verify
 from nam_map.models import VerificationStatus
 
-W = np.linspace(0.1, 1.0, 32)
-USER_ROWS = {2, 3, 5, 6, 7, 10, 13, 15, 16}  # 15: 스킬/MCP 해석(U11)이 사용자 확인 대상
+USER_ROWS = {2, 3, 10, 13, 15, 16}  # 15: 스킬/MCP 해석(U11)이 사용자 확인 대상
+# 골든 거리 추천과 그 검증을 다루던 행(2026-11-30 사용자 결정으로 폐기). 번호와 제목은 그대로 둔다
+RETIRED_TITLES = {
+    5: "추천 자동 검증 ≥ 70%(두 방식)",
+    6: "블라인드 청취 7/10",
+    7: "추천 합격",
+    11: "골든 없음 안내",
+    12: "추천 결과 형식",
+}
 SKILL = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "nam-map" / "SKILL.md"
-STATUSES = {s.value for s in VerificationStatus}
+STATUSES = {s.value for s in VerificationStatus} | {report.RETIRED}
 
 
 @pytest.fixture(scope="module")
@@ -37,23 +43,67 @@ def _rows(md: str) -> list[tuple[int, str]]:
 
 def test_collect_keys_equal_whitelist(built):
     store, _, tmp = built
-    data = report.collect(store, W, tmp / "defects")
+    data = report.collect(store, tmp / "defects")
     assert set(data) == report.REPORT_KEYS
     assert set(data["inputs"]) == report.INPUT_KEYS
 
 
 def test_markdown_has_16_rows_with_exactly_one_status(built):
     store, _, tmp = built
-    md = report.render(report.collect(store, W, tmp / "defects"))
+    md = report.render(report.collect(store, tmp / "defects"))
     rows = _rows(md)
     assert [n for n, _ in rows] == list(range(1, 17))
     assert all(s in STATUSES for _, s in rows)
     assert {n for n, s in rows if s == VerificationStatus.NEEDS_USER.value} == USER_ROWS
+    assert {n for n, s in rows if s == report.RETIRED} == set(RETIRED_TITLES)
+
+
+def _section(md: str, no: int) -> list[str]:
+    """행별 증거 한 구역의 줄: [제목 줄, "", 증거 줄...]."""
+    return md.split(f"\n### {no}. ")[1].split("\n\n### ")[0].splitlines()
+
+
+def test_retired_rows_keep_their_title_and_say_only_that_the_subject_was_retired(built):
+    store, _, tmp = built
+    write_retired_leftovers(store)  # 옛 대리 실측·블라인드 채점이 남아 있어도 수치를 싣지 않는다
+    data = report.collect(store, tmp / "defects")
+    assert data["listening"] == {"gate0_decisions": 0}
+    data["smoke"] = {"commands": {"recommend": 0}, "note": "스모크 — 기준 IR 아님"}
+    md = report.render(data)
+    assert report.RETIRED == "폐기(사용자 결정)"
+    note = (
+        "2026-11-30 사용자 결정으로 폐기: 추천은 요구사항 기준 서열(`ranking.rank`)로 바뀌었고, "
+        "골든 거리 방식과 그 검증(숨긴 골든·대리 실측·블라인드 청취)은 제거됐다"
+    )
+    assert {n: _section(md, n) for n in RETIRED_TITLES} == {
+        n: [f"{title} — {report.RETIRED}", "", f"- {note}"] for n, title in RETIRED_TITLES.items()
+    }
+    table = [x for x in md.splitlines() if x.startswith("| ")]
+    assert [x for x in table if x.endswith(f"| {report.RETIRED} |")] == [
+        f"| {n} | {title} | {report.RETIRED} |" for n, title in RETIRED_TITLES.items()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("smoke", "want"),
+    [
+        (None, "- 스모크 미실행"),
+        (
+            {"commands": {"recommend": 0, "report": 0}, "note": "스모크 — 기준 IR 아님"},
+            "- 스모크(전 하위 명령, 합성 DI): {'recommend': 0, 'report': 0}",
+        ),
+    ],
+)
+def test_row16_smoke_evidence_is_the_recorded_exit_codes(built, smoke, want):
+    store, _, tmp = built
+    data = report.collect(store, tmp / "defects")
+    data["smoke"] = smoke
+    assert _section(report.render(data), 16)[3] == want
 
 
 def test_row15_cites_the_placed_skill_and_the_user_part(built):
     store, _, tmp = built
-    md = report.render(report.collect(store, W, tmp / "defects"))
+    md = report.render(report.collect(store, tmp / "defects"))
     section = md.split("### 15.")[1].split("### 16.")[0]
     assert ".claude/skills/nam-map/SKILL.md" in section
     assert "U11" in section
@@ -66,7 +116,7 @@ def test_skill_is_placed_where_claude_code_reads_it():
 
 def test_markdown_has_no_profile_ids_or_file_names(built):
     store, entries, tmp = built
-    md = report.render(report.collect(store, W, tmp / "defects"))
+    md = report.render(report.collect(store, tmp / "defects"))
     assert re.findall(r"[0-9a-f]{64}", md) == []
     assert [e.path.name for e in entries if e.path.name in md] == []
     assert [e.spec.tone for e in entries if f"{e.spec.tone}/" in md] == []
@@ -81,7 +131,7 @@ def test_row1_status_follows_defect_regression(built, monkeypatch, overall, want
         "defect_rates",
         lambda s, d: None if rates is None else {**_full_rates(), **rates},
     )
-    rows = dict(_rows(report.render(report.collect(store, W, tmp / "defects"))))
+    rows = dict(_rows(report.render(report.collect(store, tmp / "defects"))))
     assert rows[1] == want
 
 
@@ -89,7 +139,7 @@ def test_row1_status_follows_defect_regression(built, monkeypatch, overall, want
 def test_row1_is_not_passed_on_partial_or_calibration_half(built, monkeypatch, override):
     store, _, tmp = built
     monkeypatch.setattr(verify, "defect_rates", lambda s, d: {**_full_rates(), **override})
-    rows = dict(_rows(report.render(report.collect(store, W, tmp / "defects"))))
+    rows = dict(_rows(report.render(report.collect(store, tmp / "defects"))))
     assert rows[1] == VerificationStatus.FAILED.value
 
 
@@ -98,14 +148,14 @@ def test_row1_evidence_names_the_half_that_was_measured(built, monkeypatch):
     monkeypatch.setattr(
         verify, "defect_rates", lambda s, d: {**_full_rates(), "half": "calibration"}
     )
-    section = report.render(report.collect(store, W, tmp / "defects")).split("### 1.")[1]
+    section = report.render(report.collect(store, tmp / "defects")).split("### 1.")[1]
     section = section.split("### 2.")[0]
     assert section.split("\n- ")[1].startswith("조정용 앰프 전용 Gate 0 pass 3개(2톤)")
 
 
 def test_row8_reports_cab_labelled_files_and_their_gate0_verdicts(built):
     store, _, tmp = built
-    data = report.collect(store, W, tmp / "defects")
+    data = report.collect(store, tmp / "defects")
     n = sum(c for k, c in data["gate0_verdicts"].items() if k.startswith("amp_cab/"))
     section = report.render(data).split("### 8.")[1].split("### 9.")[0]
     assert n > 0
@@ -114,7 +164,7 @@ def test_row8_reports_cab_labelled_files_and_their_gate0_verdicts(built):
 
 def test_every_test_file_cited_as_evidence_exists(built):
     store, _, tmp = built
-    md = report.render(report.collect(store, W, tmp / "defects"))
+    md = report.render(report.collect(store, tmp / "defects"))
     cited = set(re.findall(r"test_\w+\.py", md))
     tests_dir = Path(__file__).parent
     assert len(cited) > 0
@@ -143,7 +193,7 @@ def test_report_prints_line_based_detection_and_flagged_originals(built, monkeyp
     store, _, tmp = built
     rates = {**_full_rates(), "n_missing": 1, "line_base_flagged": 2}
     monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
-    md = report.render(report.collect(store, W, tmp / "defects"))
+    md = report.render(report.collect(store, tmp / "defects"))
     section = md.split("### 2.")[1].split("### 3.")[0]  # 결함 검사 행의 증거다
     kinds = ", ".join(
         f"{name} " + " / ".join(f"{100 * x:.1f}%" for x in rates[f"line_{k}"])
@@ -176,7 +226,7 @@ def test_row2_defect_check_reports_numbers_without_a_pass_claim(
     store, _, tmp = built
     rates = None if override is None else {**_full_rates(), **override}
     monkeypatch.setattr(verify, "defect_rates", lambda s, d: rates)
-    md = report.render(report.collect(store, W, tmp / "defects"))
+    md = report.render(report.collect(store, tmp / "defects"))
     # 합격선을 사용자가 정하지 않았다: 엔진이 통과·미통과를 매기지 않는다
     assert dict(_rows(md))[2] == "미검증(사용자 필요)"
     assert [x for x in md.splitlines() if x.startswith("| 2 |")] == [
@@ -185,11 +235,3 @@ def test_row2_defect_check_reports_numbers_without_a_pass_claim(
     section = md.split("### 2.")[1].split("### 3.")[0]
     assert section.count(IN_SAMPLE) == in_sample_notes
     assert section.count("결함 회귀 미실행") == (1 if override is None else 0)
-
-
-def test_row12_follows_smoke_recommend_exit(built):
-    store, _, tmp = built
-    data = report.collect(store, W, tmp / "defects")
-    assert dict(_rows(report.render(data)))[12] == "미통과"  # 스모크 기록 없음
-    data["smoke"] = {"commands": {"recommend": 0}, "note": "스모크 — 기준 IR 아님"}
-    assert dict(_rows(report.render(data)))[12] == "통과"
