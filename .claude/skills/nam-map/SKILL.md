@@ -29,7 +29,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 �
 | 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate` |
 | 결함 회귀(결함 검사의 검증) | `defects run` |
 | 추천 | `recommend <아키타입>` |
-| 골든 지정 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`. `local/state/golden_candidates.json`(`{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`)이 있으면 /archetypes 화면이 전체 목록 위에 아키타입별 후보 묶음을 보여 준다 — 묶음은 미리 추린 후보일 뿐이고 지정은 사람이 듣고 한다 |
+| 골든 지정 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`. `local/state/golden_candidates.json`(`{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`)이 있으면 /archetypes 화면이 아키타입별 탭으로 후보를 파일에 적힌 순서대로 보여 준다(한 프로파일이 여러 탭에 있어도 된다, 전체 목록은 `전체` 탭) — 묶음은 미리 세운 후보일 뿐이고 지정은 사람이 듣고 한다 |
 | 검증 | `verify hidden` · `verify proxy` · `verify blind-make --method …` |
 | 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8765/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report` |

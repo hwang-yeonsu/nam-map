@@ -1,6 +1,7 @@
 """로컬 화면(계획 3.9): 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천·블라인드."""
 
 import hashlib
+import html as html_lib
 import http.client
 import io
 import re
@@ -296,6 +297,9 @@ def test_archetype_link_is_url_encoded(app):
     archetypes.add(store, "A B&C", "x")
     html = _get(base + "/archetypes")[2].decode()
     assert '<a href="/recommend?archetype=A%20B%26C">A B&amp;C</a>' in html
+    store.write_state("golden_candidates", {"A B&C": {"rule": "r", "candidates": []}})
+    html = _get(base + "/archetypes?all=1")[2].decode()
+    assert '<a href="/archetypes?archetype=A%20B%26C">A B&amp;C (0)</a>' in html
 
 
 def test_new_blind_set_resets_answers(app, monkeypatch):
@@ -377,7 +381,8 @@ def test_nav_and_post_links_keep_the_chosen_clip(app):
     lb = recommend.load_library(store, W)
     form = {"archetype": "Clean_Glassy_Funk", "profile_id": lb.ids[0], "di": "riff"}
     status, body = _post(base + "/golden", form)
-    assert (status, 'href="/archetypes?di=riff"' in body) == (200, True)
+    back = 'href="/archetypes?archetype=Clean_Glassy_Funk&amp;di=riff"'
+    assert (status, back in body) == (200, True)
 
 
 def test_clip_names_are_escaped_in_html_and_urls(app):
@@ -917,17 +922,28 @@ def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
 
 
 def _group_sections(html):
-    """`<h2>이름 후보 (n)</h2>` 구역들: [(제목, 구역 HTML)]. 마지막 '후보'는 전체 목록."""
+    """`<h2>` 구역들: [(제목, 구역 HTML)]. 묶음 탭은 '이름 후보 (n)', 전체 목록 탭은 '후보'."""
     parts = re.split(r"<h2>([^<]*)</h2>", html)[1:]
     return list(zip(parts[0::2], parts[1::2], strict=True))
 
 
-def test_archetypes_page_groups_candidates_by_archetype_from_the_state_file(app):
+def _tabs(html):
+    """탭 줄: [(보이는 글자, 링크 — 지금 보는 탭은 링크가 아니라 "")]. 탭 줄이 없으면 []."""
+    row = "".join(re.findall(r'<p class="tabs">(.*?)</p>', html, re.S))
+    found = re.findall(r'<(?:b|a href="([^"]*)")>([^<]*)</[ab]>', row)
+    return [(text, html_lib.unescape(href)) for href, text in found]
+
+
+BLUES_TAB = "/archetypes?archetype=Blues_EoB_Vocal"
+CLEAN_TAB = "/archetypes?archetype=Clean_Glassy_Funk"
+ALL_TAB = "/archetypes?all=1"
+
+
+def test_archetypes_page_shows_one_candidate_group_per_tab_in_file_order(app):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
     by_id = {e.profile_id: e for e in entries}
     lb = recommend.load_library(store, W)
-    before = _get(base + "/archetypes")[2].decode()
     a, b = lb.ids[1], lb.ids[0]  # 파일에 적은 순서를 지킨다(라이브러리 순서가 아니다)
     groups = {
         "Blues_EoB_Vocal": {
@@ -940,14 +956,26 @@ def test_archetypes_page_groups_candidates_by_archetype_from_the_state_file(app)
         "Clean_Glassy_Funk": {"rule": "없음", "candidates": []},
     }
     store.write_state("golden_candidates", groups)
-    html = _get(base + "/archetypes")[2].decode()
-    sections = _group_sections(html)
-    assert [title for title, _ in sections] == [
-        "Blues_EoB_Vocal 후보 (2)",
-        "Clean_Glassy_Funk 후보 (0)",
-        "후보",
-    ]
-    blues, clean, full = (body for _, body in sections)
+    # 탭을 고르지 않으면 파일의 첫 묶음이다
+    shown = {"/archetypes": BLUES_TAB, BLUES_TAB: BLUES_TAB, CLEAN_TAB: CLEAN_TAB, ALL_TAB: ALL_TAB}
+    pages = {url: _get(base + url)[2].decode() for url in shown}
+    assert {url: [title for title, _ in _group_sections(html)] for url, html in pages.items()} == {
+        "/archetypes": ["Blues_EoB_Vocal 후보 (2)"],
+        BLUES_TAB: ["Blues_EoB_Vocal 후보 (2)"],
+        CLEAN_TAB: ["Clean_Glassy_Funk 후보 (0)"],
+        ALL_TAB: ["후보"],
+    }
+    # 탭 줄은 어느 탭에서나 같고, 지금 보는 탭만 링크가 아니다
+    tabs = [
+        (f"{name} ({len(group['candidates'])})", f"/archetypes?archetype={name}")
+        for name, group in groups.items()
+    ] + [(f"전체 ({len(lb.ids)})", ALL_TAB)]
+    assert {url: _tabs(html) for url, html in pages.items()} == {
+        url: [(text, "" if tab == shown[url] else tab + "&di=di") for text, tab in tabs]
+        for url in pages
+    }
+    bodies = {url: _group_sections(html)[0][1] for url, html in pages.items()}
+    blues, clean, full = bodies[BLUES_TAB], bodies[CLEAN_TAB], bodies[ALL_TAB]
     # 묶음의 한 줄 규칙 → 그 묶음의 후보 행(이름표·장비·재생·아키타입이 정해진 지정 버튼)
     assert _texts(blues, "p") == ["Dumble &amp; Two-Rock"]
     assert re.findall(rf'<span class="desc">([^<]*){GEAR} Q_tech ', blues) == [
@@ -963,17 +991,72 @@ def test_archetypes_page_groups_candidates_by_archetype_from_the_state_file(app)
     ]
     assert (blues.count("<select"), blues.count("<button>골든 지정</button>")) == (0, 2)
     assert (_texts(clean, "p"), _texts(clean, "li")) == (["없음"], [])
-    # 전체 목록은 그대로다
-    assert full == before.split("<h2>후보</h2>")[1]
+    # 전체 탭은 라이브러리 전부를 아키타입 고르는 칸과 함께 보여 준다
+    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in lb.ids]
+    assert (full.count("<select"), full.count("<button>골든 지정</button>")) == (len(lb.ids),) * 2
     # 묶음 행의 폼 값 그대로 지정하면, 그 행은 버튼 대신 지정됐다고 보여 준다
     assert _post(base + "/golden", {"archetype": "Blues_EoB_Vocal", "profile_id": a})[0] == 200
     assert [g.profile_id for g in archetypes.get(store, "Blues_EoB_Vocal").goldens] == [a]
-    blues = _group_sections(_get(base + "/archetypes")[2].decode())[0][1]
+    blues = _group_sections(_get(base + BLUES_TAB)[2].decode())[0][1]
     rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
     assert [("골든으로 지정됨" in r, "<button>골든 지정</button>" in r) for r in rows] == [
         (True, False),
         (False, True),
     ]
+
+
+def test_archetype_tab_survives_a_clip_change_and_a_golden_post(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    lb = recommend.load_library(store, W)
+    a, b = lb.ids[:2]
+    one = {"rule": "r", "candidates": [{"profile_id": a, "label": "x"}]}
+    store.write_state("golden_candidates", {"Blues_EoB_Vocal": one, "Clean_Glassy_Funk": one})
+    # 클립 고르기 폼이 지금 탭을 함께 보낸다(탭을 고르지 않았으면 보이는 첫 묶음)
+    keep = {
+        "/archetypes": ("archetype", "Blues_EoB_Vocal"),
+        CLEAN_TAB: ("archetype", "Clean_Glassy_Funk"),
+        ALL_TAB: ("all", "1"),
+    }
+    pages = {url: _get(base + url)[2].decode() for url in keep}
+    assert {
+        url: re.findall(r'<form method="get"><p>(.*?)<label>', html) for url, html in pages.items()
+    } == {url: [f'<input type="hidden" name="{k}" value="{v}">'] for url, (k, v) in keep.items()}
+    # 지정 폼: 묶음 탭은 아키타입이 정해져 있고, 전체 탭은 돌아올 탭을 함께 보낸다
+    mark = '<input type="hidden" name="all" value="1">'
+    assert {url: html.count(mark) for url, html in pages.items()} == {
+        "/archetypes": 0,
+        CLEAN_TAB: 0,
+        ALL_TAB: 1 + len(lb.ids),
+    }
+    form = {"archetype": "Clean_Glassy_Funk", "profile_id": a, "di": "riff"}
+    status, body = _post(base + "/golden", form)
+    assert (status, f'href="{CLEAN_TAB}&amp;di=riff"' in body) == (200, True)
+    form = {"archetype": "Blues_EoB_Vocal", "profile_id": b, "all": "1"}
+    status, body = _post(base + "/golden", form)
+    assert (status, f'href="{ALL_TAB}&amp;di=di"' in body) == (200, True)
+
+
+@pytest.mark.parametrize("groups", [{}, {"Blues_EoB_Vocal": {"rule": "r", "candidates": []}}])
+def test_archetype_tab_without_a_candidate_group_shows_every_capture(app, groups):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    store.write_state("golden_candidates", groups)
+    lb = recommend.load_library(store, W)
+    # 골든을 지정하고 돌아오는 주소다 — 묶음이 없는 아키타입이어도 화면이 떠야 한다
+    status, _, body = _get(base + CLEAN_TAB)
+    html = body.decode()
+    assert (status, [title for title, _ in _group_sections(html)]) == (200, ["후보"])
+    assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in lb.ids]
+    # 묶음 파일이 비었으면 탭 줄이 없고, 있으면 '전체'가 지금 탭이다
+    tabs = [(f"{n} (0)", f"/archetypes?archetype={n}&di=di") for n in groups]
+    assert _tabs(html) == (tabs + [(f"전체 ({len(lb.ids)})", "")] if groups else [])
+    # '전체'가 지금 탭이면 지정한 뒤에도 전체 목록으로 돌아온다
+    mark = '<input type="hidden" name="all" value="1">'
+    assert html.count(mark) == len(lb.ids) * bool(groups)
+    status, _, body = _get(base + "/archetypes?archetype=No_Such")
+    assert (status, "없는 아키타입: No_Such" in body.decode()) == (404, True)
 
 
 def test_candidate_group_shows_a_defect_capture_with_its_reason_and_no_button(app):
@@ -987,7 +1070,8 @@ def test_candidate_group_shows_a_defect_capture_with_its_reason_and_no_button(ap
     )
     status, _, body = _get(base + "/archetypes")
     assert status == 200  # 결함 후보 하나 때문에 화면 전체가 막히지 않는다
-    blues, full = (section for _, section in _group_sections(body.decode()))
+    ((_, blues),) = _group_sections(body.decode())
+    ((_, full),) = _group_sections(_get(base + ALL_TAB)[2].decode())
     rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
     assert [
         ("Q_tech " in r, "결함: tail_dropout_ratio" in r, "<button>골든 지정</button>" in r)

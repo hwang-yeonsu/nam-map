@@ -11,9 +11,11 @@
 캡처에 캐비넷 IR을 한 번 더 건 소리를 합성한다). 두 폴더에서 이름이 같은 파일은 같은 앰프로
 보고 한 카드에 묶는다. 라이브러리 밖 폴더라 점수·순위·추천·확인 필요 목록에 들지 않는다.
 
-/archetypes는 `state/golden_candidates.json`이 있으면 전체 목록 위에 아키타입별 후보 묶음을 그린다:
-`{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`. 묶음은 듣기 편하게 미리 추린
-후보일 뿐이고, 골든은 사람이 듣고 지정한다. 없는 아키타입·라이브러리 밖 프로파일이 있으면 409다.
+/archetypes는 `state/golden_candidates.json`이 있으면 아키타입별 후보 묶음을 탭으로 나눠 그린다:
+`{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`. 탭 하나에 묶음 하나
+(`?archetype=이름`, 고르지 않으면 파일의 첫 묶음), 후보는 파일에 적힌 순서대로다. 한 프로파일이 여러
+묶음에 있어도 된다. 전체 목록은 `?all=1` 탭이다. 묶음은 미리 세운 후보일 뿐이고, 골든은 사람이 듣고
+지정한다. 파일에 없는 아키타입·라이브러리 밖 프로파일이 적혀 있으면 409다.
 결함 검사에 걸린 후보는 그 줄에 걸린 지표만 보이고 지정 버튼이 없다.
 """
 
@@ -190,6 +192,7 @@ _STYLE = (
     "background:var(--card)}"
     ":focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
     ".note{color:var(--muted);font-size:.92rem}"
+    ".tabs{display:flex;flex-wrap:wrap;gap:4px 14px}"
     # 기준 예시: 앰프마다 카드 하나, 카드 안의 두 칸은 subgrid로 옆 카드와 줄을 맞춘다
     ".refs{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;"
     "margin:14px 0}"
@@ -473,22 +476,27 @@ class App:
                 f"</span> {_audio(_with_di('/audio/' + pid, clip))}{pick}</li>"
             )
 
+        goldens = {a.name: {g.profile_id for g in a.goldens} for a in archetypes.load(self.store)}
+        name = (q.get("archetype") or [None])[0]
+        if name is not None and name not in goldens:
+            raise HttpError(HTTPStatus.NOT_FOUND, f"없는 아키타입: {name}")
+        show_all = "all" in q
+
         def form(pid: str, archetype: str) -> str:
             return (
                 '<form method="post" action="/golden">'
-                f'<input type="hidden" name="profile_id" value="{pid}">{_hidden_di(clip)}'
+                f'<input type="hidden" name="profile_id" value="{pid}">{_hidden_di(clip)}{back}'
                 f"{archetype}<button>골든 지정</button></form>"
             )
 
-        goldens = {a.name: {g.profile_id for g in a.goldens} for a in archetypes.load(self.store)}
-        groups = ""
         # state 파일 이름을 에러에 남긴다(모양이 틀리면 pydantic이 필드 이름을 알려 준다)
         raw = self.store.read_state(GOLDEN_GROUPS)
         if raw is not None and not isinstance(raw, dict):
             raise ValueError(f"{GOLDEN_GROUPS}.json은 아키타입 → 묶음의 객체여야 한다")
-        for name, group in _GOLDEN_GROUPS.validate_python(raw or {}).items():
-            if name not in goldens:
-                raise ValueError(f"{GOLDEN_GROUPS}.json의 아키타입이 없다: {name}")
+        groups = _GOLDEN_GROUPS.validate_python(raw or {})
+        for group_name, group in groups.items():  # 고른 탭과 상관없이 파일 전체를 검사한다
+            if group_name not in goldens:
+                raise ValueError(f"{GOLDEN_GROUPS}.json의 아키타입이 없다: {group_name}")
             # 결함 캡처는 라이브러리 밖이지만 줄에 사유를 보인다 — 화면 전체를 막지 않는다
             missing = [
                 c.profile_id[:12]
@@ -497,6 +505,14 @@ class App:
             ]
             if missing:
                 raise ValueError(f"{GOLDEN_GROUPS}.json의 프로파일이 라이브러리에 없다: {missing}")
+        if name is None and not show_all and groups:
+            name = next(iter(groups))
+        # 묶음이 없는 아키타입은 전체 목록이다 — 골든 지정 뒤 돌아오는 주소라 화면이 떠야 한다
+        group = None if show_all else groups.get(name)
+        # '전체' 탭에서 지정하면 그 탭으로 돌아온다(탭 줄이 없으면 아키타입 주소가 곧 전체 목록이다)
+        on_all_tab = group is None and (show_all or bool(groups))
+        back = '<input type="hidden" name="all" value="1">' if on_all_tab else ""
+        if group is not None:
             hidden = f'<input type="hidden" name="archetype" value="{_e(name)}">'
             rows = "".join(
                 row(
@@ -510,22 +526,43 @@ class App:
                 )
                 for c in group.candidates
             )
-            groups += (
+            section = (
                 f"<h2>{_e(name)} 후보 ({len(group.candidates)})</h2>"
                 f'<p class="note">{_e(group.rule)}</p><ul class="rows">{rows}</ul>'
             )
-        select = f'<select name="archetype">{opts}</select>'
-        cands = "".join(row(pid, _e(pid[:12]), form(pid, select)) for pid in lb.ids)
+        else:
+            select = f'<select name="archetype">{opts}</select>'
+            cands = "".join(row(pid, _e(pid[:12]), form(pid, select)) for pid in lb.ids)
+            section = f'<h2>후보</h2><ul class="rows">{cands}</ul>'
+
+        def tab(url: str, text: str, current: bool) -> str:
+            if current:
+                return f"<b>{_e(text)}</b>"
+            return f'<a href="{_e(_with_di(url, clip))}">{_e(text)}</a>'
+
+        tabs = [
+            tab(
+                f"/archetypes?archetype={quote(n, safe='')}",
+                f"{n} ({len(g.candidates)})",
+                g is group,
+            )
+            for n, g in groups.items()
+        ]
+        if tabs:
+            tabs.append(tab("/archetypes?all=1", f"전체 ({len(lb.ids)})", group is None))
+        keep = {"all": "1"} if show_all else {"archetype": name} if name else {}
         body = (
-            f"{_picker(self.store, clip, {})}<ul>{arch}</ul>{groups}<h2>후보</h2>"
-            f'<ul class="rows">{cands}</ul>'
+            f"{_picker(self.store, clip, keep)}<ul>{arch}</ul>"
+            f"{f'<p class="tabs">{"".join(tabs)}</p>' if tabs else ''}{section}"
         )
         return _page("아키타입·골든", body, clip)
 
     def golden(self, form: dict) -> bytes:
         clip = self._clip(form)  # 저장하기 전에 확인한다
-        archetypes.set_golden(self.store, _one(form, "archetype"), _one(form, "profile_id"))
-        back = _with_di("/archetypes", clip)
+        name = _one(form, "archetype")
+        archetypes.set_golden(self.store, name, _one(form, "profile_id"))
+        tab = "all=1" if "all" in form else f"archetype={quote(name, safe='')}"
+        back = _with_di(f"/archetypes?{tab}", clip)
         return _page("골든 지정됨", f'<a href="{_e(back)}">돌아가기</a>', clip)
 
     def recommend_page(self, q: dict) -> bytes:
