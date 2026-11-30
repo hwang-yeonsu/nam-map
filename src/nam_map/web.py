@@ -481,7 +481,6 @@ class App:
         if name is not None and name not in goldens:
             raise HttpError(HTTPStatus.NOT_FOUND, f"없는 아키타입: {name}")
         show_all = "all" in q
-        back = '<input type="hidden" name="all" value="1">' if show_all else ""  # 돌아올 탭
 
         def form(pid: str, archetype: str) -> str:
             return (
@@ -510,6 +509,9 @@ class App:
             name = next(iter(groups))
         # 묶음이 없는 아키타입은 전체 목록이다 — 골든 지정 뒤 돌아오는 주소라 화면이 떠야 한다
         group = None if show_all else groups.get(name)
+        # '전체' 탭에서 지정하면 그 탭으로 돌아온다(탭 줄이 없으면 아키타입 주소가 곧 전체 목록이다)
+        on_all_tab = group is None and (show_all or bool(groups))
+        back = '<input type="hidden" name="all" value="1">' if on_all_tab else ""
         if group is not None:
             hidden = f'<input type="hidden" name="archetype" value="{_e(name)}">'
             rows = "".join(

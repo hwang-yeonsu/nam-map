@@ -1052,6 +1052,9 @@ def test_archetype_tab_without_a_candidate_group_shows_every_capture(app, groups
     # 묶음 파일이 비었으면 탭 줄이 없고, 있으면 '전체'가 지금 탭이다
     tabs = [(f"{n} (0)", f"/archetypes?archetype={n}&di=di") for n in groups]
     assert _tabs(html) == (tabs + [(f"전체 ({len(lb.ids)})", "")] if groups else [])
+    # '전체'가 지금 탭이면 지정한 뒤에도 전체 목록으로 돌아온다
+    mark = '<input type="hidden" name="all" value="1">'
+    assert html.count(mark) == len(lb.ids) * bool(groups)
     status, _, body = _get(base + "/archetypes?archetype=No_Such")
     assert (status, "없는 아키타입: No_Such" in body.decode()) == (404, True)
 
