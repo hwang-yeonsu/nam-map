@@ -88,7 +88,7 @@ def test_state_names_and_round_trip(tmp_path):
         "approvals",
         "listening",
         "consumed",
-        "golden_candidates",
+        "tags",
     }
     s = Store(root=tmp_path)
     assert s.read_state("consumed") is None

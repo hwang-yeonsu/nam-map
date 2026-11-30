@@ -19,6 +19,7 @@ from nam_map import (
     features,
     gate0,
     pipeline,
+    ranking,
     recommend,
     render,
     report,
@@ -126,6 +127,12 @@ def cmd_archetype(a, store: Store) -> None:
         case "ungolden":
             archetypes.remove_golden(store, a.name, a.value)
     _print(archetypes.get(store, a.name).model_dump(mode="json"))
+
+
+def cmd_tags(a, store: Store) -> None:
+    defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
+    n = ranking.import_tags(store, json.loads(a.file.read_text()), defects)
+    _print({"captures": n})
 
 
 def cmd_recommend(a, store: Store) -> None:
@@ -262,6 +269,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("name", nargs="?")
     s.add_argument("value", nargs="?", help="설명(add/edit) 또는 profile hash(golden/ungolden)")
     s.set_defaults(func=cmd_archetype)
+
+    s = sub.add_parser("tags", help="아키타입 태그(에이전트의 판정 결과)를 통째로 바꾼다")
+    s.add_argument("action", choices=["import"])
+    s.add_argument("file", type=Path, help="{profile_id: {label, tags: [{archetype, tier, why}]}}")
+    s.set_defaults(func=cmd_tags)
 
     s = sub.add_parser("recommend", help="아키타입 추천 상위 5(방식별)")
     s.add_argument("archetype")

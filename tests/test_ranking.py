@@ -1,0 +1,291 @@
+"""요구사항 기준 추천(ranking): 의미 등급 → 소리 점수 서열과 태그 state."""
+
+import numpy as np
+import pytest
+import soundfile as sf
+from pipeline_fixtures import build_library, set_features, set_qtech_raw, write_gate0_thresholds
+from pydantic import ValidationError
+
+from nam_map import archetypes, dsp, features, pipeline, qtech, ranking, render
+
+IX = {n: i for i, n in enumerate(features.NAMES)}
+LIN = features.BLOCKS["lin"]
+EDGES = dsp.erb_band_edges()
+CENTERS = np.sqrt(EDGES[:-1] * EDGES[1:])
+BANDS = {  # 설계서 §4.3 서명이 가리키는 대역(Hz)
+    "low": (60, 150),
+    "lowmid": (300, 630),
+    "mid750": (620, 1000),
+    "upmid": (1500, 3400),
+    "bite": (2500, 4300),
+    "air": (6000, 11500),
+}
+M80 = "80s_HardRock_Crunch"  # 서명: 어퍼미드가 클수록, 팜뮤트 저역 감쇠가 빠를수록(값이 작을수록)
+STRAY = "f" * 64  # 라이브러리에 없는 프로파일
+
+
+def _mask(lo, hi):
+    return (CENTERS >= lo) & (CENTERS <= hi)
+
+
+def _m80_sound(upmid_db: float, palm: float) -> np.ndarray:
+    v = np.zeros(len(features.NAMES))
+    lin = np.zeros(LIN.stop - LIN.start)
+    lin[_mask(*BANDS["upmid"])] = upmid_db
+    v[LIN] = lin
+    v[IX["dyn_60-250Hz_palm_decay_log10tau"]] = palm
+    return v
+
+
+@pytest.fixture
+def lib(tmp_path):
+    store, _ = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
+    return store, sorted(defects)
+
+
+def _defects(store):
+    return pipeline.qtech_defects(store, pipeline.list_profiles(store))
+
+
+def _tag(tier, archetype=M80, why="근거"):
+    return {"archetype": archetype, "tier": tier, "why": why}
+
+
+def _write(store, entries):
+    """entries: {profile_id: (보이는 이름, [태그])}."""
+    data = {pid: {"label": label, "tags": tags} for pid, (label, tags) in entries.items()}
+    store.write_state("tags", data)
+
+
+# ---- 소리 기술값 ----
+
+
+def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
+    v = np.zeros(len(features.NAMES))
+    levels = {-30: -40.0, -20: -30.0, -10: -20.0, -3: -10.0}
+    for lv, db in levels.items():
+        for k in features.HARM_ORDERS:
+            v[IX[f"harm_{lv}dB_h{k}"]] = db
+    v[IX["dyn_60-250Hz_palm_decay_log10tau"]] = -1.5
+    v[LIN] = 3.0  # 평탄한 응답: 음량이 어떻든 모양은 0이다
+    d = ranking.descriptors(v)
+    n = len(features.HARM_ORDERS)
+    even, odd = len(features.HARM_ORDERS[0::2]), len(features.HARM_ORDERS[1::2])
+    assert {f"thd{lv}": d[f"thd{lv}"] for lv in levels} == pytest.approx(
+        {f"thd{lv}": db + 10 * np.log10(n) for lv, db in levels.items()}
+    )
+    # 모든 배음이 같은 크기면 짝·홀 차이는 개수 차이뿐이다
+    assert (d["even_odd-20"], d["even_odd-10"]) == pytest.approx((10 * np.log10(even / odd),) * 2)
+    assert d["palm_low"] == -1.5
+    assert {k: d[k] for k in BANDS} == pytest.approx(dict.fromkeys(BANDS, 0.0))
+
+
+@pytest.mark.parametrize("band", sorted(BANDS))
+def test_descriptors_read_each_band_against_the_100_to_6000_hz_level(band):
+    lin = np.zeros(LIN.stop - LIN.start)
+    lin[_mask(*BANDS[band])] = 6.0
+    v = np.zeros(len(features.NAMES))
+    v[LIN] = lin
+    shape = lin - lin[_mask(100, 6000)].mean()
+    want = {k: float(shape[_mask(*r)].mean()) for k, r in BANDS.items()}
+    assert _mask(*BANDS[band]).sum() >= 1  # 그 대역에 ERB 밴드가 있다
+    assert {k: ranking.descriptors(v)[k] for k in BANDS} == pytest.approx(want)
+
+
+@pytest.mark.parametrize("bad", [np.zeros(95), np.r_[np.zeros(95), np.nan]])
+def test_descriptors_reject_a_malformed_feature_vector(bad):
+    with pytest.raises(ValueError, match="96"):
+        ranking.descriptors(bad)
+
+
+def test_every_seed_archetype_has_a_signature():
+    assert sorted(ranking.SIGNATURES) == sorted(archetypes.SEED_NAMES)
+    assert all(len(terms) >= 2 for terms in ranking.SIGNATURES.values())
+
+
+# ---- 서열 ----
+
+
+def test_rank_puts_the_semantic_tier_first_then_the_sound_score(lib):
+    store, ids = lib
+    core, a, b, c = ids[:4]
+    sounds = {core: (0.0, 0.0), a: (1.0, -1.0), b: (2.0, -2.0), c: (3.0, -3.0)}  # 뒤로 갈수록 맞다
+    for pid, sound in sounds.items():
+        set_features(store, pid, _m80_sound(*sound))
+    _write(
+        store,
+        {
+            core: ("JCM800", [_tag("핵심", why="기준 회로")]),
+            a: ("amp a", [_tag("계열")]),
+            b: ("amp b", [_tag("계열")]),
+            c: ("amp c", [_tag("계열"), _tag("약함", archetype="Blues_EoB_Vocal")]),
+        },
+    )
+    out = ranking.rank(store, M80, _defects(store))
+    assert (out.archetype, out.terms, out.stale) == (M80, tuple(ranking.SIGNATURES[M80]), 0)
+    # 점수 = 두 서명 항목의 후보 내 백분위 평균. 이 데이터에서는 두 항목의 순서가 같다
+    by_sound = sorted(sounds, key=lambda p: sounds[p][0])
+    fit = {p: round(100 * (i + 1) / len(sounds), 1) for i, p in enumerate(by_sound)}
+    assert [(r.rank, r.profile_id, r.label, r.tier, r.fit) for r in out.rows] == [
+        (1, core, "JCM800", "핵심", fit[core]),  # 점수가 가장 낮아도 등급이 먼저다
+        (2, c, "amp c", "계열", fit[c]),
+        (3, b, "amp b", "계열", fit[b]),
+        (4, a, "amp a", "계열", fit[a]),
+    ]
+    assert [(r.why, r.defects, r.golden) for r in out.rows] == [("기준 회로", (), False)] + [
+        ("근거", (), False)
+    ] * 3
+    # 다른 아키타입에는 그 태그가 붙은 캡처만 나온다(한 캡처가 여러 아키타입에 있어도 된다)
+    blues = ranking.rank(store, "Blues_EoB_Vocal", _defects(store))
+    assert [(r.rank, r.profile_id, r.tier) for r in blues.rows] == [(1, c, "약함")]
+
+
+def test_rank_averages_the_terms_and_breaks_ties_by_label(lib):
+    store, ids = lib
+    x, y = ids[:2]
+    set_features(store, x, _m80_sound(1.0, -1.0))  # 어퍼미드는 낮고 팜뮤트 감쇠는 빠르다
+    set_features(store, y, _m80_sound(2.0, 0.0))  # 반대
+    _write(store, {x: ("zeta", [_tag("계열")]), y: ("alpha", [_tag("계열")])})
+    out = ranking.rank(store, M80, _defects(store))
+    assert [(r.rank, r.label, r.fit) for r in out.rows] == [(1, "alpha", 75.0), (2, "zeta", 75.0)]
+
+
+def test_rank_lists_a_defect_capture_last_without_a_rank_or_score(lib):
+    store, ids = lib
+    bad, ok, best = ids[:3]
+    for pid, sound in ((bad, (9.0, -9.0)), (ok, (1.0, -1.0)), (best, (2.0, -2.0))):
+        set_features(store, pid, _m80_sound(*sound))
+    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    _write(store, {p: (p[:4], [_tag("핵심" if p == bad else "계열")]) for p in (bad, ok, best)})
+    out = ranking.rank(store, M80, _defects(store))
+    # 결함 캡처는 점수 모집단에도 들지 않는다: 남은 둘이 50, 100이다
+    assert [(r.rank, r.profile_id, r.fit, r.defects) for r in out.rows] == [
+        (1, best, 100.0, ()),
+        (2, ok, 50.0, ()),
+        (None, bad, None, ("tail_dropout_ratio",)),
+    ]
+    assert ranking.counts(store, _defects(store))[M80] == len([bad, ok, best])
+
+
+def test_rank_marks_goldens_and_keeps_them_in_the_list(lib, tmp_path):
+    store, ids = lib
+    a, b = ids[:2]
+    set_features(store, a, _m80_sound(1.0, -1.0))
+    set_features(store, b, _m80_sound(2.0, -2.0))
+    _write(store, {a: ("a", [_tag("계열")]), b: ("b", [_tag("계열")])})
+    sf.write(tmp_path / "ir.wav", np.r_[1.0, np.zeros(99)].astype(np.float32), 48000)
+    render.set_reference_ir(store, tmp_path / "ir.wav")
+    before = ranking.rank(store, M80, _defects(store))
+    archetypes.set_golden(
+        store, M80, a
+    )  # 점수가 낮은 쪽을 골든으로 — 골든이 순서에 끼어들면 위로 온다
+    out = ranking.rank(store, M80, _defects(store))
+    assert [(r.rank, r.profile_id, r.golden) for r in out.rows] == [(1, b, False), (2, a, True)]
+    # 골든 지정은 순위도 점수도 바꾸지 않는다
+    assert [(r.rank, r.profile_id, r.fit) for r in out.rows] == [
+        (r.rank, r.profile_id, r.fit) for r in before.rows
+    ]
+
+
+def test_rank_skips_tags_of_captures_that_left_the_library_and_counts_them(lib):
+    store, ids = lib
+    set_features(store, ids[0], _m80_sound(1.0, -1.0))
+    _write(store, {ids[0]: ("here", [_tag("계열")]), STRAY: ("gone", [_tag("핵심")])})
+    out = ranking.rank(store, M80, _defects(store))
+    assert ([(r.rank, r.label) for r in out.rows], out.stale) == ([(1, "here")], 1)
+    assert ranking.counts(store, _defects(store))[M80] == 1
+
+
+def test_rank_for_an_archetype_without_a_signature_orders_by_tier_then_label(lib):
+    store, ids = lib
+    archetypes.add(store, "Britpop_Wall", "Oasis")
+    tiers = {ids[0]: ("b", "약함"), ids[1]: ("z", "핵심"), ids[2]: ("a", "약함")}
+    _write(
+        store, {p: (label, [_tag(t, archetype="Britpop_Wall")]) for p, (label, t) in tiers.items()}
+    )
+    out = ranking.rank(store, "Britpop_Wall", _defects(store))
+    assert out.terms == ()
+    assert [(r.rank, r.label, r.tier, r.fit) for r in out.rows] == [
+        (1, "z", "핵심", None),
+        (2, "a", "약함", None),
+        (3, "b", "약함", None),
+    ]
+
+
+def test_rank_without_tags_is_empty_and_counts_are_zero(lib):
+    store, _ = lib
+    out = ranking.rank(store, M80, _defects(store))
+    assert (out.rows, out.stale) == ([], 0)
+    names = [a.name for a in archetypes.load(store)]
+    assert ranking.counts(store, _defects(store)) == dict.fromkeys(names, 0)
+
+
+def test_rank_rejects_an_unknown_archetype_and_a_tag_naming_one(lib):
+    store, ids = lib
+    with pytest.raises(ValueError, match="없는 아키타입: 'No_Such'"):
+        ranking.rank(store, "No_Such", _defects(store))
+    _write(store, {ids[0]: ("x", [_tag("계열", archetype="No_Such")])})
+    for call in (ranking.rank, ranking.counts):
+        args = (store, M80, _defects(store)) if call is ranking.rank else (store, _defects(store))
+        with pytest.raises(ValueError, match="tags.json의 아키타입이 없다: No_Such"):
+            call(*args)
+
+
+def test_a_tags_file_that_is_not_an_object_is_an_error_even_when_empty(lib):
+    store, _ = lib
+    store.write_state("tags", [])
+    with pytest.raises(ValueError, match="tags.json은 프로파일 → 태그의 객체"):
+        ranking.load_tags(store)
+
+
+# ---- 태그 가져오기 ----
+
+
+def test_import_tags_validates_and_replaces_the_state(lib):
+    store, ids = lib
+    data = {
+        ids[0]: {"label": "one", "tags": [_tag("핵심"), _tag("약함", archetype="Blues_EoB_Vocal")]}
+    }
+    assert ranking.import_tags(store, data, _defects(store)) == len(data)
+    assert store.read_state("tags") == data
+    newer = {ids[1]: {"label": "two", "tags": []}}
+    assert ranking.import_tags(store, newer, _defects(store)) == len(newer)
+    assert store.read_state("tags") == newer  # 합치지 않고 바꾼다
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"label": "x", "tags": [_tag("최고")]}, "tier"),  # 없는 등급
+        ({"label": "", "tags": []}, "label"),  # 빈 이름
+        ({"label": "x", "tags": [], "note": "y"}, "note"),  # 모르는 키
+        ({"label": "x"}, "tags"),
+        ({"label": "x", "tags": [{"archetype": M80, "tier": "핵심"}]}, "why"),
+        # 한 캡처에 같은 아키타입을 두 번 달면 줄이 둘이 되고 점수 모집단이 부푼다
+        ({"label": "x", "tags": [_tag("핵심"), _tag("약함")]}, "같은 아키타입"),
+    ],
+)
+def test_import_tags_rejects_a_malformed_entry_and_writes_nothing(lib, entry, message):
+    store, ids = lib
+    with pytest.raises(ValidationError, match=message):
+        ranking.import_tags(store, {ids[0]: entry}, _defects(store))
+    assert store.read_state("tags") is None
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        ({STRAY: {"label": "x", "tags": []}}, "라이브러리에 없는 프로파일: \\['ffffffffffff'\\]"),
+        ("first", "아키타입이 없다: No_Such"),
+        ([], "객체"),
+    ],
+)
+def test_import_tags_rejects_unknown_references_and_writes_nothing(lib, data, message):
+    store, ids = lib
+    if data == "first":
+        data = {ids[0]: {"label": "x", "tags": [_tag("계열", archetype="No_Such")]}}
+    with pytest.raises(ValueError, match=message):
+        ranking.import_tags(store, data, _defects(store))
+    assert store.read_state("tags") is None

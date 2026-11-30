@@ -15,10 +15,28 @@ import pyloudnorm as pyln
 import pytest
 import soundfile as sf
 from fixtures import a2_dict, write_nam
-from pipeline_fixtures import build_library, by_name, set_qtech_raw, write_gate0_thresholds
+from pipeline_fixtures import (
+    build_library,
+    by_name,
+    set_features,
+    set_qtech_raw,
+    write_gate0_thresholds,
+)
 from scipy.signal import fftconvolve
 
-from nam_map import archetypes, pipeline, qtech, recommend, render, runner, verify, web
+from nam_map import (
+    archetypes,
+    dsp,
+    features,
+    pipeline,
+    qtech,
+    ranking,
+    recommend,
+    render,
+    runner,
+    verify,
+    web,
+)
 from nam_map.nam_file import read_nam
 from nam_map.store import Store
 
@@ -292,14 +310,18 @@ def test_malformed_content_length_is_400(app):
     conn.close()
 
 
-def test_archetype_link_is_url_encoded(app):
+def test_archetype_names_are_escaped_in_the_list_and_url_encoded_in_tab_links(app):
     store, _, base, _ = app
-    archetypes.add(store, "A B&C", "x")
+    archetypes.add(store, "A B&C", "x<y")
     html = _get(base + "/archetypes")[2].decode()
-    assert '<a href="/recommend?archetype=A%20B%26C">A B&amp;C</a>' in html
-    store.write_state("golden_candidates", {"A B&C": {"rule": "r", "candidates": []}})
-    html = _get(base + "/archetypes?all=1")[2].decode()
-    assert '<a href="/archetypes?archetype=A%20B%26C">A B&amp;C (0)</a>' in html
+    assert "<li>A B&amp;C — x&lt;y (골든 0)</li>" in html  # 태그가 없으면 탭 없이 목록만 있다
+    pid = recommend.load_library(store, W).ids[0]
+    store.write_state("tags", {pid: {"label": "one", "tags": [_tag("A B&C", "계열")]}})
+    html = _get(base + ALL_TAB)[2].decode()
+    assert '<a href="/archetypes?archetype=A%20B%26C">A B&amp;C (1)</a>' in html
+    html = _get(base + "/archetypes?archetype=A%20B%26C")[2].decode()
+    assert ("<h2>A B&amp;C 후보 (1)</h2>" in html, "<b>A B&amp;C (1)</b>" in html) == (True, True)
+    assert '<input type="hidden" name="archetype" value="A B&amp;C">' in html
 
 
 def test_new_blind_set_resets_answers(app, monkeypatch):
@@ -485,9 +507,7 @@ NAV_NAMES = [
     ("/guide", "안내"),
     ("/", "프로파일"),
     ("/gate0", "Gate 0 확인"),
-    ("/archetypes", "아키타입·골든"),
-    ("/blind?method=baseline", "블라인드 · 기준선"),
-    ("/blind?method=high_dim", "블라인드 · 고차원"),
+    ("/archetypes", "추천·골든"),
 ]
 
 
@@ -918,11 +938,11 @@ def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
     assert store.read_state("listening") is None
 
 
-# ---- 골든 후보 묶음(state/golden_candidates.json) ----
+# ---- 추천 탭(/archetypes): 엔진의 요구사항 기준 서열(state/tags.json) ----
 
 
 def _group_sections(html):
-    """`<h2>` 구역들: [(제목, 구역 HTML)]. 묶음 탭은 '이름 후보 (n)', 전체 목록 탭은 '후보'."""
+    """`<h2>` 구역들: [(제목, 구역 HTML)]. 아키타입 탭은 '이름 후보 (n)', 전체 탭은 '후보'."""
     parts = re.split(r"<h2>([^<]*)</h2>", html)[1:]
     return list(zip(parts[0::2], parts[1::2], strict=True))
 
@@ -934,75 +954,179 @@ def _tabs(html):
     return [(text, html_lib.unescape(href)) for href, text in found]
 
 
-BLUES_TAB = "/archetypes?archetype=Blues_EoB_Vocal"
-CLEAN_TAB = "/archetypes?archetype=Clean_Glassy_Funk"
+BLUES, CLEAN = "Blues_EoB_Vocal", "Clean_Glassy_Funk"
+BLUES_TAB = f"/archetypes?archetype={BLUES}"
+CLEAN_TAB = f"/archetypes?archetype={CLEAN}"
 ALL_TAB = "/archetypes?all=1"
+ORDER_NOTE = "순서는 등급(핵심 &gt; 계열 &gt; 약함)이 먼저, 그다음 점수다."
+ROW = rf'<span class="desc">([^<]*){GEAR} ([^<]*) <small class="why">([^<]*)</small></span>'
 
 
-def test_archetypes_page_shows_one_candidate_group_per_tab_in_file_order(app):
+def _tag(archetype, tier, why="근거"):
+    return {"archetype": archetype, "tier": tier, "why": why}
+
+
+def _mid_sound(db: float) -> np.ndarray:
+    """Blues 서명 중 700 Hz~1 kHz 미드만 다른 소리(나머지 항목은 모두 같다)."""
+    edges = dsp.erb_band_edges()
+    centers = np.sqrt(edges[:-1] * edges[1:])
+    v = np.zeros(len(features.NAMES))
+    lin = np.zeros(len(centers))
+    lin[(centers >= 620) & (centers <= 1000)] = db
+    v[features.BLOCKS["lin"]] = lin
+    return v
+
+
+def _defects(store):
+    return pipeline.qtech_defects(store, pipeline.list_profiles(store))
+
+
+def _desc(r):
+    """서열 한 줄의 글: 순위·이름·등급·점수(결함 캡처는 순위와 점수가 없다)."""
+    head = "순위 없음" if r.rank is None else str(r.rank)
+    score = "" if r.fit is None else f" · {r.fit:.1f}점"  # 정렬에 쓴 자릿수 그대로 보인다
+    return html_lib.escape(f"{head}. {r.label} — {r.tier}{score}")
+
+
+def test_archetypes_page_shows_the_engine_ranking_one_archetype_per_tab(app):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
     by_id = {e.profile_id: e for e in entries}
     lb = recommend.load_library(store, W)
-    a, b = lb.ids[1], lb.ids[0]  # 파일에 적은 순서를 지킨다(라이브러리 순서가 아니다)
-    groups = {
-        "Blues_EoB_Vocal": {
-            "rule": "Dumble & Two-Rock",
-            "candidates": [
-                {"profile_id": a, "label": "ODS <edge>"},
-                {"profile_id": b, "label": "SSS drive"},
-            ],
+    a, b = lb.ids[1], lb.ids[0]
+    set_features(store, a, _mid_sound(2.0))
+    set_features(store, b, _mid_sound(1.0))
+    store.write_state(
+        "tags",
+        {
+            a: {"label": "ODS <edge>", "tags": [_tag(BLUES, "계열", "Dumble & co")]},
+            b: {"label": "SSS drive", "tags": [_tag(BLUES, "계열"), _tag(CLEAN, "약함")]},
         },
-        "Clean_Glassy_Funk": {"rule": "없음", "candidates": []},
-    }
-    store.write_state("golden_candidates", groups)
-    # 탭을 고르지 않으면 파일의 첫 묶음이다
-    shown = {"/archetypes": BLUES_TAB, BLUES_TAB: BLUES_TAB, CLEAN_TAB: CLEAN_TAB, ALL_TAB: ALL_TAB}
+    )
+    want = ranking.rank(store, BLUES, _defects(store))
+    assert [r.profile_id for r in want.rows] == [
+        a,
+        b,
+    ]  # 미드가 큰 쪽이 위(서열 자체는 test_ranking)
+    # 탭을 고르지 않으면 첫 아키타입이다
+    names = [x.name for x in archetypes.load(store)]
+    shown = {"/archetypes": CLEAN_TAB, BLUES_TAB: BLUES_TAB, CLEAN_TAB: CLEAN_TAB, ALL_TAB: ALL_TAB}
     pages = {url: _get(base + url)[2].decode() for url in shown}
     assert {url: [title for title, _ in _group_sections(html)] for url, html in pages.items()} == {
-        "/archetypes": ["Blues_EoB_Vocal 후보 (2)"],
-        BLUES_TAB: ["Blues_EoB_Vocal 후보 (2)"],
-        CLEAN_TAB: ["Clean_Glassy_Funk 후보 (0)"],
+        "/archetypes": [f"{names[0]} 후보 (1)"],
+        BLUES_TAB: [f"{BLUES} 후보 (2)"],
+        CLEAN_TAB: [f"{CLEAN} 후보 (1)"],
         ALL_TAB: ["후보"],
     }
-    # 탭 줄은 어느 탭에서나 같고, 지금 보는 탭만 링크가 아니다
-    tabs = [
-        (f"{name} ({len(group['candidates'])})", f"/archetypes?archetype={name}")
-        for name, group in groups.items()
-    ] + [(f"전체 ({len(lb.ids)})", ALL_TAB)]
+    # 탭 줄: 아키타입 전부와 '전체'. 지금 보는 탭만 링크가 아니다
+    counts = ranking.counts(store, _defects(store))
+    tabs = [(f"{n} ({counts[n]})", f"/archetypes?archetype={n}") for n in names]
+    tabs.append((f"전체 ({len(lb.ids)})", ALL_TAB))
     assert {url: _tabs(html) for url, html in pages.items()} == {
         url: [(text, "" if tab == shown[url] else tab + "&di=di") for text, tab in tabs]
         for url in pages
     }
+    # 탭 화면이 추천이다: 위쪽의 아키타입 목록과 /recommend 링크는 없다
+    assert [html.count("/recommend") + html.count("<ul>") for html in pages.values()] == [0] * 4
     bodies = {url: _group_sections(html)[0][1] for url, html in pages.items()}
-    blues, clean, full = bodies[BLUES_TAB], bodies[CLEAN_TAB], bodies[ALL_TAB]
-    # 묶음의 한 줄 규칙 → 그 묶음의 후보 행(이름표·장비·재생·아키타입이 정해진 지정 버튼)
-    assert _texts(blues, "p") == ["Dumble &amp; Two-Rock"]
-    assert re.findall(rf'<span class="desc">([^<]*){GEAR} Q_tech ', blues) == [
-        ("ODS &lt;edge&gt;", _gear_of(by_id[a])),
-        ("SSS drive", _gear_of(by_id[b])),
+    blues, full = bodies[BLUES_TAB], bodies[ALL_TAB]
+    # 아키타입 설명·골든 수 → 순서 규칙 → 점수의 뜻. 한 줄에 한 사실
+    described = html_lib.escape(archetypes.get(store, BLUES).description)
+    assert _texts(blues, "p") == [
+        f"{described} · 골든 0개",
+        ORDER_NOTE,
+        f"점수는 {' · '.join(want.terms)}의 후보 내 백분위 평균이다. 귀로 확인하지 않았다.",
+    ]
+    # 서열 줄: 순위·이름·등급·점수, 장비, Q_tech, 등급의 근거
+    assert re.findall(ROW, blues) == [
+        (
+            _desc(r),
+            _gear_of(by_id[r.profile_id]),
+            f"Q_tech {lb.q[lb.ids.index(r.profile_id)]:.1f}",
+            w,
+        )
+        for r, w in zip(want.rows, ["Dumble &amp; co", "근거"], strict=True)
     ]
     assert _srcs(blues) == [f"/audio/{a}?di=di", f"/audio/{b}?di=di"]
     assert re.findall(r'name="(profile_id|archetype)" value="([^"]*)"', blues) == [
         ("profile_id", a),
-        ("archetype", "Blues_EoB_Vocal"),
+        ("archetype", BLUES),
         ("profile_id", b),
-        ("archetype", "Blues_EoB_Vocal"),
+        ("archetype", BLUES),
     ]
     assert (blues.count("<select"), blues.count("<button>골든 지정</button>")) == (0, 2)
-    assert (_texts(clean, "p"), _texts(clean, "li")) == (["없음"], [])
     # 전체 탭은 라이브러리 전부를 아키타입 고르는 칸과 함께 보여 준다
     assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in lb.ids]
     assert (full.count("<select"), full.count("<button>골든 지정</button>")) == (len(lb.ids),) * 2
-    # 묶음 행의 폼 값 그대로 지정하면, 그 행은 버튼 대신 지정됐다고 보여 준다
-    assert _post(base + "/golden", {"archetype": "Blues_EoB_Vocal", "profile_id": a})[0] == 200
-    assert [g.profile_id for g in archetypes.get(store, "Blues_EoB_Vocal").goldens] == [a]
-    blues = _group_sections(_get(base + BLUES_TAB)[2].decode())[0][1]
+
+
+def test_a_golden_stays_in_the_ranking_as_a_mark_and_its_rank_is_shown(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    a, b = recommend.load_library(store, W).ids[:2]
+    set_features(store, a, _mid_sound(2.0))
+    set_features(store, b, _mid_sound(1.0))
+    tags = {p: {"label": p[:4], "tags": [_tag(BLUES, "계열")]} for p in (a, b)}
+    store.write_state("tags", tags)
+    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": b})[0] == 200
+    assert [g.profile_id for g in archetypes.get(store, BLUES).goldens] == [b]
+    ((title, blues),) = _group_sections(_get(base + BLUES_TAB)[2].decode())
     rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
+    # 골든은 목록에서 빠지지 않는다: 같은 자리에 남고 버튼 자리에 표시만 붙는다
+    assert (title, _srcs(blues)) == (
+        f"{BLUES} 후보 (2)",
+        [f"/audio/{a}?di=di", f"/audio/{b}?di=di"],
+    )
     assert [("골든으로 지정됨" in r, "<button>골든 지정</button>" in r) for r in rows] == [
-        (True, False),
         (False, True),
+        (True, False),
     ]
+    want = ranking.rank(store, BLUES, _defects(store))
+    ranks = [r.rank for r in want.rows if r.golden]
+    assert ranks == [2]
+    notes = _texts(blues, "p")
+    assert (notes[0].endswith(" · 골든 1개"), notes[-1]) == (True, "골든의 순위: 2")
+    # 태그가 없는 캡처도 '전체' 탭에서 골든이 될 수 있다 — 서열에는 없으니 그 수를 알린다
+    untagged = recommend.load_library(store, W).ids[2]
+    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": untagged})[0] == 200
+    ((_, blues),) = _group_sections(_get(base + BLUES_TAB)[2].decode())
+    notes = _texts(blues, "p")
+    assert (notes[0].endswith(" · 골든 2개"), notes[-2:]) == (
+        True,
+        ["골든의 순위: 2", "서열에 없는 골든 1개(이 아키타입의 태그가 없다)."],
+    )
+    assert _srcs(blues) == [f"/audio/{a}?di=di", f"/audio/{b}?di=di"]
+
+
+def test_ranking_tab_lists_a_defect_capture_last_with_its_reason_and_no_button(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    ok, bad = recommend.load_library(store, W).ids[:2]
+    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    tags = {
+        p: {"label": name, "tags": [_tag(BLUES, "핵심")]} for p, name in ((bad, "bad"), (ok, "ok"))
+    }
+    store.write_state("tags", tags)
+    status, _, body = _get(base + BLUES_TAB)
+    assert status == 200  # 결함 후보 하나 때문에 화면 전체가 막히지 않는다
+    ((_, blues),) = _group_sections(body.decode())
+    want = ranking.rank(store, BLUES, _defects(store))
+    assert [(r.profile_id, r.rank) for r in want.rows] == [(ok, 1), (bad, None)]
+    assert [(text, note) for text, _, note, _ in re.findall(ROW, blues)] == [
+        (_desc(want.rows[0]), f"Q_tech {recommend.load_library(store, W).q[0]:.1f}"),
+        ("순위 없음. bad — 핵심", "결함: tail_dropout_ratio"),
+    ]
+    rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
+    assert ["<button>골든 지정</button>" in r for r in rows] == [True, False]
+    assert _srcs(blues) == [f"/audio/{pid}?di=di" for pid in (ok, bad)]  # 결함 캡처도 들어 본다
+    ((_, full),) = _group_sections(_get(base + ALL_TAB)[2].decode())
+    lb = recommend.load_library(store, W)
+    assert bad not in lb.ids
+    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in lb.ids]  # 전체 목록에는 없다
+    # 폼을 직접 보내도 골든이 되지 않는다
+    status, text = _post(base + "/golden", {"archetype": BLUES, "profile_id": bad})
+    assert (status, "결함: tail_dropout_ratio" in text) == (409, True)
+    assert archetypes.get(store, BLUES).goldens == []
 
 
 def test_archetype_tab_survives_a_clip_change_and_a_golden_post(app):
@@ -1011,114 +1135,121 @@ def test_archetype_tab_survives_a_clip_change_and_a_golden_post(app):
     _write_clip(store, "riff")
     lb = recommend.load_library(store, W)
     a, b = lb.ids[:2]
-    one = {"rule": "r", "candidates": [{"profile_id": a, "label": "x"}]}
-    store.write_state("golden_candidates", {"Blues_EoB_Vocal": one, "Clean_Glassy_Funk": one})
-    # 클립 고르기 폼이 지금 탭을 함께 보낸다(탭을 고르지 않았으면 보이는 첫 묶음)
+    store.write_state(
+        "tags", {a: {"label": "x", "tags": [_tag(BLUES, "계열"), _tag(CLEAN, "계열")]}}
+    )
+    # 클립 고르기 폼이 지금 탭을 함께 보낸다(탭을 고르지 않았으면 보이는 첫 아키타입)
+    first = archetypes.load(store)[0].name
     keep = {
-        "/archetypes": ("archetype", "Blues_EoB_Vocal"),
-        CLEAN_TAB: ("archetype", "Clean_Glassy_Funk"),
+        "/archetypes": ("archetype", first),
+        BLUES_TAB: ("archetype", BLUES),
         ALL_TAB: ("all", "1"),
     }
     pages = {url: _get(base + url)[2].decode() for url in keep}
     assert {
         url: re.findall(r'<form method="get"><p>(.*?)<label>', html) for url, html in pages.items()
     } == {url: [f'<input type="hidden" name="{k}" value="{v}">'] for url, (k, v) in keep.items()}
-    # 지정 폼: 묶음 탭은 아키타입이 정해져 있고, 전체 탭은 돌아올 탭을 함께 보낸다
+    # 지정 폼: 아키타입 탭은 아키타입이 정해져 있고, 전체 탭은 돌아올 탭을 함께 보낸다
     mark = '<input type="hidden" name="all" value="1">'
     assert {url: html.count(mark) for url, html in pages.items()} == {
         "/archetypes": 0,
-        CLEAN_TAB: 0,
+        BLUES_TAB: 0,
         ALL_TAB: 1 + len(lb.ids),
     }
-    form = {"archetype": "Clean_Glassy_Funk", "profile_id": a, "di": "riff"}
+    form = {"archetype": CLEAN, "profile_id": a, "di": "riff"}
     status, body = _post(base + "/golden", form)
     assert (status, f'href="{CLEAN_TAB}&amp;di=riff"' in body) == (200, True)
-    form = {"archetype": "Blues_EoB_Vocal", "profile_id": b, "all": "1"}
+    form = {"archetype": BLUES, "profile_id": b, "all": "1"}
     status, body = _post(base + "/golden", form)
     assert (status, f'href="{ALL_TAB}&amp;di=di"' in body) == (200, True)
 
 
-@pytest.mark.parametrize("groups", [{}, {"Blues_EoB_Vocal": {"rule": "r", "candidates": []}}])
-def test_archetype_tab_without_a_candidate_group_shows_every_capture(app, groups):
+@pytest.mark.parametrize("tags", [None, {}])
+def test_archetypes_page_without_tags_lists_every_capture_and_shows_no_tabs(app, tags):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    store.write_state("golden_candidates", groups)
+    if tags is not None:
+        store.write_state("tags", tags)
     lb = recommend.load_library(store, W)
-    # 골든을 지정하고 돌아오는 주소다 — 묶음이 없는 아키타입이어도 화면이 떠야 한다
-    status, _, body = _get(base + CLEAN_TAB)
-    html = body.decode()
-    assert (status, [title for title, _ in _group_sections(html)]) == (200, ["후보"])
-    assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in lb.ids]
-    # 묶음 파일이 비었으면 탭 줄이 없고, 있으면 '전체'가 지금 탭이다
-    tabs = [(f"{n} (0)", f"/archetypes?archetype={n}&di=di") for n in groups]
-    assert _tabs(html) == (tabs + [(f"전체 ({len(lb.ids)})", "")] if groups else [])
-    # '전체'가 지금 탭이면 지정한 뒤에도 전체 목록으로 돌아온다
-    mark = '<input type="hidden" name="all" value="1">'
-    assert html.count(mark) == len(lb.ids) * bool(groups)
+    items = archetypes.load(store)
+    # 골든을 지정하고 돌아오는 주소(?archetype=)도 같은 화면이다
+    for url in ("/archetypes", CLEAN_TAB):
+        status, _, body = _get(base + url)
+        html = body.decode()
+        assert (status, [title for title, _ in _group_sections(html)]) == (200, ["후보"])
+        assert (_tabs(html), html.count(".tabs{"), html.count('class="tabs"')) == ([], 1, 0)
+        assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in lb.ids]
+        # 탭이 없을 때만 아키타입 목록을 보여 준다(링크 없음)
+        top = html.split("<ul>")[1].split("</ul>")[0]
+        assert _texts(top, "li") == [
+            html_lib.escape(f"{x.name} — {x.description} (골든 0)") for x in items
+        ]
+        assert top.count("<a ") == 0
     status, _, body = _get(base + "/archetypes?archetype=No_Such")
     assert (status, "없는 아키타입: No_Such" in body.decode()) == (404, True)
 
 
-def test_candidate_group_shows_a_defect_capture_with_its_reason_and_no_button(app):
+def test_archetype_tab_without_candidates_is_an_empty_list_with_its_notes(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    ok, bad = recommend.load_library(store, W).ids[:2]
-    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
-    candidates = [{"profile_id": ok, "label": "ok"}, {"profile_id": bad, "label": "bad"}]
-    store.write_state(
-        "golden_candidates", {"Blues_EoB_Vocal": {"rule": "r", "candidates": candidates}}
+    archetypes.add(store, "Britpop_Wall", "Oasis")  # 서명이 없는 새 아키타입
+    pid = recommend.load_library(store, W).ids[0]
+    store.write_state("tags", {pid: {"label": "x", "tags": [_tag(BLUES, "계열")]}})
+    ((title, body),) = _group_sections(
+        _get(base + "/archetypes?archetype=Britpop_Wall")[2].decode()
     )
-    status, _, body = _get(base + "/archetypes")
-    assert status == 200  # 결함 후보 하나 때문에 화면 전체가 막히지 않는다
-    ((_, blues),) = _group_sections(body.decode())
-    ((_, full),) = _group_sections(_get(base + ALL_TAB)[2].decode())
-    rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
-    assert [
-        ("Q_tech " in r, "결함: tail_dropout_ratio" in r, "<button>골든 지정</button>" in r)
-        for r in rows
-    ] == [(True, False, True), (False, True, False)]
-    assert _srcs(blues) == [f"/audio/{pid}?di=di" for pid in (ok, bad)]  # 결함 캡처도 들어 본다
-    lb = recommend.load_library(store, W)
-    assert bad not in lb.ids
-    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in lb.ids]  # 전체 목록에는 없다
-    # 폼을 직접 보내도 골든이 되지 않는다
-    status, text = _post(base + "/golden", {"archetype": "Blues_EoB_Vocal", "profile_id": bad})
-    assert (status, "결함: tail_dropout_ratio" in text) == (409, True)
-    assert archetypes.get(store, "Blues_EoB_Vocal").goldens == []
+    assert (title, _texts(body, "li"), _srcs(body)) == ("Britpop_Wall 후보 (0)", [], [])
+    assert _texts(body, "p") == ["Oasis · 골든 0개", ORDER_NOTE, "이 아키타입은 소리 점수가 없다."]
+    status, _, body = _get(base + "/archetypes?archetype=No_Such")
+    assert (status, "없는 아키타입: No_Such" in body.decode()) == (404, True)
 
 
-def test_archetypes_page_without_candidate_groups_is_unchanged(app):
+def test_ranking_tab_skips_tags_of_captures_that_left_the_library_and_says_so(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    before = _get(base + "/archetypes")[2].decode()
-    store.write_state("golden_candidates", {})
-    assert _get(base + "/archetypes")[2].decode() == before
-    assert [title for title, _ in _group_sections(before)] == ["후보"]
+    pid = recommend.load_library(store, W).ids[0]
+    tags = {p: {"label": p[:4], "tags": [_tag(BLUES, "계열")]} for p in (pid, "f" * 64)}
+    store.write_state("tags", tags)
+    status, _, body = _get(base + BLUES_TAB)
+    ((title, blues),) = _group_sections(body.decode())
+    assert (status, title, _srcs(blues)) == (200, f"{BLUES} 후보 (1)", [f"/audio/{pid}?di=di"])
+    assert _texts(blues, "p")[-1] == "라이브러리에서 빠진 태그 1개는 건너뛰었다."
 
 
-_STRAY = {"profile_id": "f" * 64, "label": "y"}  # 라이브러리에 없는 프로파일
+def test_archetypes_page_says_so_when_every_tag_points_outside_the_library(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    gone = {c * 64: {"label": c, "tags": [_tag(BLUES, "계열")]} for c in "ef"}
+    store.write_state("tags", gone)
+    html = _get(base + "/archetypes")[2].decode()
+    # 쓸 태그가 없으니 탭은 없다. 태그가 무시됐다는 것은 알린다
+    assert (_tabs(html), [title for title, _ in _group_sections(html)]) == ([], ["후보"])
+    notes = [n for n in _texts(html, "p") if "태그" in n]
+    assert notes == [f"태그가 붙은 캡처 {len(gone)}개가 모두 라이브러리 밖이라 건너뛰었다."]
 
 
 @pytest.mark.parametrize(
-    ("groups", "message"),
+    ("tags", "message"),
     [
-        ({"No_Such": {"rule": "x", "candidates": []}}, "아키타입이 없다: No_Such"),
+        ({"a" * 64: {"label": "x", "tags": [_tag("No_Such", "계열")]}}, "아키타입이 없다: No_Such"),
+        ({"a" * 64: {"label": "x"}}, "tags"),  # 모양이 틀린 파일
+        ({"a" * 64: {"label": "x", "tags": [], "rule": "y"}}, "rule"),  # 모르는 키
+        ({"a" * 64: {"label": "x", "tags": [_tag(BLUES, "최고")]}}, "tier"),
         (
-            {"Blues_EoB_Vocal": {"rule": "x", "candidates": [_STRAY]}},
-            "라이브러리에 없다: ['ffffffffffff']",
+            {"a" * 64: {"label": "x", "tags": [_tag(BLUES, "핵심"), _tag(BLUES, "약함")]}},
+            "같은 아키타입",
         ),
-        ({"Blues_EoB_Vocal": {"rule": "x"}}, "candidates"),  # 모양이 틀린 파일
-        ({"Blues_EoB_Vocal": {"rule": "x", "candidates": [], "rules": "y"}}, "rules"),  # 모르는 키
-        ([], "golden_candidates"),
+        ([], "tags"),
     ],
 )
-def test_archetypes_page_rejects_a_bad_candidates_file(app, groups, message):
+def test_archetypes_page_rejects_a_bad_tags_file(app, tags, message):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    store.write_state("golden_candidates", groups)
-    status, ctype, body = _get(base + "/archetypes")
-    assert (status, ctype) == (409, "text/plain; charset=utf-8")
-    assert message in body.decode()
+    store.write_state("tags", tags)
+    for url in ("/archetypes", ALL_TAB):  # 고른 탭과 상관없이 파일 전체를 검사한다
+        status, ctype, body = _get(base + url)
+        assert (status, ctype) == (409, "text/plain; charset=utf-8")
+        assert message in body.decode()
 
 
 # ---- 안내(/guide): 전체 흐름과 용어 ----
@@ -1129,16 +1260,15 @@ GUIDE_STEPS = [  # (이름, 누가)
     ("기준 잡기", "엔진"),
     ("Gate 0 확인", "사람"),
     ("결함 검사", "엔진"),
-    ("골든 지정", "사람"),
-    ("자동 검증", "엔진"),
-    ("블라인드 청취", "사람"),
-    ("추천", "결과"),
+    ("태그", "에이전트"),
+    ("추천", "엔진"),
+    ("골든 표시", "사람"),
 ]
 GUIDE_LINKS = {  # 화면이 있는 단계만 이름이 링크다
     "측정": "/",
     "Gate 0 확인": "/gate0",
-    "골든 지정": "/archetypes",
     "추천": "/archetypes",
+    "골든 표시": "/archetypes",
 }
 GUIDE_TERMS = [
     "프로파일",
@@ -1149,8 +1279,8 @@ GUIDE_TERMS = [
     "Gate 0",
     "Q_tech",
     "아키타입",
+    "등급",
     "골든",
-    "방식",
 ]
 
 
@@ -1186,14 +1316,14 @@ def test_guide_page_renders_on_an_empty_root(tmp_path):
     assert _status(steps) == {
         "Gate 0 확인": "아직 없음",
         "결함 검사": "아직 없음",
-        "골든 지정": "골든 0개 · 2개 이상인 아키타입에 0개",
+        "태그": "캡처 0개",
+        "골든 표시": "골든 0개",
     }
     assert _texts(html, "dt") == GUIDE_TERMS
     assert _nav(html) == NAV_NAMES
-    # 골든은 엔진에 주는 본보기다: 여러 개면 평균이 기준이다(평균에는 골든보다 가까운 캡처도 있다)
-    # 추천은 닮은 정도만 잰다 — 어느 쪽이 더 좋은 소리인지는 가리지 않는다
+    # 추천은 요구사항에 가까운 순서다. 골든은 그 결과에 붙이는 표시이고 계산에 쓰이지 않는다
     why = {_texts(li, "b")[0]: re.findall(r'<div class="why">(.*?)</div>', li)[0] for li in steps}
-    assert ("평균" in why["골든 지정"], "닮은 정도만" in why["추천"]) == (True, True)
+    assert ("요구사항" in why["추천"], "계산에는 쓰지 않" in why["골든 표시"]) == (True, True)
     # 결함 검사는 엔진이 측정값으로 한다 — 귀로 들을 필요가 없다는 것을 그 줄이 말한다
     what = {_texts(li, "b")[0]: re.findall(r"<div>(.*?)</div>", li)[0] for li in steps}
     assert ("측정값" in what["결함 검사"], "귀로 들을 필요가 없다" in why["결함 검사"]) == (
@@ -1211,9 +1341,11 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
     for name, pid in [
         ("Blues_EoB_Vocal", lb.ids[0]),
         ("Blues_EoB_Vocal", lb.ids[1]),
-        ("Clean_Glassy_Funk", lb.ids[2]),  # 1개뿐인 아키타입은 검증 시행에 안 든다
+        ("Clean_Glassy_Funk", lb.ids[2]),
     ]:
         archetypes.set_golden(store, name, pid)
+    tagged = {pid: {"label": pid[:4], "tags": []} for pid in lb.ids[5:7]}
+    store.write_state("tags", tagged)
     before = store.read_state("listening")
     html, steps = _guide(base, "?di=riff")
     assert [(_texts(li, "b")[0], _texts(li, "small")[0]) for li in steps] == GUIDE_STEPS
@@ -1226,7 +1358,8 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
     assert _status(steps) == {
         "Gate 0 확인": f"확인 필요 {len(review)}개",
         "결함 검사": "결함 0개",
-        "골든 지정": "골든 3개 · 2개 이상인 아키타입에 2개",
+        "태그": f"캡처 {len(tagged)}개",
+        "골든 표시": "골든 3개",
     }
     # 한 줄에 한 사실: 긴 문단·표가 없다
     assert (html.count("<table"), _texts(html, "p")) == (0, [])
