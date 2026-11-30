@@ -1,0 +1,224 @@
+"""요구사항 기준 추천(2026-11-30 사용자 정의): 아키타입에 가까운 순서로 캡처를 세운다.
+
+서열 = 의미 등급 → 소리 점수.
+- 의미 등급: 에이전트가 캡처 이름·회로 계보를 해석(검색 포함)해 단 태그. state `tags.json`에
+  판정 결과만 둔다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`.
+  한 캡처가 여러 아키타입에 있어도 된다.
+- 소리 점수: 설계서 §4.3 서명 중 측정값으로 가를 수 있는 항목의, 후보 안 백분위 평균.
+골든은 계산에 쓰지 않는다 — 서열에서 귀로 확인한 캡처의 표시이고 목록에서 빠지지 않는다.
+결함 검사에 걸린 캡처는 순위와 점수 없이 끝에 둔다.
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from scipy import stats
+
+from nam_map import archetypes, dsp, features, pipeline
+from nam_map.models import Sha256
+from nam_map.store import Store
+
+TAGS = "tags"  # state 파일 이름
+TIERS = ("핵심", "계열", "약함")  # 기준 회로 그 자체 / 근거 있는 계보 / 이름·소리 중 일부만 맞음
+_IX = {name: i for i, name in enumerate(features.NAMES)}
+_LEVELS = (-30, -20, -10, -3)
+_SHAPE_REF_HZ = (100.0, 6000.0)  # 음량이 아니라 모양만 보려고 이 대역 평균을 뺀다
+_BANDS_HZ = {
+    "low": (60.0, 150.0),
+    "lowmid": (300.0, 630.0),
+    "mid750": (620.0, 1000.0),
+    "upmid": (1500.0, 3400.0),
+    "bite": (2500.0, 4300.0),
+    "air": (6000.0, 11500.0),
+}
+_EDGES = dsp.erb_band_edges()
+_CENTERS = np.sqrt(_EDGES[:-1] * _EDGES[1:])
+
+
+class Tag(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)  # 모르는 키는 조용히 버리지 않는다
+    archetype: str
+    tier: Literal["핵심", "계열", "약함"]
+    why: str
+
+
+class CaptureTags(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    label: str = Field(min_length=1)
+    tags: list[Tag]
+
+
+_TAGS = TypeAdapter(dict[Sha256, CaptureTags])
+
+
+@dataclass(frozen=True)
+class Ranked:
+    rank: int | None  # 결함 검사에 걸리면 None
+    profile_id: str
+    label: str
+    tier: str
+    why: str
+    fit: float | None  # 0~100. 결함 캡처와 서명 없는 아키타입은 None
+    defects: tuple[str, ...]
+    golden: bool
+
+
+@dataclass(frozen=True)
+class Ranking:
+    archetype: str
+    terms: tuple[str, ...]  # 점수에 쓴 서명 항목
+    rows: list[Ranked]  # 순위순, 결함 캡처는 끝
+    stale: int  # 라이브러리에서 빠져 건너뛴 태그 수
+
+
+def _power_db(db: np.ndarray) -> float:
+    return float(10 * np.log10(np.sum(10 ** (db / 10))))
+
+
+def _band(shape: np.ndarray, lo: float, hi: float) -> float:
+    return float(shape[(_CENTERS >= lo) & (_CENTERS <= hi)].mean())
+
+
+def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
+    """96차원 특징에서 서명이 쓰는 소리 기술값을 뽑는다."""
+    f = np.asarray(high_dim, dtype=np.float64)
+    if f.shape != (len(features.NAMES),) or not np.all(np.isfinite(f)):
+        raise ValueError(f"descriptors: 유한한 {len(features.NAMES)}차원 특징이어야 한다")
+    out = {}
+    for lv in _LEVELS:
+        h = np.array([f[_IX[f"harm_{lv}dB_h{k}"]] for k in features.HARM_ORDERS])
+        out[f"thd{lv}"] = _power_db(h)
+        if lv in (-20, -10):
+            out[f"even_odd{lv}"] = _power_db(h[0::2]) - _power_db(h[1::2])  # H2,4,.. − H3,5,..
+    out["palm_low"] = float(f[_IX["dyn_60-250Hz_palm_decay_log10tau"]])
+    lin = f[features.BLOCKS["lin"]]
+    shape = lin - _band(lin, *_SHAPE_REF_HZ)
+    return out | {name: _band(shape, lo, hi) for name, (lo, hi) in _BANDS_HZ.items()}
+
+
+# 설계서 §4.3 서명 중 지금 측정값으로 가를 수 있는 것만(값이 클수록 그 아키타입답다).
+# 새그·압축·터치 값은 캡처 사이 차이가 거의 없어 쓰지 않는다(2026-11-29 실측).
+# shortcut: 시드 아키타입만 서명이 있다, 새 아키타입도 소리 점수가 필요해지면 state로 옮긴다.
+SIGNATURES: dict[str, dict[str, Callable[[Mapping[str, float]], float]]] = {
+    "Clean_Glassy_Funk": {
+        "전 구간 저왜율": lambda d: -max(d[f"thd{lv}"] for lv in _LEVELS),
+        "300~600 Hz 딥": lambda d: -d["lowmid"],
+        "열린 초고역": lambda d: d["air"],
+    },
+    "Blues_EoB_Vocal": {
+        "짝수차 배음 우세": lambda d: (d["even_odd-20"] + d["even_odd-10"]) / 2,
+        "세게 칠수록 왜곡 증가": lambda d: d["thd-10"] - d["thd-30"],
+        "700 Hz~1 kHz 미드": lambda d: d["mid750"],
+    },
+    "Vintage_Plexi_Roar": {
+        "약하게 치면 깨끗해짐": lambda d: d["thd-10"] - d["thd-30"],
+        "2.5~4 kHz 바이트": lambda d: d["bite"],
+    },
+    "80s_HardRock_Crunch": {
+        "어퍼미드 중심": lambda d: d["upmid"],
+        "단단한 저역(팜뮤트가 빨리 죽음)": lambda d: -d["palm_low"],
+    },
+    "90s_Prog_Thrash_Tight": {
+        "홀수차 배음 우세": lambda d: -d["even_odd-10"],
+        "빠른 팜뮤트 감쇠": lambda d: -d["palm_low"],
+        "750 Hz 스쿱": lambda d: -d["mid750"],
+    },
+    "Modern_Djent_Surgical": {
+        "홀수차 배음 우세": lambda d: -d["even_odd-10"],
+        "60~150 Hz 타이트": lambda d: -d["low"],
+        "빠른 팜뮤트 감쇠": lambda d: -d["palm_low"],
+        "1.5~3.4 kHz 어택": lambda d: d["upmid"],
+    },
+}
+
+
+def load_tags(store: Store) -> dict[str, CaptureTags]:
+    raw = store.read_state(TAGS)
+    if raw is not None and not isinstance(raw, dict):  # 빈 목록도 틀린 파일이다
+        raise ValueError(f"{TAGS}.json은 프로파일 → 태그의 객체여야 한다")
+    return _TAGS.validate_python(raw or {})
+
+
+def _candidates(
+    store: Store, known: Mapping[str, Any]
+) -> tuple[dict[str, list[tuple[str, CaptureTags, Tag]]], dict[str, int]]:
+    """(아키타입 → 라이브러리 안 후보, 아키타입 → 라이브러리에서 빠져 건너뛴 태그 수)."""
+    names = [a.name for a in archetypes.load(store)]
+    found: dict[str, list] = {n: [] for n in names}
+    stale = dict.fromkeys(names, 0)
+    for pid, capture in load_tags(store).items():
+        for tag in capture.tags:
+            if tag.archetype not in found:
+                raise ValueError(f"{TAGS}.json의 아키타입이 없다: {tag.archetype}")
+            if pid in known:
+                found[tag.archetype].append((pid, capture, tag))
+            else:
+                stale[tag.archetype] += 1
+    return found, stale
+
+
+def counts(store: Store, defects: Mapping[str, Sequence[str]]) -> dict[str, int]:
+    """아키타입마다 후보 수(결함 캡처 포함, 라이브러리에서 빠진 것 제외)."""
+    return {name: len(c) for name, c in _candidates(store, defects)[0].items()}
+
+
+def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranking:
+    """`defects` = Gate 0를 통과한 프로파일 → 걸린 결함 지표(`pipeline.qtech_defects`)."""
+    goldens = {g.profile_id for g in archetypes.get(store, name).goldens}
+    found, stale = _candidates(store, defects)
+    sound = [c for c in found[name] if not defects[c[0]]]
+    terms = SIGNATURES.get(name, {})
+    fit: dict[str, float | None] = {pid: None for pid, _, _ in sound}
+    if terms and sound:
+        desc = [
+            descriptors(pipeline.rank_measurement(store, pid)["features"]["high_dim"])
+            for pid, _, _ in sound
+        ]
+        pct = np.mean(
+            [100 * stats.rankdata([term(d) for d in desc]) / len(desc) for term in terms.values()],
+            axis=0,
+        )
+        fit = {pid: round(float(x), 1) for (pid, _, _), x in zip(sound, pct, strict=True)}
+
+    def row(rank_: int | None, pid: str, capture: CaptureTags, tag: Tag) -> Ranked:
+        return Ranked(
+            rank=rank_,
+            profile_id=pid,
+            label=capture.label,
+            tier=tag.tier,
+            why=tag.why,
+            fit=fit.get(pid),
+            defects=tuple(defects[pid]),
+            golden=pid in goldens,
+        )
+
+    def by_label(c: tuple[str, CaptureTags, Tag]) -> tuple[str, str]:
+        return c[1].label, c[0]
+
+    # 등급 → 점수 → 이름(같은 점수의 순서를 고정한다)
+    ordered = sorted(
+        sound, key=lambda c: (TIERS.index(c[2].tier), -(fit[c[0]] or 0.0), *by_label(c))
+    )
+    flagged = sorted((c for c in found[name] if defects[c[0]]), key=by_label)
+    rows = [row(i, *c) for i, c in enumerate(ordered, 1)] + [row(None, *c) for c in flagged]
+    return Ranking(archetype=name, terms=tuple(terms), rows=rows, stale=stale[name])
+
+
+def import_tags(store: Store, data: Any, defects: Mapping[str, Sequence[str]]) -> int:
+    """태그 state를 통째로 바꾼다. 캡처 수를 돌려준다. 틀린 곳이 있으면 아무것도 쓰지 않는다."""
+    if not isinstance(data, dict):
+        raise ValueError(f"{TAGS}: 프로파일 → 태그의 객체여야 한다")
+    tags = _TAGS.validate_python(data)
+    names = {a.name for a in archetypes.load(store)}
+    for capture in tags.values():
+        for tag in capture.tags:
+            if tag.archetype not in names:
+                raise ValueError(f"{TAGS}: 아키타입이 없다: {tag.archetype}")
+    missing = sorted(pid[:12] for pid in tags if pid not in defects)
+    if missing:
+        raise ValueError(f"{TAGS}: 라이브러리에 없는 프로파일: {missing}")
+    store.write_state(TAGS, _TAGS.dump_python(tags, mode="json"))
+    return len(tags)

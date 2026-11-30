@@ -59,6 +59,25 @@ def test_archetype_commands_and_recommend(lib, capsys, tmp_path):
     assert archetypes.get(store, "Surf").goldens == []
 
 
+def test_tags_import_checks_the_file_against_the_library_before_writing(lib, capsys, tmp_path):
+    store, _, root, _ = lib
+    pid = sorted(pipeline.qtech_defects(store, pipeline.list_profiles(store)))[0]
+    tag = {"archetype": "Blues_EoB_Vocal", "tier": "계열", "why": "w"}
+    good = {pid: {"label": "one", "tags": [tag]}}
+    path = tmp_path / "tags.json"
+    path.write_text(json.dumps(good))
+    code, out, _ = _run(capsys, [*root, "tags", "import", str(path)])
+    assert (code, json.loads(out)) == (0, {"captures": len(good)})
+    assert store.read_state("tags") == good
+    # 라이브러리에 없는 프로파일·없는 파일은 에러이고, 저장된 태그는 그대로다
+    path.write_text(json.dumps({"f" * 64: {"label": "x", "tags": []}}))
+    code, _, err = _run(capsys, [*root, "tags", "import", str(path)])
+    assert (code, "라이브러리에 없는 프로파일: ['ffffffffffff']" in err) == (cli.EXIT_ERROR, True)
+    code, _, err = _run(capsys, [*root, "tags", "import", str(tmp_path / "none.json")])
+    assert (code, "none.json" in err) == (cli.EXIT_ERROR, True)
+    assert store.read_state("tags") == good
+
+
 def test_label_writes_state_and_rejects_bad_label(lib, capsys):
     store, entries, root, _ = lib
     pid = entries[0].profile_id

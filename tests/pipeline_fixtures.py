@@ -166,3 +166,10 @@ def fake_defect_measure(nf):
         v.name: (dict(FAKE_BASE) if v.name == "gate_0" else worse) for v in defects.VARIANTS
     }
     return {"base": dict(FAKE_BASE), "variants": variants}, {}
+
+
+def set_features(store: Store, profile_id: str, high_dim, mv: str = "1.0") -> None:
+    """저장된 측정값에서 한 서브모델의 96차원 특징만 덮어쓴다(소리 점수를 정해 놓을 때 쓴다)."""
+    scalars, arrays = store.load_result(profile_id)
+    scalars["submodels"][mv]["features"]["high_dim"] = [float(x) for x in high_dim]
+    store.save_result(profile_id, scalars, arrays)

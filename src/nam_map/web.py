@@ -1,7 +1,6 @@
 """로컬 HTML 화면(계획 3.9). 표준 라이브러리 `http.server`, 127.0.0.1에만 바인드한다.
 
-페이지: 안내(/guide — 전체 흐름·용어), 순위표(/), Gate 0 확인(/gate0), 골든 지정(/archetypes),
-추천(/recommend), 블라인드 시행(/blind).
+페이지: 안내(/guide — 전체 흐름·용어), 순위표(/), Gate 0 확인(/gate0), 추천·골든(/archetypes).
 모든 재생은 `render.render`를 거치고
 청취 기록에 기준 IR·DI sha256이 남는다. 기준 IR·DI가 없으면 재생은 409 에러다.
 듣는 DI 클립은 페이지마다 고르고(`?di=<이름>`), 그 페이지의 모든 재생에 같은 클립을 쓴다.
@@ -11,12 +10,11 @@
 캡처에 캐비넷 IR을 한 번 더 건 소리를 합성한다). 두 폴더에서 이름이 같은 파일은 같은 앰프로
 보고 한 카드에 묶는다. 라이브러리 밖 폴더라 점수·순위·추천·확인 필요 목록에 들지 않는다.
 
-/archetypes는 `state/golden_candidates.json`이 있으면 아키타입별 후보 묶음을 탭으로 나눠 그린다:
-`{아키타입: {"rule": 한 줄, "candidates": [{"profile_id", "label"}]}}`. 탭 하나에 묶음 하나
-(`?archetype=이름`, 고르지 않으면 파일의 첫 묶음), 후보는 파일에 적힌 순서대로다. 한 프로파일이 여러
-묶음에 있어도 된다. 전체 목록은 `?all=1` 탭이다. 묶음은 미리 세운 후보일 뿐이고, 골든은 사람이 듣고
-지정한다. 파일에 없는 아키타입·라이브러리 밖 프로파일이 적혀 있으면 409다.
-결함 검사에 걸린 후보는 그 줄에 걸린 지표만 보이고 지정 버튼이 없다.
+/archetypes가 추천 화면이다. 추천 = 요구사항(아키타입)에 가까운 순서(`ranking.rank`: 의미 등급 →
+소리 점수). 탭 하나에 아키타입 하나(`?archetype=이름`, 고르지 않으면 첫 아키타입), 한 프로파일이
+여러 탭에 있어도 된다. 전체 목록은 `?all=1` 탭이다. 골든은 서열에서 귀로 확인한 캡처의 표시일 뿐
+계산에 쓰지 않고, 목록에서 빠지지 않는다. 결함 검사에 걸린 후보는 순위 없이 끝에 나오고 걸린
+지표만 보이며 지정 버튼이 없다. 태그(state `tags.json`)가 없으면 탭 없이 전체 목록만 보인다.
 """
 
 import html
@@ -27,9 +25,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, TypeAdapter
 
-from nam_map import archetypes, listening, pipeline, recommend, render, verify
+from nam_map import archetypes, listening, pipeline, ranking, recommend, render, verify
 from nam_map.nam_file import read_nam
 from nam_map.store import Store
 
@@ -38,11 +35,8 @@ NAV = (
     ("/guide", "안내"),
     ("/", "프로파일"),
     ("/gate0", "Gate 0 확인"),
-    ("/archetypes", "아키타입·골든"),
-    ("/blind?method=baseline", "블라인드 · 기준선"),
-    ("/blind?method=high_dim", "블라인드 · 고차원"),
+    ("/archetypes", "추천·골든"),
 )
-GOLDEN_GROUPS = "golden_candidates"  # state 파일 이름
 REF_DIR = "gate0_reference"
 # 하위 폴더 → 재생기 이름
 REF_LABELS = {"amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
@@ -101,40 +95,26 @@ GUIDE_STEPS = (
         None,
     ),
     (
-        "골든 지정",
-        "사람",
-        "아키타입마다 '이 소리가 기준'이라고 할 캡처를 듣고 고른다.",
-        "엔진은 아키타입 이름만으로는 어떤 소리인지 모른다. 골든이 그 소리의 본보기다. "
-        "여러 개를 고르면 그 평균이 기준이 된다.",
-        "/archetypes",
-    ),
-    (
-        "자동 검증",
-        "엔진",
-        "골든 하나를 숨기고 나머지 골든으로 추천했을 때, 숨긴 골든이 "
-        f"상위 {listening.TOP_K} 안에 오는지 본다.",
-        "엔진이 닮았다고 보는 것이 내가 고른 것과 맞는지 미리 거른다. 골든이 2개 이상인 아키타입만 "
-        f"세고, {listening.AUTO_MIN_TRIALS}번 이상 해서 {listening.AUTO_MIN_RATE:.0%} 이상 맞으면 "
-        "통과다.",
-        None,
-    ),
-    (
-        "블라인드 청취",
-        "사람",
-        f"골든 소리를 듣고, 이름을 가린 보기 {1 + listening.N_CONTROLS}개 중 가장 닮은 것을 "
-        f"{listening.N_TRIALS}번 고른다.",
-        "엔진의 추천 1위가 귀에도 가장 닮게 들리는지 확인한다. "
-        f"{listening.PASS_MIN}번 이상 추천을 고르면 통과이고, "
-        "자동 검증을 넘은 방식만 해 볼 수 있다.",
+        "태그",
+        "에이전트",
+        "캡처 이름과 회로 계보를 읽어, 어느 아키타입에 얼마나 가까운지 등급을 단다.",
+        "엔진은 숫자만 재고 어떤 앰프인지는 모른다. 한 캡처가 여러 아키타입에 들 수 있다.",
         None,
     ),
     (
         "추천",
-        "결과",
-        f"아키타입을 고르면 골든에 가까운 캡처 {listening.TOP_K}개와, "
-        "더 가깝게 만드는 EQ 보정값이 나온다.",
-        "골든과 닮은 캡처를 라이브러리 전체에서 찾아 준다. "
-        "닮은 정도만 재고, 어느 쪽이 더 좋은 소리인지는 가리지 않는다.",
+        "엔진",
+        "아키타입마다 캡처를 등급이 먼저, 그다음 소리 점수 순으로 세운다.",
+        "요구사항에 가장 가까운 캡처가 위에 온다. "
+        "소리 점수는 그 아키타입의 특징을 측정값으로 잰 것이다.",
+        "/archetypes",
+    ),
+    (
+        "골든 표시",
+        "사람",
+        "추천 위쪽을 듣고 마음에 드는 캡처에 표시한다.",
+        "즐겨찾기다. 추천 계산에는 쓰지 않는다. "
+        "표시한 캡처가 위쪽에 있는지로 순서가 귀와 맞는지 본다.",
         "/archetypes",
     ),
 )
@@ -151,8 +131,8 @@ GUIDE_TERMS = (
         "0~100 점수는 참고로만 보여 준다.",
     ),
     ("아키타입", "목표로 삼는 톤의 이름표(예: 80년대 하드록 크런치)."),
-    ("골든", "아키타입의 기준으로, 사람이 듣고 지정한 앰프 전용 캡처."),
-    ("방식", "거리를 재는 두 방법(기준선·고차원). 추천마다 방식별 검증 상태가 함께 나온다."),
+    ("등급", "캡처가 아키타입의 기준 회로와 얼마나 가까운지: 핵심 > 계열 > 약함."),
+    ("골든", "추천에서 듣고 고른 캡처의 표시(즐겨찾기). 추천 계산에는 쓰지 않는다."),
 )
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
@@ -207,21 +187,6 @@ _STYLE = (
     ".steps{padding-left:1.5em}.steps li{margin:14px 0}.status{color:var(--accent)}"
     ".why{color:var(--muted)}"
 )
-
-
-class GoldenCandidate(BaseModel):
-    model_config = ConfigDict(extra="forbid")  # 모르는 키는 조용히 버리지 않는다
-    profile_id: str
-    label: str
-
-
-class GoldenGroup(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    rule: str
-    candidates: list[GoldenCandidate]
-
-
-_GOLDEN_GROUPS = TypeAdapter(dict[str, GoldenGroup])
 
 
 class HttpError(Exception):
@@ -373,12 +338,11 @@ class App:
             review = f"확인 필요 {sum(d.verdict == 'needs_review' for d in judg.values())}개"
             bad = pipeline.qtech_defects(self.store, profiles)
             defects = f"결함 {sum(map(bool, bad.values()))}개"
-        goldens = [len(a.goldens) for a in archetypes.load(self.store)]
-        paired = sum(n for n in goldens if n >= 2)  # 자동 검증은 이런 아키타입의 골든만 센다
         status = {
             "Gate 0 확인": review,
             "결함 검사": defects,
-            "골든 지정": f"골든 {sum(goldens)}개 · 2개 이상인 아키타입에 {paired}개",
+            "태그": f"캡처 {len(ranking.load_tags(self.store))}개",
+            "골든 표시": f"골든 {sum(len(a.goldens) for a in archetypes.load(self.store))}개",
         }
         steps = "".join(
             "<li><b>"
@@ -458,29 +422,29 @@ class App:
         lb = recommend.load_library(self.store, self.w)
         profiles = pipeline.list_profiles(self.store)
         meta = {p.profile_id: p.metadata for p in profiles}
-        defects = {k: v for k, v in pipeline.qtech_defects(self.store, profiles).items() if v}
-        opts = "".join(f"<option>{_e(a.name)}</option>" for a in archetypes.load(self.store))
-        arch = "".join(
-            f'<li><a href="{_e(_with_di("/recommend?archetype=" + quote(a.name, safe=""), clip))}">'
-            f"{_e(a.name)}</a> — "
-            f"{_e(a.description)} (골든 {len(a.goldens)})</li>"
-            for a in archetypes.load(self.store)
-        )
+        defects = pipeline.qtech_defects(self.store, profiles)
+        items = archetypes.load(self.store)
         pos = {pid: i for i, pid in enumerate(lb.ids)}
-
-        def row(pid: str, text: str, pick: str) -> str:
-            """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
-            note = f"Q_tech {lb.q[pos[pid]]:.1f}" if pid in pos else _e(_defect_note(defects[pid]))
-            return (
-                f'<li><span class="desc">{text}{_gear(meta[pid])} {note}'
-                f"</span> {_audio(_with_di('/audio/' + pid, clip))}{pick}</li>"
-            )
-
-        goldens = {a.name: {g.profile_id for g in a.goldens} for a in archetypes.load(self.store)}
         name = (q.get("archetype") or [None])[0]
-        if name is not None and name not in goldens:
+        if name is not None and name not in {a.name for a in items}:
             raise HttpError(HTTPStatus.NOT_FOUND, f"없는 아키타입: {name}")
         show_all = "all" in q
+        counts = ranking.counts(self.store, defects)  # 고른 탭과 상관없이 태그 파일 전체를 검사한다
+        tagged = any(counts.values())  # 태그가 없으면 탭 없이 전체 목록이다
+        if name is None and tagged and not show_all:
+            name = items[0].name
+        on_tab = tagged and not show_all
+        # '전체' 탭에서 지정하면 그 탭으로 돌아온다
+        back = '<input type="hidden" name="all" value="1">' if show_all else ""
+
+        def row(pid: str, text: str, pick: str, why: str = "") -> str:
+            """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
+            note = f"Q_tech {lb.q[pos[pid]]:.1f}" if pid in pos else _e(_defect_note(defects[pid]))
+            reason = f' <small class="why">{_e(why)}</small>' if why else ""
+            return (
+                f'<li><span class="desc">{text}{_gear(meta[pid])} {note}{reason}'
+                f"</span> {_audio(_with_di('/audio/' + pid, clip))}{pick}</li>"
+            )
 
         def form(pid: str, archetype: str) -> str:
             return (
@@ -489,48 +453,43 @@ class App:
                 f"{archetype}<button>골든 지정</button></form>"
             )
 
-        # state 파일 이름을 에러에 남긴다(모양이 틀리면 pydantic이 필드 이름을 알려 준다)
-        raw = self.store.read_state(GOLDEN_GROUPS)
-        if raw is not None and not isinstance(raw, dict):
-            raise ValueError(f"{GOLDEN_GROUPS}.json은 아키타입 → 묶음의 객체여야 한다")
-        groups = _GOLDEN_GROUPS.validate_python(raw or {})
-        for group_name, group in groups.items():  # 고른 탭과 상관없이 파일 전체를 검사한다
-            if group_name not in goldens:
-                raise ValueError(f"{GOLDEN_GROUPS}.json의 아키타입이 없다: {group_name}")
-            # 결함 캡처는 라이브러리 밖이지만 줄에 사유를 보인다 — 화면 전체를 막지 않는다
-            missing = [
-                c.profile_id[:12]
-                for c in group.candidates
-                if c.profile_id not in pos and c.profile_id not in defects
-            ]
-            if missing:
-                raise ValueError(f"{GOLDEN_GROUPS}.json의 프로파일이 라이브러리에 없다: {missing}")
-        if name is None and not show_all and groups:
-            name = next(iter(groups))
-        # 묶음이 없는 아키타입은 전체 목록이다 — 골든 지정 뒤 돌아오는 주소라 화면이 떠야 한다
-        group = None if show_all else groups.get(name)
-        # '전체' 탭에서 지정하면 그 탭으로 돌아온다(탭 줄이 없으면 아키타입 주소가 곧 전체 목록이다)
-        on_all_tab = group is None and (show_all or bool(groups))
-        back = '<input type="hidden" name="all" value="1">' if on_all_tab else ""
-        if group is not None:
+        if on_tab:
+            out = ranking.rank(self.store, name, defects)
             hidden = f'<input type="hidden" name="archetype" value="{_e(name)}">'
             rows = "".join(
                 row(
-                    c.profile_id,
-                    _e(c.label),
+                    r.profile_id,
+                    _e(
+                        f"{'순위 없음' if r.rank is None else r.rank}. {r.label} — {r.tier}"
+                        + ("" if r.fit is None else f" · {r.fit:.0f}점")
+                    ),
                     " 골든으로 지정됨"
-                    if c.profile_id in goldens[name]
+                    if r.golden
                     else ""
-                    if c.profile_id in defects
-                    else form(c.profile_id, hidden),
+                    if r.defects
+                    else form(r.profile_id, hidden),
+                    r.why,
                 )
-                for c in group.candidates
+                for r in out.rows
             )
+            a = next(x for x in items if x.name == name)
+            ranks = [str(r.rank) for r in out.rows if r.golden and r.rank is not None]
+            notes = [
+                f"{a.description} · 골든 {len(a.goldens)}개",
+                f"순서는 등급({' > '.join(ranking.TIERS)})이 먼저, 그다음 점수다.",
+                f"점수는 {' · '.join(out.terms)}의 후보 내 백분위 평균이다. 귀로 확인하지 않았다."
+                if out.terms
+                else "이 아키타입은 소리 점수가 없다.",
+                f"골든의 순위: {', '.join(ranks)}" if ranks else "",
+                f"라이브러리에서 빠진 태그 {out.stale}개는 건너뛰었다." if out.stale else "",
+            ]
             section = (
-                f"<h2>{_e(name)} 후보 ({len(group.candidates)})</h2>"
-                f'<p class="note">{_e(group.rule)}</p><ul class="rows">{rows}</ul>'
+                f"<h2>{_e(name)} 후보 ({len(out.rows)})</h2>"
+                + "".join(f'<p class="note">{_e(n)}</p>' for n in notes if n)
+                + f'<ul class="rows">{rows}</ul>'
             )
         else:
+            opts = "".join(f"<option>{_e(a.name)}</option>" for a in items)
             select = f'<select name="archetype">{opts}</select>'
             cands = "".join(row(pid, _e(pid[:12]), form(pid, select)) for pid in lb.ids)
             section = f'<h2>후보</h2><ul class="rows">{cands}</ul>'
@@ -540,22 +499,28 @@ class App:
                 return f"<b>{_e(text)}</b>"
             return f'<a href="{_e(_with_di(url, clip))}">{_e(text)}</a>'
 
-        tabs = [
-            tab(
-                f"/archetypes?archetype={quote(n, safe='')}",
-                f"{n} ({len(g.candidates)})",
-                g is group,
+        if tagged:
+            tabs = [
+                tab(
+                    f"/archetypes?archetype={quote(a.name, safe='')}",
+                    f"{a.name} ({counts[a.name]})",
+                    on_tab and a.name == name,
+                )
+                for a in items
+            ]
+            tabs.append(tab("/archetypes?all=1", f"전체 ({len(lb.ids)})", not on_tab))
+            head = f'<p class="tabs">{"".join(tabs)}</p>'
+        else:  # 탭이 없을 때만 아키타입 목록을 보인다 — 같은 이름이 두 번 나오지 않게
+            head = (
+                "<ul>"
+                + "".join(
+                    f"<li>{_e(a.name)} — {_e(a.description)} (골든 {len(a.goldens)})</li>"
+                    for a in items
+                )
+                + "</ul>"
             )
-            for n, g in groups.items()
-        ]
-        if tabs:
-            tabs.append(tab("/archetypes?all=1", f"전체 ({len(lb.ids)})", group is None))
         keep = {"all": "1"} if show_all else {"archetype": name} if name else {}
-        body = (
-            f"{_picker(self.store, clip, keep)}<ul>{arch}</ul>"
-            f"{f'<p class="tabs">{"".join(tabs)}</p>' if tabs else ''}{section}"
-        )
-        return _page("아키타입·골든", body, clip)
+        return _page("추천·골든", f"{_picker(self.store, clip, keep)}{head}{section}", clip)
 
     def golden(self, form: dict) -> bytes:
         clip = self._clip(form)  # 저장하기 전에 확인한다
