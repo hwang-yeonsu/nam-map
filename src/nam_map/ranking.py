@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from scipy import stats
 
 from nam_map import archetypes, dsp, features, pipeline
@@ -49,6 +49,13 @@ class CaptureTags(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     label: str = Field(min_length=1)
     tags: list[Tag]
+
+    @model_validator(mode="after")
+    def _one_tag_per_archetype(self) -> "CaptureTags":
+        names = [t.archetype for t in self.tags]
+        if len(set(names)) != len(names):  # 줄이 둘이 되고 점수 모집단이 부푼다
+            raise ValueError(f"한 캡처에 같은 아키타입 태그가 둘 이상이다: {sorted(names)}")
+        return self
 
 
 _TAGS = TypeAdapter(dict[Sha256, CaptureTags])

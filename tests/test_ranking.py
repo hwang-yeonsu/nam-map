@@ -177,9 +177,16 @@ def test_rank_marks_goldens_and_keeps_them_in_the_list(lib, tmp_path):
     _write(store, {a: ("a", [_tag("계열")]), b: ("b", [_tag("계열")])})
     sf.write(tmp_path / "ir.wav", np.r_[1.0, np.zeros(99)].astype(np.float32), 48000)
     render.set_reference_ir(store, tmp_path / "ir.wav")
-    archetypes.set_golden(store, M80, a)
+    before = ranking.rank(store, M80, _defects(store))
+    archetypes.set_golden(
+        store, M80, a
+    )  # 점수가 낮은 쪽을 골든으로 — 골든이 순서에 끼어들면 위로 온다
     out = ranking.rank(store, M80, _defects(store))
     assert [(r.rank, r.profile_id, r.golden) for r in out.rows] == [(1, b, False), (2, a, True)]
+    # 골든 지정은 순위도 점수도 바꾸지 않는다
+    assert [(r.rank, r.profile_id, r.fit) for r in out.rows] == [
+        (r.rank, r.profile_id, r.fit) for r in before.rows
+    ]
 
 
 def test_rank_skips_tags_of_captures_that_left_the_library_and_counts_them(lib):
@@ -256,6 +263,8 @@ def test_import_tags_validates_and_replaces_the_state(lib):
         ({"label": "x", "tags": [], "note": "y"}, "note"),  # 모르는 키
         ({"label": "x"}, "tags"),
         ({"label": "x", "tags": [{"archetype": M80, "tier": "핵심"}]}, "why"),
+        # 한 캡처에 같은 아키타입을 두 번 달면 줄이 둘이 되고 점수 모집단이 부푼다
+        ({"label": "x", "tags": [_tag("핵심"), _tag("약함")]}, "같은 아키타입"),
     ],
 )
 def test_import_tags_rejects_a_malformed_entry_and_writes_nothing(lib, entry, message):

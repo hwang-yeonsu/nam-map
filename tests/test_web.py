@@ -984,7 +984,7 @@ def _defects(store):
 def _desc(r):
     """서열 한 줄의 글: 순위·이름·등급·점수(결함 캡처는 순위와 점수가 없다)."""
     head = "순위 없음" if r.rank is None else str(r.rank)
-    score = "" if r.fit is None else f" · {r.fit:.0f}점"
+    score = "" if r.fit is None else f" · {r.fit:.1f}점"  # 정렬에 쓴 자릿수 그대로 보인다
     return html_lib.escape(f"{head}. {r.label} — {r.tier}{score}")
 
 
@@ -1086,6 +1086,16 @@ def test_a_golden_stays_in_the_ranking_as_a_mark_and_its_rank_is_shown(app):
     assert ranks == [2]
     notes = _texts(blues, "p")
     assert (notes[0].endswith(" · 골든 1개"), notes[-1]) == (True, "골든의 순위: 2")
+    # 태그가 없는 캡처도 '전체' 탭에서 골든이 될 수 있다 — 서열에는 없으니 그 수를 알린다
+    untagged = recommend.load_library(store, W).ids[2]
+    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": untagged})[0] == 200
+    ((_, blues),) = _group_sections(_get(base + BLUES_TAB)[2].decode())
+    notes = _texts(blues, "p")
+    assert (notes[0].endswith(" · 골든 2개"), notes[-2:]) == (
+        True,
+        ["골든의 순위: 2", "서열에 없는 골든 1개(이 아키타입의 태그가 없다)."],
+    )
+    assert _srcs(blues) == [f"/audio/{a}?di=di", f"/audio/{b}?di=di"]
 
 
 def test_ranking_tab_lists_a_defect_capture_last_with_its_reason_and_no_button(app):
@@ -1206,6 +1216,18 @@ def test_ranking_tab_skips_tags_of_captures_that_left_the_library_and_says_so(ap
     assert _texts(blues, "p")[-1] == "라이브러리에서 빠진 태그 1개는 건너뛰었다."
 
 
+def test_archetypes_page_says_so_when_every_tag_points_outside_the_library(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    gone = {c * 64: {"label": c, "tags": [_tag(BLUES, "계열")]} for c in "ef"}
+    store.write_state("tags", gone)
+    html = _get(base + "/archetypes")[2].decode()
+    # 쓸 태그가 없으니 탭은 없다. 태그가 무시됐다는 것은 알린다
+    assert (_tabs(html), [title for title, _ in _group_sections(html)]) == ([], ["후보"])
+    notes = [n for n in _texts(html, "p") if "태그" in n]
+    assert notes == [f"태그가 붙은 캡처 {len(gone)}개가 모두 라이브러리 밖이라 건너뛰었다."]
+
+
 @pytest.mark.parametrize(
     ("tags", "message"),
     [
@@ -1213,6 +1235,10 @@ def test_ranking_tab_skips_tags_of_captures_that_left_the_library_and_says_so(ap
         ({"a" * 64: {"label": "x"}}, "tags"),  # 모양이 틀린 파일
         ({"a" * 64: {"label": "x", "tags": [], "rule": "y"}}, "rule"),  # 모르는 키
         ({"a" * 64: {"label": "x", "tags": [_tag(BLUES, "최고")]}}, "tier"),
+        (
+            {"a" * 64: {"label": "x", "tags": [_tag(BLUES, "핵심"), _tag(BLUES, "약함")]}},
+            "같은 아키타입",
+        ),
         ([], "tags"),
     ],
 )

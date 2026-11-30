@@ -461,7 +461,7 @@ class App:
                     r.profile_id,
                     _e(
                         f"{'순위 없음' if r.rank is None else r.rank}. {r.label} — {r.tier}"
-                        + ("" if r.fit is None else f" · {r.fit:.0f}점")
+                        + ("" if r.fit is None else f" · {r.fit:.1f}점")  # 정렬에 쓴 자릿수
                     ),
                     " 골든으로 지정됨"
                     if r.golden
@@ -474,6 +474,7 @@ class App:
             )
             a = next(x for x in items if x.name == name)
             ranks = [str(r.rank) for r in out.rows if r.golden and r.rank is not None]
+            unlisted = len(a.goldens) - sum(r.golden for r in out.rows)  # '전체' 탭에서 지정한 것
             notes = [
                 f"{a.description} · 골든 {len(a.goldens)}개",
                 f"순서는 등급({' > '.join(ranking.TIERS)})이 먼저, 그다음 점수다.",
@@ -481,6 +482,7 @@ class App:
                 if out.terms
                 else "이 아키타입은 소리 점수가 없다.",
                 f"골든의 순위: {', '.join(ranks)}" if ranks else "",
+                f"서열에 없는 골든 {unlisted}개(이 아키타입의 태그가 없다)." if unlisted else "",
                 f"라이브러리에서 빠진 태그 {out.stale}개는 건너뛰었다." if out.stale else "",
             ]
             section = (
@@ -511,6 +513,7 @@ class App:
             tabs.append(tab("/archetypes?all=1", f"전체 ({len(lb.ids)})", not on_tab))
             head = f'<p class="tabs">{"".join(tabs)}</p>'
         else:  # 탭이 없을 때만 아키타입 목록을 보인다 — 같은 이름이 두 번 나오지 않게
+            ignored = len(ranking.load_tags(self.store))  # 태그는 있는데 쓸 것이 하나도 없다
             head = (
                 "<ul>"
                 + "".join(
@@ -518,6 +521,12 @@ class App:
                     for a in items
                 )
                 + "</ul>"
+                + (
+                    f'<p class="note">태그가 붙은 캡처 {ignored}개가 모두 라이브러리 밖이라 '
+                    "건너뛰었다.</p>"
+                    if ignored
+                    else ""
+                )
             )
         keep = {"all": "1"} if show_all else {"archetype": name} if name else {}
         return _page("추천·골든", f"{_picker(self.store, clip, keep)}{head}{section}", clip)
