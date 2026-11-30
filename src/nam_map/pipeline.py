@@ -30,7 +30,7 @@ from nam_map.store import Store, write_json_atomic
 
 RANK_MV = "1.0"  # 순위·조정 기준 서브모델 키(U2)
 S2_ARRAY = "s2_out_1.0"  # Gate 0 합성 양성용 S2 원출력 전체(max_value=1.0)
-REFERENCE_TONE = "82871"  # 라우드니스·대역 가중 기준 IR 3개(U7)
+REFERENCE_TONE = "82871"  # 라우드니스 기준 IR 3개(U7)
 DEFAULT_IR_DIR = Path("local/t3k/irs-t3k")
 EVAL_LOG = "evaluate_log.json"  # store.root 아래: 추론 실패·실행 시간
 HEARTBEAT_S = runner.HEARTBEAT_S
@@ -400,6 +400,13 @@ def qtech_defects(store: Store, profiles: Sequence[Profile]) -> dict[str, tuple[
         for pid, d in gate0_judgments(store, profiles).items()
         if d.verdict == "pass"
     }
+
+
+def usable_qtech(store: Store, profiles: Sequence[Profile]) -> dict[str, float]:
+    """추천·골든 대상(Gate 0 pass이고 결함 검사 통과) → RANK_MV 서브모델의 Q_tech. id 정렬 순."""
+    scores = qtech_scores(store, profiles)
+    defects = qtech_defects(store, profiles)
+    return {pid: scores[pid][RANK_MV].q for pid in sorted(scores) if not defects[pid]}
 
 
 def esr_count(profiles: Sequence[Profile]) -> int:
