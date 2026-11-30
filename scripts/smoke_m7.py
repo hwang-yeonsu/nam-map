@@ -2,9 +2,10 @@
 
 - 상태는 `local/smoke-state/`(사용자 상태 `local/state/`는 건드리지 않음). 결과·조정은 `local/`을
   공유하지만 조정은 결정적이라 같은 값을 다시 쓴다. Gate 0 채점은 리허설(조정용 절반)만 한다.
-- 아키타입은 대리 아키타입(같은 gear_make+gear_model ≥ 3)으로 채운다.
+- 아키타입 추가·수정·골든은 스모크 전용 아키타입 `smoke`로 한다. 태그가 없어 `recommend`의
+  서열은 비어 있다(종료 코드만 본다).
 - 렌더·서버는 코드로 합성한 DI와 로컬 IR 710732로 돌린다 — "스모크 — 기준 IR 아님".
-- 블라인드 답은 기계가 넣은 값이다(명령 동작 확인용, 청취 결과 아님).
+- Gate 0 결정은 기계가 넣은 값이다(명령 동작 확인용, 청취 결과 아님).
 결과(종료 코드 집계)는 `local/verify/smoke.json`.
 
     uv run python scripts/smoke_m7.py
@@ -21,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from nam_map import cli, dsp, pipeline, recommend, verify, web
+from nam_map import cli, dsp, pipeline, web
 from nam_map.store import Store, write_json_atomic
 
 ROOT = Path("local")
@@ -65,62 +66,36 @@ def main() -> int:
     run("set-reference-ir", "set-reference-ir", str(SMOKE_IR))
     run("set-di", "set-di", str(di))
 
-    w = dsp.reference_band_weights(pipeline.reference_irs(pipeline.DEFAULT_IR_DIR))
-    lb = recommend.load_library(store, w)
-    run("features", "features", lb.ids[0])
+    pid = next(iter(pipeline.usable_qtech(store, pipeline.list_profiles(store))))
+    run("features", "features", pid)
     run("archetype list", "archetype", "list")
-    groups = recommend.proxy_groups(store, lb)
-    for i, (gear, ids) in enumerate(groups.items()):
-        name = f"proxy_{i:02d}"
-        run("archetype add", "archetype", "add", name, f"대리: {gear}")
-        for pid in ids:
-            run("archetype golden", "archetype", "golden", name, pid)
-    run("archetype edit", "archetype", "edit", "proxy_00", "대리(수정 확인)")
-    run("recommend", "recommend", "proxy_00")
-    run("recommend(golden 없음)", "recommend", "Clean_Glassy_Funk")
-    run("verify hidden", "verify", "hidden")
-    run("verify proxy", "verify", "proxy")
-    hidden = verify.hidden(store, w)
-    passed = [
-        m for m in recommend.METHODS if hidden[m]["rate"] >= 0.7 and hidden[m]["trials"] >= 10
-    ]
-    expected = {"recommend(golden 없음)": 3}
-    if not passed:
-        expected["verify blind-make"] = 1  # 자동 검증 미통과 방식은 시행을 만들지 않는다(설계)
-    method = passed[0] if passed else "baseline"
-    if run("verify blind-make", "verify", "blind-make", "--method", method) == 0:
-        ts = verify.load_blind(store, method)
-        answers = ",".join(t.options[0] for t in ts.trials)
-        run("verify blind-grade", "verify", "blind-grade", "--method", method, "--answers", answers)
-    run("label", "label", lb.ids[0], "amp")
+    run("archetype add", "archetype", "add", "smoke", "스모크")
+    run("archetype golden", "archetype", "golden", "smoke", pid)
+    run("archetype edit", "archetype", "edit", "smoke", "스모크(수정 확인)")
+    run("recommend", "recommend", "smoke")
+    run("label", "label", pid, "amp")
     judg = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
     review = next(p for p, d in judg.items() if d.verdict == "needs_review")
     run("gate0 decide", "gate0", "decide", review, "--decision", "cab")
-    run("archetype ungolden", "archetype", "ungolden", "proxy_00", groups[next(iter(groups))][0])
+    run("archetype ungolden", "archetype", "ungolden", "smoke", pid)
 
-    server = web.make_server(store, w, port=0)
+    server = web.make_server(store, port=0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://{web.HOST}:{server.server_address[1]}"
-    for path in ("/", "/gate0", "/archetypes", "/recommend?archetype=proxy_00"):
+    for path in ("/", "/gate0", "/archetypes"):
         with urllib.request.urlopen(base + path) as r:
             codes[f"serve {path}"] = 0 if r.status == 200 else r.status
-    with urllib.request.urlopen(f"{base}/audio/{lb.ids[0]}") as r:
+    with urllib.request.urlopen(f"{base}/audio/{pid}") as r:
         codes["serve /audio"] = 0 if r.read()[:4] == b"RIFF" else 1
     server.shutdown()
     server.server_close()
     run("report", "report", "--out", str(STATE / "report.md"))
 
     stop.set()
-    summary = {
-        "commands": codes,
-        "note": NOTE,
-        "expected_nonzero": expected,
-        "elapsed_s": round(time.monotonic() - start),
-    }
+    summary = {"commands": codes, "note": NOTE, "elapsed_s": round(time.monotonic() - start)}
     write_json_atomic(ROOT / "verify/smoke.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
-    bad = {k: c for k, c in codes.items() if c != summary["expected_nonzero"].get(k, 0)}
-    return 1 if bad else 0
+    return 1 if any(codes.values()) else 0
 
 
 if __name__ == "__main__":

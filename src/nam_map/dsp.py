@@ -22,7 +22,6 @@ CEP_BAND_HZ = (50.0, 16000.0)
 CEP_ZERO_PAD = 16  # 퀘프렌시 격자 보간 배수
 WELCH_NPERSEG = 4096
 TARGET_LUFS = -18.0
-BAND_WEIGHT_FLOOR = 0.1
 CAB_IR_MAX_S = 1.0
 CAB_IR_ENERGY_S = 0.2
 CAB_IR_ENERGY_FRAC = 0.99
@@ -134,14 +133,6 @@ def loudness_gain_db(
     return float(
         np.mean([target - integrated_loudness(fftconvolve(y, check_signal(h, "ir"))) for h in irs])
     )
-
-
-def reference_band_weights(irs: Sequence[np.ndarray]) -> np.ndarray:
-    """IR별 ERB 밴드 선형 전력의 평균 → 최댓값 1 정규화 → 바닥 0.1(U7)."""
-    if len(irs) == 0:
-        raise ValueError("reference_band_weights: 기준 IR이 없다")
-    lin = np.mean([_erb_band_power(check_signal(h, "ir"), FS) for h in irs], axis=0)
-    return np.maximum(lin / lin.max(), BAND_WEIGHT_FLOOR)
 
 
 def load_irs(paths: Sequence[Path | str]) -> list[np.ndarray]:

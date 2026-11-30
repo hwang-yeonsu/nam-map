@@ -1,6 +1,6 @@
 """`nam-map` 진입점(계획 3.10). 출력은 JSON(집계·결과)이고, 오류는 stderr + 종료 코드.
 
-종료 코드: 0 성공, 1 도메인 오류(입력·상태 부족 등), 2 argparse 사용 오류, 3 골든 지정 필요.
+종료 코드: 0 성공, 1 도메인 오류(입력·상태 부족 등), 2 argparse 사용 오류.
 """
 
 import argparse
@@ -8,19 +8,16 @@ import json
 import os
 import sys
 from collections import Counter
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 
-import numpy as np
-
 from nam_map import (
     archetypes,
-    dsp,
     features,
     gate0,
     pipeline,
     ranking,
-    recommend,
     render,
     report,
     runner,
@@ -32,7 +29,7 @@ from nam_map.models import AdmissionStatus
 from nam_map.nam_file import validate_labels
 from nam_map.store import Store
 
-EXIT_ERROR, EXIT_GOLDEN_REQUIRED = 1, 3
+EXIT_ERROR = 1
 DEFAULT_REPORT = Path("reports/2026-11-28_phase1-measurement.md")
 T3K_CLIENT_ENV = "T3K_CLIENT_ID"
 
@@ -43,10 +40,6 @@ def _print(obj) -> None:
 
 def _store(a: argparse.Namespace) -> Store:
     return Store(root=a.root, state_dir=a.state_dir)
-
-
-def _weights(a) -> np.ndarray:
-    return dsp.reference_band_weights(pipeline.reference_irs(a.ir_dir))
 
 
 def _defects_dir(a, store: Store) -> Path:
@@ -110,7 +103,7 @@ def cmd_features(a, store: Store) -> None:
     )
 
 
-# ---- 아키타입·추천·검증 ----
+# ---- 아키타입·추천 ----
 
 
 def cmd_archetype(a, store: Store) -> None:
@@ -136,29 +129,15 @@ def cmd_tags(a, store: Store) -> None:
 
 
 def cmd_recommend(a, store: Store) -> None:
-    out = recommend.recommend(store, a.archetype, _weights(a))
-    for res in out["methods"].values():
-        res["top5"] = [r.model_dump(mode="json") for r in res["top5"]]
-        res["verification"] = res["verification"].model_dump(mode="json")
-    _print(out)
-
-
-def cmd_verify(a, store: Store) -> None:
-    match a.action:
-        case "hidden":
-            _print(verify.hidden(store, _weights(a)))
-        case "proxy":
-            _print(verify.proxy(store, _weights(a)))
-        case "blind-make":
-            ts = verify.blind_make(store, a.method, a.seed, _weights(a))
-            _print({"method": ts.method, "trials": len(ts.trials), "seed": ts.seed})
-        case "blind-grade":
-            g = verify.blind_grade(store, a.method, a.answers.split(","))
-            _print(g.model_dump(mode="json"))
+    if a.top is not None and a.top < 1:
+        raise ValueError(f"--top은 1 이상이어야 한다: {a.top}")
+    defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
+    out = asdict(ranking.rank(store, a.archetype, defects))
+    _print({**out, "rows": out["rows"][: a.top]})
 
 
 def cmd_report(a, store: Store) -> None:
-    md = report.write(store, _weights(a), _defects_dir(a, store), a.report_out)
+    md = report.write(store, _defects_dir(a, store), a.report_out)
     _print({"path": str(a.report_out), "lines": md.count("\n")})
 
 
@@ -183,7 +162,7 @@ def cmd_set_di(a, store: Store) -> None:
 
 
 def cmd_serve(a, store: Store) -> None:
-    server = web.make_server(store, _weights(a), a.port)
+    server = web.make_server(store, a.port)
     print(f"http://{web.HOST}:{server.server_address[1]}/", flush=True)
     try:
         server.serve_forever()
@@ -275,23 +254,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("file", type=Path, help="{profile_id: {label, tags: [{archetype, tier, why}]}}")
     s.set_defaults(func=cmd_tags)
 
-    s = sub.add_parser("recommend", help="아키타입 추천 상위 5(방식별)")
+    s = sub.add_parser("recommend", help="아키타입 추천: 요구사항에 가까운 순서(등급 → 소리 점수)")
     s.add_argument("archetype")
-    ir_dir(s)
+    s.add_argument("--top", type=int, default=None, help="앞에서 N줄만(기본: 전부)")
     s.set_defaults(func=cmd_recommend)
-
-    s = sub.add_parser("verify", help="숨긴 골든·대리·블라인드")
-    s.add_argument("action", choices=["hidden", "proxy", "blind-make", "blind-grade"])
-    s.add_argument("--method", choices=recommend.METHODS, default="baseline")
-    s.add_argument("--seed", type=int, default=20261128)
-    s.add_argument("--answers", default="", help="blind-grade: 고른 hash 10개(쉼표)")
-    ir_dir(s)
-    s.set_defaults(func=cmd_verify)
 
     s = sub.add_parser("report", help="인수 조건 16행 실측 리포트(집계만)")
     s.add_argument("--out", dest="report_out", type=Path, default=DEFAULT_REPORT)
     s.add_argument("--defects-dir", dest="out", type=Path, default=None)
-    ir_dir(s)
     s.set_defaults(func=cmd_report)
 
     s = sub.add_parser("label", help="gear_type 사용자 라벨")
@@ -311,7 +281,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("serve", help="로컬 화면(127.0.0.1)")
     s.add_argument("--port", type=int, default=8765)
-    ir_dir(s)
     s.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("t3k", help="TONE3000(사용자 직접 실행, 승인 뒤에만 다운로드)")
@@ -328,9 +297,6 @@ def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
     try:
         a.func(a, _store(a))
-    except recommend.GoldenRequired as e:
-        print(f"{e} — `nam-map archetype golden <아키타입> <hash>`로 지정할 것", file=sys.stderr)
-        return EXIT_GOLDEN_REQUIRED
     except (ValueError, OSError, gate0.ScoringSetConsumed, t3k.T3kError) as e:
         print(f"오류: {e}", file=sys.stderr)
         return EXIT_ERROR

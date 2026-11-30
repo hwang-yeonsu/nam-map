@@ -377,6 +377,45 @@ def test_qtech_defects_of_an_empty_library_and_without_gate0_calibration(tmp_pat
     assert pipeline.qtech_defects(store, pipeline.list_profiles(store)) == {}
 
 
+def test_usable_qtech_is_gate0_pass_minus_defects_with_the_rank_submodel_score(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    profiles = pipeline.list_profiles(store)
+    # 포함된 앰프 전용 중 Gate 0 pass: needs_review(경계·신호 cab)·amp_cab·pedal은 대상이 아니다
+    passed = sorted(
+        e.profile_id
+        for e in entries
+        if e.spec.gear_type == "amp" and e.spec.slope not in (CAB_SLOPE, NEAR_SLOPE)
+    )
+    at_line, below, lite_only, no_features = passed[:4]
+    line = qtech.FAIL_LINE["ring_peak_db"]
+    set_qtech_raw(store, at_line, ring_peak_db=line)  # 선과 같으면 걸린다
+    set_qtech_raw(store, below, ring_peak_db=float(np.nextafter(line, -np.inf)))
+    set_qtech_raw(store, lite_only, mv="0.5", ring_peak_db=line)  # 순위 기준 밖 서브모델
+    scalars, arrays = store.load_result(no_features)  # 특징은 읽지 않는다
+    del scalars["submodels"][pipeline.RANK_MV]["features"]
+    store.save_result(no_features, scalars, arrays)
+    got = pipeline.usable_qtech(store, profiles)
+    scores = pipeline.qtech_scores(store, profiles)
+    want = [p for p in passed if p != at_line]
+    assert list(got) == want  # id 정렬 순
+    assert got == {p: scores[p][pipeline.RANK_MV].q for p in want}
+    assert sorted(scores) == passed  # 결함 캡처도 점수 계산 대상에는 남는다
+
+
+def test_usable_qtech_needs_the_qtech_calibration_and_is_empty_when_all_are_flagged(tmp_path):
+    store, _ = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    profiles = pipeline.list_profiles(store)
+    with pytest.raises(ValueError, match="qtech calibrate"):
+        pipeline.usable_qtech(store, profiles)
+    pipeline.calibrate_qtech(store)
+    for pid in pipeline.qtech_defects(store, profiles):
+        set_qtech_raw(store, pid, asr_db=qtech.FAIL_LINE["asr_db"])
+    assert pipeline.usable_qtech(store, profiles) == {}
+
+
 def test_profiles_status_counts(tmp_path):
     store, entries = build_library(tmp_path)
     profiles = pipeline.list_profiles(store)

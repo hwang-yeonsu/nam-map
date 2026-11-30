@@ -1,4 +1,4 @@
-"""로컬 화면(계획 3.9): 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천·블라인드."""
+"""로컬 화면(계획 3.9): 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천."""
 
 import hashlib
 import html as html_lib
@@ -21,6 +21,7 @@ from pipeline_fixtures import (
     set_features,
     set_qtech_raw,
     write_gate0_thresholds,
+    write_retired_leftovers,
 )
 from scipy.signal import fftconvolve
 
@@ -31,16 +32,12 @@ from nam_map import (
     pipeline,
     qtech,
     ranking,
-    recommend,
     render,
     runner,
-    verify,
     web,
 )
 from nam_map.nam_file import read_nam
 from nam_map.store import Store
-
-W = np.linspace(0.1, 1.0, 32)
 
 
 @pytest.fixture
@@ -48,7 +45,7 @@ def app(tmp_path):
     store, entries = build_library(tmp_path)
     write_gate0_thresholds(store)
     pipeline.calibrate_qtech(store)
-    server = web.make_server(store, W, port=0)
+    server = web.make_server(store, port=0)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     yield store, entries, f"http://127.0.0.1:{server.server_address[1]}", tmp_path
@@ -98,9 +95,18 @@ def _options(html):
     return re.findall(r'<option value="([^"]*)"( selected)?>', html)
 
 
+def _usable(store):
+    """추천·골든 대상 → Q_tech(id 정렬 순)."""
+    return pipeline.usable_qtech(store, pipeline.list_profiles(store))
+
+
+def _ids(store):
+    return list(_usable(store))
+
+
 def test_binds_loopback_only(app):
     store, *_ = app
-    server = web.make_server(store, W, port=0)
+    server = web.make_server(store, port=0)
     assert server.server_address[0] == "127.0.0.1"
     server.server_close()
 
@@ -122,7 +128,7 @@ def test_index_lists_every_profile_with_status(app):
 
 def test_index_shows_why_a_defect_capture_is_left_out(app):
     store, entries, base, _ = app
-    bad = recommend.load_library(store, W).ids[0]
+    bad = _ids(store)[0]
     line = qtech.FAIL_LINE
     set_qtech_raw(store, bad, asr_db=line["asr_db"], ring_peak_db=line["ring_peak_db"])
     html = _get(base + "/")[2].decode()
@@ -182,62 +188,6 @@ def test_gate0_decision_post(app):
     assert status == 400
 
 
-def test_golden_and_recommend_pages(app):
-    store, entries, base, tmp_path = app
-    _configure_audio(store, tmp_path)
-    status, _, body = _get(base + "/recommend?archetype=Clean_Glassy_Funk")
-    assert status == 409
-    assert "골든 캡처 지정 필요: Clean_Glassy_Funk" in body.decode()
-    lb = recommend.load_library(store, W)
-    status, _ = _post(base + "/golden", {"archetype": "Clean_Glassy_Funk", "profile_id": lb.ids[0]})
-    assert status == 200
-    assert [g.profile_id for g in archetypes.get(store, "Clean_Glassy_Funk").goldens] == [lb.ids[0]]
-    status, _, body = _get(base + "/recommend?archetype=Clean_Glassy_Funk")
-    html = body.decode()
-    assert status == 200
-    want = recommend.recommend(store, "Clean_Glassy_Funk", W)
-    for m in recommend.METHODS:
-        for r in want["methods"][m]["top5"]:
-            assert f'data-method="{m}" data-rank="{r.rank}" data-profile="{r.profile_id}"' in html
-    assert html.count("<tr data-method=") == 10
-
-
-def test_blind_flow_hides_identity_and_grades(app, monkeypatch):
-    store, entries, base, tmp_path = app
-    _configure_audio(store, tmp_path)
-    lb = recommend.load_library(store, W)
-    for g in lb.ids[:2]:
-        archetypes.set_golden(store, "Blues_EoB_Vocal", g)
-    monkeypatch.setattr(
-        recommend,
-        "hidden_golden",
-        lambda lb, g: {m: {"trials": 10, "hits": 10, "rate": 1.0} for m in recommend.METHODS},
-    )
-    ts = verify.blind_make(store, "baseline", 2, W)
-    status, _, body = _get(base + "/blind?method=baseline")
-    html = body.decode()
-    assert status == 200
-    assert all(o not in html for o in ts.trials[0].options)  # 이름·hash 숨김
-    assert html.count('name="choice"') == 3
-    # 보기 오디오는 이름 없이 서버에서 그 프로파일로 풀린다(= /audio/<hash>와 같은 응답)
-    for k, pid in enumerate(ts.trials[0].options):
-        got = _get(f"{base}/blind-audio?method=baseline&trial=0&option={k}")
-        assert got == _get(f"{base}/audio/{pid}")
-    assert _get(f"{base}/blind-audio?method=baseline&trial=0&option=golden") == _get(
-        f"{base}/audio/{ts.trials[0].golden}"
-    )
-    for i, t in enumerate(ts.trials):
-        choice = (
-            t.options.index(t.recommendation)
-            if i < 6
-            else (t.options.index(next(o for o in t.options if o != t.recommendation)))
-        )
-        status, _ = _post(base + "/blind", {"method": "baseline", "trial": i, "choice": choice})
-        assert status == 200
-    (g,) = [r for r in store.read_state("listening") if r["kind"] == "blind_grade"]
-    assert (g["n_correct"], g["passed"]) == (6, False)
-
-
 def test_unknown_path_is_404(app):
     _, _, base, _ = app
     assert _get(base + "/nope")[0] == 404
@@ -267,39 +217,6 @@ def test_cross_origin_post_and_foreign_host_are_rejected(app):
     assert pipeline.gate0_decisions(store) == {pid: "pass"}
 
 
-def test_bad_blind_audio_index_is_400(app, monkeypatch):
-    store, _, base, tmp_path = app
-    _make_blind(store, tmp_path, monkeypatch)
-    assert _get(f"{base}/blind-audio?method=baseline&trial=99&option=0")[0] == 400
-    assert _get(f"{base}/blind-audio?method=baseline&trial=0&option=x")[0] == 400
-
-
-def _make_blind(store, tmp_path, monkeypatch, seed=2):
-    _configure_audio(store, tmp_path)
-    lb = recommend.load_library(store, W)
-    for g in lb.ids[:2]:
-        if g not in [x.profile_id for x in archetypes.get(store, "Blues_EoB_Vocal").goldens]:
-            archetypes.set_golden(store, "Blues_EoB_Vocal", g)
-    monkeypatch.setattr(
-        recommend,
-        "hidden_golden",
-        lambda lb, g: {m: {"trials": 10, "hits": 10, "rate": 1.0} for m in recommend.METHODS},
-    )
-    return verify.blind_make(store, "baseline", seed, W)
-
-
-def test_blind_audio_is_409_after_reference_ir_changed(app, monkeypatch):
-    store, _, base, tmp_path = app
-    _make_blind(store, tmp_path, monkeypatch)
-    other = tmp_path / "ir2.wav"
-    sf.write(other, np.r_[0.5, np.zeros(99)].astype(np.float32), 48000)
-    render.set_reference_ir(store, other)
-    status, _, body = _get(f"{base}/blind-audio?method=baseline&trial=0&option=0")
-    assert status == 409
-    assert "기준 IR" in body.decode()
-    assert store.read_state("listening") is None  # 재생 기록도 남지 않았다
-
-
 def test_malformed_content_length_is_400(app):
     conn = http.client.HTTPConnection("127.0.0.1", int(app[2].rsplit(":", 1)[1]))
     conn.putrequest("POST", "/golden")
@@ -315,28 +232,13 @@ def test_archetype_names_are_escaped_in_the_list_and_url_encoded_in_tab_links(ap
     archetypes.add(store, "A B&C", "x<y")
     html = _get(base + "/archetypes")[2].decode()
     assert "<li>A B&amp;C — x&lt;y (골든 0)</li>" in html  # 태그가 없으면 탭 없이 목록만 있다
-    pid = recommend.load_library(store, W).ids[0]
+    pid = _ids(store)[0]
     store.write_state("tags", {pid: {"label": "one", "tags": [_tag("A B&C", "계열")]}})
     html = _get(base + ALL_TAB)[2].decode()
     assert '<a href="/archetypes?archetype=A%20B%26C">A B&amp;C (1)</a>' in html
     html = _get(base + "/archetypes?archetype=A%20B%26C")[2].decode()
     assert ("<h2>A B&amp;C 후보 (1)</h2>" in html, "<b>A B&amp;C (1)</b>" in html) == (True, True)
     assert '<input type="hidden" name="archetype" value="A B&amp;C">' in html
-
-
-def test_new_blind_set_resets_answers(app, monkeypatch):
-    store, _, base, tmp_path = app
-    ts = _make_blind(store, tmp_path, monkeypatch)
-    for i in range(3):
-        _post(base + "/blind", {"method": "baseline", "trial": i, "choice": 0})
-    ts2 = _make_blind(store, tmp_path, monkeypatch, seed=3)  # 새 시행 → 답 초기화
-    assert verify.blind_answers(store, "baseline") == []
-    html = _get(base + "/blind?method=baseline")[2].decode()
-    assert "시행 1/10" in html
-    for i in range(10):
-        _post(base + "/blind", {"method": "baseline", "trial": i, "choice": 1})
-    assert verify.blind_answers(store, "baseline") == [t.options[1] for t in ts2.trials]
-    assert ts != ts2
 
 
 # --- DI 클립 고르기 ---
@@ -378,7 +280,7 @@ def test_pages_offer_every_clip_and_apply_the_choice_to_every_player(app, page):
     pids = (
         [p.profile_id for p in profiles if p.profile_id in judg]
         if page == "/gate0"
-        else recommend.load_library(store, W).ids
+        else _ids(store)
     )
     if page == "/gate0":
         pids = [p for p in pids if judg[p].verdict == "needs_review"]
@@ -400,8 +302,7 @@ def test_nav_and_post_links_keep_the_chosen_clip(app):
     form = {"profile_id": pid, "decision": "pass", "di": "riff"}
     status, body = _post(base + "/gate0/decide", form)
     assert (status, 'href="/gate0?di=riff"' in body) == (200, True)
-    lb = recommend.load_library(store, W)
-    form = {"archetype": "Clean_Glassy_Funk", "profile_id": lb.ids[0], "di": "riff"}
+    form = {"archetype": "Clean_Glassy_Funk", "profile_id": _ids(store)[0], "di": "riff"}
     status, body = _post(base + "/golden", form)
     back = 'href="/archetypes?archetype=Clean_Glassy_Funk&amp;di=riff"'
     assert (status, back in body) == (200, True)
@@ -414,38 +315,9 @@ def test_clip_names_are_escaped_in_html_and_urls(app):
     _write_clip(store, name)
     html = _get(f"{base}/archetypes?di={urllib.parse.quote(name, safe='')}")[2].decode()
     assert ("a&amp;b&quot;c", " selected") in _options(html)
-    lb = recommend.load_library(store, W)
-    assert f'src="/audio/{lb.ids[0]}?di=a%26b%22c"' in html
-    assert html.count('<input type="hidden" name="di" value="a&amp;b&quot;c">') == len(lb.ids)
-
-
-def test_blind_plays_the_chosen_clip_for_x_and_every_option(app, monkeypatch):
-    store, _, base, tmp_path = app
-    ts = _make_blind(store, tmp_path, monkeypatch)
-    _write_clip(store, "late")  # 시행을 만든 뒤 추가한 클립
-    html = _get(f"{base}/blind?method=baseline&di=late")[2].decode()
-    q = "/blind-audio?method=baseline&amp;trial=0&amp;option="
-    assert _srcs(html) == [f"{q}{o}&amp;di=late" for o in ("golden", 0, 1, 2)]
-    for k, pid in enumerate(ts.trials[0].options):
-        got = _get(f"{base}/blind-audio?method=baseline&trial=0&option={k}&di=late")
-        assert got == _get(f"{base}/audio/{pid}?di=late")
-    got = _get(f"{base}/blind-audio?method=baseline&trial=0&option=golden&di=late")
-    assert got == _get(f"{base}/audio/{ts.trials[0].golden}?di=late")
-    assert got != _get(f"{base}/audio/{ts.trials[0].golden}")  # 기본 클립과는 다른 소리
-    form = {"method": "baseline", "trial": 0, "choice": 0, "di": "late"}
-    status, body = _post(base + "/blind", form)
-    assert (status, 'href="/blind?method=baseline&amp;di=late"' in body) == (200, True)
-    assert verify.blind_answers(store, "baseline") == [ts.trials[0].options[0]]
-
-
-def test_blind_audio_refuses_a_recorded_clip_changed_after_the_trials(app, monkeypatch):
-    store, _, base, tmp_path = app
-    _write_clip(store, "riff")
-    _make_blind(store, tmp_path, monkeypatch)
-    _write_clip(store, "riff", step=3)  # 시행에 기록된 클립의 내용이 바뀌었다
-    status, _, body = _get(f"{base}/blind-audio?method=baseline&trial=0&option=0&di=riff")
-    assert (status, "DI 클립 'riff'" in body.decode()) == (409, True)
-    assert store.read_state("listening") is None
+    ids = _ids(store)
+    assert f'src="/audio/{ids[0]}?di=a%26b%22c"' in html
+    assert html.count('<input type="hidden" name="di" value="a&amp;b&quot;c">') == len(ids)
 
 
 @pytest.mark.parametrize("path", ["/gate0/decide", "/golden"])
@@ -453,10 +325,9 @@ def test_post_with_an_unknown_clip_saves_nothing(app, path):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
     pid = by_name(entries)["cal-near"].profile_id
-    lb = recommend.load_library(store, W)
     forms = {
         "/gate0/decide": {"profile_id": pid, "decision": "pass", "di": "nope"},
-        "/golden": {"archetype": "Clean_Glassy_Funk", "profile_id": lb.ids[0], "di": "nope"},
+        "/golden": {"archetype": "Clean_Glassy_Funk", "profile_id": _ids(store)[0], "di": "nope"},
     }
     assert _post(base + path, forms[path])[0] == 404
     assert pipeline.gate0_decisions(store) == {}
@@ -534,7 +405,6 @@ def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
         "@media (prefers-color-scheme:dark)",
         ":focus-visible{outline:",
         "}audio{width:280px",  # 재생기 폭 고정
-        "td audio{width:220px;max-width:none}",  # 표 안에서도 찌그러지지 않는다
         "tr:nth-child(odd) td{background:",  # 줄무늬
         ".rows>li{display:flex;flex-wrap:wrap",  # 좁은 폭에서 줄바꿈되는 행
         "button[value=pass]{",
@@ -561,22 +431,18 @@ def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
     )
 
 
-def test_list_items_are_rows_on_every_listening_page(app, monkeypatch):
+def test_list_items_are_rows_on_every_listening_page(app):
     store, _, base, tmp_path = app
-    _make_blind(store, tmp_path, monkeypatch)
-    pages = {
-        page: _get(base + page)[2].decode()
-        for page in ("/gate0", "/archetypes", "/blind?method=baseline")
-    }
+    _configure_audio(store, tmp_path)
+    pages = {page: _get(base + page)[2].decode() for page in ("/gate0", "/archetypes")}
     # 어느 청취 화면이든 '소리는 기준 IR을 거친다'는 안내가 한 번, 첫 재생기보다 앞에 나온다
     note = f'<p class="note">{IR_NOTE}</p>'
     assert {page: html.count(note) for page, html in pages.items()} == dict.fromkeys(pages, 1)
-    assert [html.index(note) < html.index("<audio") for html in pages.values()] == [True] * 3
+    assert [html.index(note) < html.index("<audio") for html in pages.values()] == [True] * 2
     lists = {page: re.findall(r"<(ul|ol)([^>]*)>", html) for page, html in pages.items()}
     assert lists == {
         "/gate0": [("ul", ' class="rows"')],
         "/archetypes": [("ul", ""), ("ul", ' class="rows"')],  # 아키타입 목록, 후보 행
-        "/blind?method=baseline": [("ol", ' class="rows"')],
     }
 
 
@@ -617,9 +483,9 @@ def _texts(html, tag):
 GEAR = r' <small class="gear">([^<]*)</small>'
 
 
-def test_pages_show_the_gear_of_every_capture(app, monkeypatch):
+def test_pages_show_the_gear_of_every_capture(app):
     store, entries, base, tmp_path = app
-    _make_blind(store, tmp_path, monkeypatch)  # Blues_EoB_Vocal 골든 2개
+    _configure_audio(store, tmp_path)
     by_id = {e.profile_id: e for e in entries}
     html = _get(base + "/")[2].decode()
     assert sorted(re.findall(rf"<td>([^<]*){GEAR}</td>", html)) == sorted(
@@ -632,30 +498,10 @@ def test_pages_show_the_gear_of_every_capture(app, monkeypatch):
     assert re.findall(rf'<span class="desc">([^<]*){GEAR} 라벨 ', html) == [
         (p.path.name, _gear_of(by_id[p.profile_id])) for p in review
     ]
-    lb = recommend.load_library(store, W)
     html = _get(base + "/archetypes")[2].decode()
     assert re.findall(rf'<span class="desc">(\w+){GEAR} Q_tech ', html) == [
-        (pid[:12], _gear_of(by_id[pid])) for pid in lb.ids
+        (pid[:12], _gear_of(by_id[pid])) for pid in _ids(store)
     ]
-    html = _get(base + "/recommend?archetype=Blues_EoB_Vocal")[2].decode()
-    want = recommend.recommend(store, "Blues_EoB_Vocal", W)
-    assert re.findall(rf'data-profile="(\w+)"><td>\d+</td><td>(\w+){GEAR}</td>', html) == [
-        (r.profile_id, r.profile_id[:12], _gear_of(by_id[r.profile_id]))
-        for m in recommend.METHODS
-        for r in want["methods"][m]["top5"]
-    ]
-
-
-def test_blind_page_shows_no_gear(app, monkeypatch):
-    store, entries, base, tmp_path = app
-    _make_blind(store, tmp_path, monkeypatch)
-    # 같은 픽스처의 /archetypes에는 장비명이 실제로 나온다 — 아래 단언이 빈말이 아니다
-    shown = re.findall(r"Acme \w+", _get(base + "/archetypes")[2].decode())
-    assert len(shown) == len(recommend.load_library(store, W).ids)
-    blind = _get(base + "/blind?method=baseline")[2].decode()
-    assert _texts(blind, "li") == ["보기 A", "보기 B", "보기 C"]
-    assert _texts(blind, "p")[-1] == "X"
-    assert re.findall(r"Acme|<small", blind) == []
 
 
 # --- Gate 0 기준 예시 ---
@@ -992,8 +838,9 @@ def test_archetypes_page_shows_the_engine_ranking_one_archetype_per_tab(app):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
     by_id = {e.profile_id: e for e in entries}
-    lb = recommend.load_library(store, W)
-    a, b = lb.ids[1], lb.ids[0]
+    q = _usable(store)
+    ids = list(q)
+    a, b = ids[1], ids[0]
     set_features(store, a, _mid_sound(2.0))
     set_features(store, b, _mid_sound(1.0))
     store.write_state(
@@ -1021,7 +868,7 @@ def test_archetypes_page_shows_the_engine_ranking_one_archetype_per_tab(app):
     # 탭 줄: 아키타입 전부와 '전체'. 지금 보는 탭만 링크가 아니다
     counts = ranking.counts(store, _defects(store))
     tabs = [(f"{n} ({counts[n]})", f"/archetypes?archetype={n}") for n in names]
-    tabs.append((f"전체 ({len(lb.ids)})", ALL_TAB))
+    tabs.append((f"전체 ({len(ids)})", ALL_TAB))
     assert {url: _tabs(html) for url, html in pages.items()} == {
         url: [(text, "" if tab == shown[url] else tab + "&di=di") for text, tab in tabs]
         for url in pages
@@ -1042,7 +889,7 @@ def test_archetypes_page_shows_the_engine_ranking_one_archetype_per_tab(app):
         (
             _desc(r),
             _gear_of(by_id[r.profile_id]),
-            f"Q_tech {lb.q[lb.ids.index(r.profile_id)]:.1f}",
+            f"Q_tech {q[r.profile_id]:.1f}",
             w,
         )
         for r, w in zip(want.rows, ["Dumble &amp; co", "근거"], strict=True)
@@ -1056,14 +903,14 @@ def test_archetypes_page_shows_the_engine_ranking_one_archetype_per_tab(app):
     ]
     assert (blues.count("<select"), blues.count("<button>골든 지정</button>")) == (0, 2)
     # 전체 탭은 라이브러리 전부를 아키타입 고르는 칸과 함께 보여 준다
-    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in lb.ids]
-    assert (full.count("<select"), full.count("<button>골든 지정</button>")) == (len(lb.ids),) * 2
+    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in ids]
+    assert (full.count("<select"), full.count("<button>골든 지정</button>")) == (len(ids),) * 2
 
 
 def test_a_golden_stays_in_the_ranking_as_a_mark_and_its_rank_is_shown(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    a, b = recommend.load_library(store, W).ids[:2]
+    a, b = _ids(store)[:2]
     set_features(store, a, _mid_sound(2.0))
     set_features(store, b, _mid_sound(1.0))
     tags = {p: {"label": p[:4], "tags": [_tag(BLUES, "계열")]} for p in (a, b)}
@@ -1087,7 +934,7 @@ def test_a_golden_stays_in_the_ranking_as_a_mark_and_its_rank_is_shown(app):
     notes = _texts(blues, "p")
     assert (notes[0].endswith(" · 골든 1개"), notes[-1]) == (True, "골든의 순위: 2")
     # 태그가 없는 캡처도 '전체' 탭에서 골든이 될 수 있다 — 서열에는 없으니 그 수를 알린다
-    untagged = recommend.load_library(store, W).ids[2]
+    untagged = _ids(store)[2]
     assert _post(base + "/golden", {"archetype": BLUES, "profile_id": untagged})[0] == 200
     ((_, blues),) = _group_sections(_get(base + BLUES_TAB)[2].decode())
     notes = _texts(blues, "p")
@@ -1101,7 +948,8 @@ def test_a_golden_stays_in_the_ranking_as_a_mark_and_its_rank_is_shown(app):
 def test_ranking_tab_lists_a_defect_capture_last_with_its_reason_and_no_button(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    ok, bad = recommend.load_library(store, W).ids[:2]
+    ids = _ids(store)
+    ok, bad = ids[:2]
     set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
     tags = {
         p: {"label": name, "tags": [_tag(BLUES, "핵심")]} for p, name in ((bad, "bad"), (ok, "ok"))
@@ -1113,16 +961,16 @@ def test_ranking_tab_lists_a_defect_capture_last_with_its_reason_and_no_button(a
     want = ranking.rank(store, BLUES, _defects(store))
     assert [(r.profile_id, r.rank) for r in want.rows] == [(ok, 1), (bad, None)]
     assert [(text, note) for text, _, note, _ in re.findall(ROW, blues)] == [
-        (_desc(want.rows[0]), f"Q_tech {recommend.load_library(store, W).q[0]:.1f}"),
+        (_desc(want.rows[0]), f"Q_tech {_usable(store)[ok]:.1f}"),
         ("순위 없음. bad — 핵심", "결함: tail_dropout_ratio"),
     ]
     rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
     assert ["<button>골든 지정</button>" in r for r in rows] == [True, False]
     assert _srcs(blues) == [f"/audio/{pid}?di=di" for pid in (ok, bad)]  # 결함 캡처도 들어 본다
     ((_, full),) = _group_sections(_get(base + ALL_TAB)[2].decode())
-    lb = recommend.load_library(store, W)
-    assert bad not in lb.ids
-    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in lb.ids]  # 전체 목록에는 없다
+    left = [pid for pid in ids if pid != bad]
+    assert _ids(store) == left
+    assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in left]  # 전체 목록에는 없다
     # 폼을 직접 보내도 골든이 되지 않는다
     status, text = _post(base + "/golden", {"archetype": BLUES, "profile_id": bad})
     assert (status, "결함: tail_dropout_ratio" in text) == (409, True)
@@ -1133,8 +981,8 @@ def test_archetype_tab_survives_a_clip_change_and_a_golden_post(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
     _write_clip(store, "riff")
-    lb = recommend.load_library(store, W)
-    a, b = lb.ids[:2]
+    ids = _ids(store)
+    a, b = ids[:2]
     store.write_state(
         "tags", {a: {"label": "x", "tags": [_tag(BLUES, "계열"), _tag(CLEAN, "계열")]}}
     )
@@ -1154,7 +1002,7 @@ def test_archetype_tab_survives_a_clip_change_and_a_golden_post(app):
     assert {url: html.count(mark) for url, html in pages.items()} == {
         "/archetypes": 0,
         BLUES_TAB: 0,
-        ALL_TAB: 1 + len(lb.ids),
+        ALL_TAB: 1 + len(ids),
     }
     form = {"archetype": CLEAN, "profile_id": a, "di": "riff"}
     status, body = _post(base + "/golden", form)
@@ -1170,7 +1018,7 @@ def test_archetypes_page_without_tags_lists_every_capture_and_shows_no_tabs(app,
     _configure_audio(store, tmp_path)
     if tags is not None:
         store.write_state("tags", tags)
-    lb = recommend.load_library(store, W)
+    ids = _ids(store)
     items = archetypes.load(store)
     # 골든을 지정하고 돌아오는 주소(?archetype=)도 같은 화면이다
     for url in ("/archetypes", CLEAN_TAB):
@@ -1178,7 +1026,7 @@ def test_archetypes_page_without_tags_lists_every_capture_and_shows_no_tabs(app,
         html = body.decode()
         assert (status, [title for title, _ in _group_sections(html)]) == (200, ["후보"])
         assert (_tabs(html), html.count(".tabs{"), html.count('class="tabs"')) == ([], 1, 0)
-        assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in lb.ids]
+        assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in ids]
         # 탭이 없을 때만 아키타입 목록을 보여 준다(링크 없음)
         top = html.split("<ul>")[1].split("</ul>")[0]
         assert _texts(top, "li") == [
@@ -1193,7 +1041,7 @@ def test_archetype_tab_without_candidates_is_an_empty_list_with_its_notes(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
     archetypes.add(store, "Britpop_Wall", "Oasis")  # 서명이 없는 새 아키타입
-    pid = recommend.load_library(store, W).ids[0]
+    pid = _ids(store)[0]
     store.write_state("tags", {pid: {"label": "x", "tags": [_tag(BLUES, "계열")]}})
     ((title, body),) = _group_sections(
         _get(base + "/archetypes?archetype=Britpop_Wall")[2].decode()
@@ -1207,7 +1055,7 @@ def test_archetype_tab_without_candidates_is_an_empty_list_with_its_notes(app):
 def test_ranking_tab_skips_tags_of_captures_that_left_the_library_and_says_so(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    pid = recommend.load_library(store, W).ids[0]
+    pid = _ids(store)[0]
     tags = {p: {"label": p[:4], "tags": [_tag(BLUES, "계열")]} for p in (pid, "f" * 64)}
     store.write_state("tags", tags)
     status, _, body = _get(base + BLUES_TAB)
@@ -1305,7 +1153,7 @@ def _status(steps):
 def test_guide_page_renders_on_an_empty_root(tmp_path):
     # 안내는 아무것도 준비하지 않았을 때 읽는다: 평가·조정·기준 IR이 없어도 떠야 한다
     store = Store(tmp_path / "root")
-    server = web.make_server(store, W, port=0)
+    server = web.make_server(store, port=0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         html, steps = _guide(f"http://127.0.0.1:{server.server_address[1]}")
@@ -1337,14 +1185,14 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
     _configure_audio(store, tmp_path)
     _write_clip(store, "riff")
     review = _review_ids(store)
-    lb = recommend.load_library(store, W)
+    ids = _ids(store)
     for name, pid in [
-        ("Blues_EoB_Vocal", lb.ids[0]),
-        ("Blues_EoB_Vocal", lb.ids[1]),
-        ("Clean_Glassy_Funk", lb.ids[2]),
+        ("Blues_EoB_Vocal", ids[0]),
+        ("Blues_EoB_Vocal", ids[1]),
+        ("Clean_Glassy_Funk", ids[2]),
     ]:
         archetypes.set_golden(store, name, pid)
-    tagged = {pid: {"label": pid[:4], "tags": []} for pid in lb.ids[5:7]}
+    tagged = {pid: {"label": pid[:4], "tags": []} for pid in ids[5:7]}
     store.write_state("tags", tagged)
     before = store.read_state("listening")
     html, steps = _guide(base, "?di=riff")
@@ -1371,7 +1219,7 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
     )
     assert len(_texts(html, "dd")) == len(GUIDE_TERMS)
     # 선에 걸린 캡처가 생기면 그 개수가 나온다(Gate 0 pass만 센다)
-    bad = [lb.ids[3], lb.ids[4]]
+    bad = [ids[3], ids[4]]
     for pid in (*bad, review[0]):
         set_qtech_raw(store, pid, ring_peak_db=qtech.FAIL_LINE["ring_peak_db"])
     assert _status(_guide(base)[1])["결함 검사"] == f"결함 {len(bad)}개"
@@ -1402,9 +1250,8 @@ def test_pages_work_with_an_old_qtech_spearman_record_and_leave_it_alone(app):
     # 없어진 단계가 남긴 표본 파일도 그대로 둔다
     sample = store.state_dir / "qtech_sample.json"
     sample.write_text('{"seed": 1, "profile_ids": [], "ir_sha256": "' + sha + '"}')
-    lb = recommend.load_library(store, W)
-    archetypes.set_golden(store, "Blues_EoB_Vocal", lb.ids[0])
-    pages = ("/guide", "/", "/gate0", "/archetypes", "/recommend?archetype=Blues_EoB_Vocal")
+    archetypes.set_golden(store, "Blues_EoB_Vocal", _ids(store)[0])
+    pages = ("/guide", "/", "/gate0", "/archetypes")
     assert [_get(base + page)[0] for page in pages] == [200] * len(pages)
     pid = by_name(entries)["cal-near"].profile_id
     assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
@@ -1414,3 +1261,36 @@ def test_pages_work_with_an_old_qtech_spearman_record_and_leave_it_alone(app):
     ]
     assert store.read_state("listening")[0] == old
     assert sample.is_file()
+
+
+def test_pages_work_with_leftovers_of_the_retired_recommendation_and_leave_them_alone(app):
+    store, entries, base, tmp_path = app
+    sha = _configure_audio(store, tmp_path)
+    old, files = write_retired_leftovers(store, sha)
+    pages = ("/guide", "/", "/gate0", "/archetypes", ALL_TAB, BLUES_TAB)
+    assert [_get(base + page)[0] for page in pages] == [200] * len(pages)
+    # 없어진 화면은 옛 시행 파일이 남아 있어도 없는 주소다
+    got = [
+        _get(f"{base}/recommend?archetype={BLUES}")[0],
+        _get(base + "/blind?method=baseline")[0],
+        _get(base + "/blind-audio?method=baseline&trial=0&option=0")[0],
+        _post(base + "/blind", {"method": "baseline", "trial": 2, "choice": 0})[0],
+    ]
+    assert got == [404] * 4
+    assert store.read_state("listening") == old
+    # 옛 기록이 든 파일에도 재생·결정 기록이 덧붙는다
+    pid = by_name(entries)["cal-near"].profile_id
+    assert _get(f"{base}/audio/{pid}")[0] == 200
+    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
+    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": _ids(store)[0]})[0] == 200
+    assert store.read_state("listening") == [
+        *old,
+        {
+            "kind": "play",
+            "profile_id": pid,
+            "ir_sha256": sha,
+            "di_sha256": render.di_clip(store)[1],
+        },
+        {"kind": "gate0_decision", "profile_id": pid, "decision": "pass", "ir_sha256": sha},
+    ]
+    assert {path: path.read_bytes() for path in files} == files

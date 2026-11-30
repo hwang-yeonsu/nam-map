@@ -13,7 +13,7 @@ from fixtures import a2_dict, write_nam
 
 from nam_map import stimuli as st
 from nam_map.split import split_of
-from nam_map.store import Store
+from nam_map.store import Store, write_json_atomic
 
 PASS_SLOPE, PASS_CEP = -3.0, 2.0
 CAB_SLOPE = -40.0
@@ -173,3 +173,44 @@ def set_features(store: Store, profile_id: str, high_dim, mv: str = "1.0") -> No
     scalars, arrays = store.load_result(profile_id)
     scalars["submodels"][mv]["features"]["high_dim"] = [float(x) for x in high_dim]
     store.save_result(profile_id, scalars, arrays)
+
+
+def write_retired_leftovers(store: Store, ir_sha256: str = "a" * 64):
+    """골든 거리 추천과 그 검증(2026-11-30 폐기)이 실제 루트에 남긴 파일·청취 기록을 쓴다.
+
+    (listening.json에 넣은 옛 기록, {남은 파일: 내용}). 모양은 폐기 직전 코드가 쓰던 그대로다.
+    """
+    h = [f"{i:064x}" for i in range(1, 5)]
+    clips = {"di": "b" * 64}
+    trial = {
+        "archetype": "Blues_EoB_Vocal",
+        "golden": h[0],
+        "recommendation": h[1],
+        "options": [h[2], h[1], h[3]],
+        "control_ranks": [6, 9],
+        "gain_diffs": None,
+    }
+    head = {"method": "baseline", "seed": 2, "ir_sha256": ir_sha256, "di_clips": clips}
+    grade = {
+        "kind": "blind_grade",
+        **head,
+        "correct": [True] * 7 + [False] * 3,
+        "n_correct": 7,
+        "passed": True,
+        "trials_sha256": "c" * 64,
+    }
+    hit = {"trials": 12, "hits": 9, "rate": 0.75, "dropped_goldens": 0}
+    files = {
+        store.state_dir / "blind_baseline.json": {**head, "trials": [trial] * 10},
+        store.state_dir / "blind_baseline_answers.json": [h[2], h[1]],
+        store.root / "verify" / "proxy.json": {
+            "n_groups": 4,
+            "group_sizes": [3, 3, 4, 5],
+            "baseline": hit,
+            "high_dim": hit,
+        },
+    }
+    for path, data in files.items():
+        write_json_atomic(path, data)
+    store.write_state("listening", [grade])
+    return [grade], {path: path.read_bytes() for path in files}

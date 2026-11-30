@@ -9,14 +9,11 @@ from nam_map.models import (
     AdmissionStatus,
     Approval,
     Archetype,
-    EqBand,
     FeatureVector,
     Gate0Result,
     Gate0Verdict,
     Golden,
     QtechResult,
-    Recommendation,
-    VerificationResult,
     VerificationStatus,
 )
 
@@ -110,32 +107,8 @@ def test_archetype_holds_goldens():
         Archetype(name="", description="y")
 
 
-def test_recommendation_and_eq_band_bounds():
-    band = EqBand(freq_hz=1000.0, q=1.0, gain_db=4.5)
-    rec = Recommendation(
-        archetype="clean",
-        method="high_dim",
-        rank=1,
-        profile_id=SHA,
-        distance=1.5,
-        distance_breakdown={"d_nl": 1.0},
-        q_tech=80.0,
-        q_tech_percentile=90.0,
-        delta_eq=[band],
-    )
-    assert rec.delta_eq == [band]
-    with pytest.raises(ValidationError):
-        EqBand(freq_hz=1000.0, q=1.0, gain_db=4.6)
-    with pytest.raises(ValidationError):
-        EqBand(freq_hz=99.0, q=1.0, gain_db=0.0)
-    with pytest.raises(ValidationError):
-        Recommendation.model_validate({**rec.model_dump(), "method": "other"})
-
-
 def test_verification_status_strings():
     assert [s.value for s in VerificationStatus] == ["통과", "미통과", "미검증(사용자 필요)"]
-    v = VerificationResult(name="결함 회귀", status="통과", detail="집계")
-    assert v.status is VerificationStatus.PASSED
 
 
 def test_approval_requires_hash_and_nonempty_ids():

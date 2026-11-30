@@ -13,7 +13,6 @@ THIRD_PARTY = {
     "pydantic",
     "pyloudnorm",
     "scipy",
-    "sklearn",
     "soundfile",
     "torch",
 }

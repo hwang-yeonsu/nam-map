@@ -13,7 +13,6 @@ dependencies = [
     "numpy>=2.5.5",
     "pydantic>=2.14.4",
     "pyloudnorm>=0.2.0",
-    "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
     "soundfile>=0.14.0",
     "torch>=2.15.0",

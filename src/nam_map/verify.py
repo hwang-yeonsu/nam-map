@@ -1,7 +1,4 @@
-"""Gate 0 1회 채점, 결함 주입 회귀, 숨긴 골든·대리·블라인드 상태 배선(계획 3.3~3.7).
-
-블라인드의 순수 계산은 `listening.py`에 있고, 여기서는 상태(state 디렉터리)와 묶는다.
-"""
+"""Gate 0 1회 채점과 결함 주입 회귀(계획 3.3~3.5)."""
 
 import json
 from collections.abc import Sequence
@@ -9,20 +6,8 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
-from pydantic import ValidationError
 
-from nam_map import (
-    archetypes,
-    defects,
-    gate0,
-    listening,
-    measure,
-    pipeline,
-    qtech,
-    recommend,
-    render,
-    runner,
-)
+from nam_map import defects, gate0, measure, pipeline, qtech, runner
 from nam_map.nam_file import NamFile
 from nam_map.store import Store, write_json_atomic
 
@@ -30,7 +15,6 @@ SCORING_BASIS = "라벨 기준 잠정(엇갈림은 사용자 청취 확정 전) 
 CONSUMED = "consumed.json"
 NORMAL_SET = "normal_set.json"
 HALVES = ("calibration", "scoring")
-PROXY_FILE = "verify/proxy.json"  # store.root 아래(집계만)
 # 결함 종류 → 그 결함을 결함 검사 선(`qtech.FAIL_LINE`)에서 잡아야 하는 지표
 LINE_METRIC = {"alias": "asr_db", "ring": "ring_peak_db", "gate": "tail_dropout_ratio"}
 
@@ -221,160 +205,6 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
     }
 
 
-# ---- 숨긴 골든·대리 실측 ----
-
-
-def _golden_groups(store: Store) -> dict[str, list[str]]:
-    return {a.name: [g.profile_id for g in a.goldens] for a in archetypes.load(store)}
-
-
-def hidden(store: Store, band_weights: np.ndarray) -> dict:
-    """실제 골든으로 방식별 숨긴 골든 비율과 추천 검증 상태."""
-    lb = recommend.load_library(store, band_weights)
-    res = recommend.hidden_golden(lb, _golden_groups(store))
-    status = recommend.verdicts(res, store)
-    return {m: {**r, "verification": status[m].model_dump(mode="json")} for m, r in res.items()}
-
-
-def proxy(store: Store, band_weights: np.ndarray) -> dict:
-    """대리 실측(골든 아님 — 같은 앰프 모델 형제 캡처라 상한). 집계를 root/PROXY_FILE에 쓴다."""
-    lb = recommend.load_library(store, band_weights)
-    groups = recommend.proxy_groups(store, lb)
-    out = {
-        "n_groups": len(groups),
-        "group_sizes": sorted(len(v) for v in groups.values()),
-        **recommend.hidden_golden(lb, groups),
-    }
-    write_json_atomic(store.root / PROXY_FILE, out)
-    return out
-
-
-def read_proxy(store: Store) -> dict | None:
-    path = store.root / PROXY_FILE
-    return json.loads(path.read_text()) if path.exists() else None
-
-
-# ---- 블라인드 시행 ----
-
-
-def _blind_path(store: Store, method: str) -> Path:
-    if method not in recommend.METHODS:
-        raise ValueError(f"방식은 {recommend.METHODS} 중 하나: {method!r}")
-    return listening.blind_path(store, method)
-
-
-def require_trial_inputs(
-    store: Store, ts: listening.BlindTrialSet, clip: str | None = None
-) -> None:
-    """재생·답·채점은 시행을 만들 때의 기준 IR로만 한다 — 기록된 IR이 실제 재생과 같아야 한다.
-
-    DI는 고른 클립(`clip`, 없으면 기본 클립)을 쓴다. 시행에 기록된 클립의 내용이 그 뒤 바뀌었으면
-    거부하고, 시행 뒤 추가된 클립은 받는다(재생 기록에는 프로파일과 클립 sha256이 남는다).
-    """
-    _, ir_sha = render.reference_ir(store)
-    if ir_sha != ts.ir_sha256:
-        raise ValueError("기준 IR이 시행 생성 뒤 바뀌었다 — `verify blind-make`를 다시 실행할 것")
-    path, di_sha = render.di_clip(store, clip)
-    if ts.di_clips.get(path.stem, di_sha) != di_sha:
-        raise ValueError(
-            f"DI 클립 {path.stem!r}이 시행 생성 뒤 바뀌었다 — `verify blind-make`를 다시 실행할 것"
-        )
-
-
-def blind_make(store: Store, method: str, seed: int, band_weights: np.ndarray):
-    """자동 검증(숨긴 골든 ≥ 70%, 시행 ≥ 10)을 넘은 방식만 블라인드 시행 10회를 만든다."""
-    path = _blind_path(store, method)
-    lb = recommend.load_library(store, band_weights)
-    auto = recommend.hidden_golden(lb, _golden_groups(store))[method]
-    if auto["trials"] < listening.AUTO_MIN_TRIALS or auto["rate"] < listening.AUTO_MIN_RATE:
-        raise ValueError(
-            f"{method}: 자동 검증 미통과(시행 {auto['trials']}, 비율 {auto['rate']}) — "
-            "블라인드 시행은 자동 검증을 넘은 방식만 만든다"
-        )
-    _, ir_sha = render.reference_ir(store)
-    render.di_clip(store)  # 기본 클립이 있어야 한다(없으면 에러)
-    di_clips = {n: render.di_clip(store, n)[1] for n in sorted(render.di_clips(store))}
-    rankings = {}
-    usable, _ = recommend.usable_goldens(lb, _golden_groups(store))
-    for name, gids in usable.items():
-        if not gids:
-            continue
-        drop = set(lb.index(gids))
-        order, _ = recommend.ranked(
-            lb, gids, [i for i in range(len(lb.ids)) if i not in drop], method, eq=False
-        )
-        for g in gids:
-            rankings[(name, g)] = [lb.ids[i] for i in order]
-    gains = {}
-    for p in pipeline.list_profiles(store):
-        gain = p.metadata.get("gain") if p.profile_id in lb.ids else None
-        if isinstance(gain, int | float):
-            gains[p.profile_id] = float(gain)
-    ts = listening.make_blind_trials(
-        method, rankings, seed=seed, ir_sha256=ir_sha, di_clips=di_clips, gains=gains
-    )
-    write_json_atomic(path, ts.model_dump(mode="json"))
-    _answers_path(store, method).unlink(missing_ok=True)  # 새 시행에는 이전 답을 쓰지 않는다
-    return ts
-
-
-def _answers_path(store: Store, method: str) -> Path:
-    return _blind_path(store, method).with_name(f"blind_{method}_answers.json")
-
-
-def blind_answers(store: Store, method: str) -> list[str]:
-    path = _answers_path(store, method)
-    return json.loads(path.read_text()) if path.exists() else []
-
-
-def blind_answer(store: Store, method: str, trial: int, choice: int, clip: str | None = None):
-    """화면에서 시행 하나의 답(보기 0~2)을 순서대로 받는다. 10번째면 채점해 기록한 뒤 저장한다.
-
-    `clip`은 그 답을 고를 때 듣던 DI 클립(없으면 기본 클립).
-    """
-    ts, done = load_blind(store, method), blind_answers(store, method)
-    require_trial_inputs(store, ts, clip)
-    if trial != len(done) or not 0 <= choice < len(ts.trials[0].options):
-        raise ValueError(f"시행 {trial}/보기 {choice}: 다음 시행은 {len(done)}")
-    done = [*done, ts.trials[trial].options[choice]]
-    grade = blind_grade(store, method, done, clip) if len(done) == listening.N_TRIALS else None
-    write_json_atomic(_answers_path(store, method), done)  # 채점이 실패하면 저장하지 않는다
-    return grade
-
-
-def load_blind(store: Store, method: str) -> listening.BlindTrialSet:
-    path = _blind_path(store, method)
-    if not path.exists():
-        raise FileNotFoundError(f"블라인드 시행 없음 — `nam-map verify blind-make {method}` 먼저")
-    try:
-        return listening.BlindTrialSet.model_validate_json(path.read_text())
-    except ValidationError as e:
-        raise ValueError(
-            f"블라인드 시행 파일을 읽을 수 없다(클립 선택 이전 형식일 수 있다) — "
-            f"`nam-map verify blind-make --method {method}`로 다시 만들 것: {e}"
-        ) from e
-
-
-def blind_grade(
-    store: Store, method: str, answers: Sequence[str], clip: str | None = None
-) -> listening.BlindGrade:
-    ts = load_blind(store, method)
-    require_trial_inputs(store, ts, clip)
-    grade = listening.grade_blind(ts, answers)
-    # 채점은 이 시행 파일에 묶는다 — 시행을 다시 만들면 이전 채점은 추천 검증에서 빠진다
-    record = {
-        **grade.model_dump(mode="json"),
-        "trials_sha256": listening.blind_trials_sha256(store, method),
-    }
-    listening.append_listening(store, "blind_grade", record)
-    return grade
-
-
 def listening_summary(store: Store) -> dict:
     """리포트용 청취 결과 집계(최신)."""
-    recs = store.read_state("listening") or []
-    blind = {r["method"]: r["n_correct"] for r in recs if r["kind"] == "blind_grade"}
-    return {
-        "blind_n_correct": blind,
-        "gate0_decisions": len(pipeline.gate0_decisions(store)),
-    }
+    return {"gate0_decisions": len(pipeline.gate0_decisions(store))}
