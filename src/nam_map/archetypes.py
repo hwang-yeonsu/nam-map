@@ -102,7 +102,20 @@ def seeds() -> list[Archetype]:
 
 def load(store: Store) -> list[Archetype]:
     data = store.read_state("archetypes")
-    return seeds() if data is None else _list.validate_python(data)
+    if data is None:
+        return seeds()
+    if isinstance(data, list):
+        data = [_with_seed_signature(item) for item in data]
+    return _list.validate_python(data)
+
+
+def _with_seed_signature(item: object) -> object:
+    """2026-12-02 전 state엔 signature 키가 없다: 시드만 시드 서명으로 채운다."""
+    if not isinstance(item, dict) or "signature" in item:
+        return item  # 명시적인 []는 그대로 둔다
+    terms = _SEED_SIGNATURES.get(item.get("name"), ())  # 사용자 아키타입은 빈 서명
+    sig = [{"label": lb, "descriptor": d, "prefer": p} for lb, d, p in terms]
+    return {**item, "signature": sig}
 
 
 def _save(store: Store, items: list[Archetype]) -> None:

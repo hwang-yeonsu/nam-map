@@ -31,6 +31,56 @@ def test_seed_has_design_doc_six_archetypes_without_goldens(store):
     assert store.read_state("archetypes") is None  # 읽기만으로는 쓰지 않는다
 
 
+def test_state_from_before_signatures_gets_the_seed_signatures_on_read(store):
+    # 2026-12-02 전 state엔 signature 키가 없다: 시드는 시드 서명, 사용자 아키타입은 빈 서명
+    old = [{"name": a.name, "description": a.description} for a in archetypes.seeds()]
+    old.append({"name": "Surf", "description": "Dick Dale", "goldens": []})
+    old[1]["signature"] = []  # 명시적으로 비운 시드는 그대로 둔다
+    store.write_state("archetypes", old)
+    got = {a.name: a.signature for a in archetypes.load(store)}
+    seed = {a.name: a.signature for a in archetypes.seeds()}
+    blues = archetypes.SEED_NAMES[1]
+    assert got == {**seed, blues: [], "Surf": []}
+
+
+def test_seed_signatures_are_the_design_doc_terms():
+    # 설계서 §4.3 서명(2026-11-29 실측으로 잴 수 있는 것만). 바뀌면 서열이 바뀐다
+    got = {
+        a.name: [(t.label, t.descriptor, t.prefer) for t in a.signature] for a in archetypes.seeds()
+    }
+    assert got == {
+        "Clean_Glassy_Funk": [
+            ("전 구간 저왜율", "thd_max", "low"),
+            ("300~600 Hz 딥", "lowmid", "low"),
+            ("열린 초고역", "air", "high"),
+        ],
+        "Blues_EoB_Vocal": [
+            ("짝수차 배음 우세", "even_odd_avg", "high"),
+            ("세게 칠수록 왜곡 증가", "drive_slope", "high"),
+            ("700 Hz~1 kHz 미드", "mid750", "high"),
+        ],
+        "Vintage_Plexi_Roar": [
+            ("약하게 치면 깨끗해짐", "drive_slope", "high"),
+            ("2.5~4 kHz 바이트", "bite", "high"),
+        ],
+        "80s_HardRock_Crunch": [
+            ("어퍼미드 중심", "upmid", "high"),
+            ("단단한 저역(팜뮤트가 빨리 죽음)", "palm_low", "low"),
+        ],
+        "90s_Prog_Thrash_Tight": [
+            ("홀수차 배음 우세", "even_odd-10", "low"),
+            ("빠른 팜뮤트 감쇠", "palm_low", "low"),
+            ("750 Hz 스쿱", "mid750", "low"),
+        ],
+        "Modern_Djent_Surgical": [
+            ("홀수차 배음 우세", "even_odd-10", "low"),
+            ("60~150 Hz 타이트", "low", "low"),
+            ("빠른 팜뮤트 감쇠", "palm_low", "low"),
+            ("1.5~3.4 kHz 어택", "upmid", "high"),
+        ],
+    }
+
+
 def test_add_and_edit_persist(store):
     archetypes.add(store, "Surf_Reverb", "Dick Dale / Fender Showman")
     archetypes.edit(store, "Clean_Glassy_Funk", "수정된 설명")

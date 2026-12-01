@@ -4,7 +4,8 @@
 - 의미 등급: 에이전트가 캡처 이름·회로 계보를 해석(검색 포함)해 단 태그. state `tags.json`에
   판정 결과만 둔다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`.
   한 캡처가 여러 아키타입에 있어도 된다.
-- 소리 점수: 설계서 §4.3 서명 중 측정값으로 가를 수 있는 항목의, 후보 안 백분위 평균.
+- 소리 점수: 그 아키타입 서명(`Archetype.signature`) 항목의, 후보 안 백분위 평균.
+  시드 여섯 개의 서명은 설계서 §4.3에서 측정값으로 가를 수 있는 것만 담았다.
 골든은 계산에 쓰지 않는다 — 서열에서 귀로 확인한 캡처의 표시이고 목록에서 빠지지 않는다.
 결함 검사에 걸린 캡처는 순위와 점수 없이 끝에 둔다.
 """
@@ -160,6 +161,8 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
     found, stale = _candidates(store, defects)
     sound = [c for c in found[name] if not defects[c[0]]]
     terms = a.signature
+    if unknown := [t.descriptor for t in terms if t.descriptor not in DESCRIPTORS]:
+        raise ValueError(f"{name} 서명의 없는 기술값: {', '.join(map(repr, unknown))}")
     fit: dict[str, float | None] = {pid: None for pid, _, _ in sound}
     if terms and sound:
         desc = [

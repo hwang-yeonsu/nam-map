@@ -84,7 +84,9 @@ def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
     assert d["thd_max"] == max(d[f"thd{lv}"] for lv in levels)
     assert d["drive_slope"] == pytest.approx(d["thd-10"] - d["thd-30"])
     assert d["even_odd_avg"] == pytest.approx((d["even_odd-20"] + d["even_odd-10"]) / 2)
-    assert sorted(d) == sorted(ranking.DESCRIPTORS)
+    harm = [f"thd{lv}" for lv in levels] + ["thd_max", "drive_slope"]
+    eo = ["even_odd-20", "even_odd-10", "even_odd_avg"]
+    assert sorted(ranking.DESCRIPTORS) == sorted([*harm, *eo, "palm_low", *BANDS])
 
 
 @pytest.mark.parametrize("band", sorted(BANDS))
@@ -265,10 +267,18 @@ def test_an_empty_signature_clears_the_sound_score(lib):
 )
 def test_set_signature_rejects_a_malformed_signature_and_writes_nothing(lib, data, message):
     store, _ = lib
-    before = archetypes.get(store, M80)
     with pytest.raises((ValueError, ValidationError), match=message):
         ranking.set_signature(store, M80, data)
-    assert archetypes.get(store, M80) == before
+    assert store.read_state("archetypes") is None
+
+
+def test_rank_rejects_a_stored_signature_naming_an_unknown_descriptor(lib):
+    store, ids = lib
+    bad = [{"label": "x", "descriptor": "gone", "prefer": "high"}]
+    store.write_state("archetypes", [{"name": M80, "description": "d", "signature": bad}])
+    _write(store, {ids[0]: ("a", [_tag("계열")])})
+    with pytest.raises(ValueError, match=f"{M80} 서명의 없는 기술값: 'gone'"):
+        ranking.rank(store, M80, _defects(store))
 
 
 def test_set_signature_rejects_an_unknown_archetype(lib):
