@@ -28,12 +28,24 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 | 라이브러리 평가(증분) | `uv run nam-map evaluate local/t3k/neural-models-t3k` |
 | 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate` |
 | 결함 회귀(결함 검사의 검증) | `defects run` |
-| 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, why, defects, golden}]`). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(설계서 서명 중 잴 수 있는 항목의 후보 내 백분위 평균). 등급은 에이전트가 캡처 이름·회로 계보를 해석(검색 포함)해 달고 `tags import <json>`으로 넣는다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`(통째로 바꾼다, 한 캡처가 여러 아키타입에 있어도 된다). 캡처별 판정 목록은 `local/`에만 둔다 |
+| 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, why, defects, golden}]`). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(그 아키타입 서명 항목의 후보 내 백분위 평균). 등급은 에이전트가 캡처 이름·회로 계보를 해석(검색 포함)해 달고 `tags import <json>`으로 넣는다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`(통째로 바꾼다, 한 캡처가 여러 아키타입에 있어도 된다). 캡처별 판정 목록은 `local/`에만 둔다 |
+| 소리 서명 | `archetype signature <아키타입> '<JSON>'` — `[{"label": 보이는 이름, "descriptor": 기술값, "prefer": "high"|"low"}]`(통째로 바꾼다, `[]`이면 점수 없음). 새 아키타입은 서명을 달아야 소리 점수가 나온다. 시드 여섯 개는 설계서 §4.3 서명을 갖고 시작한다. 기술값은 2-1절. 서명은 사용자에게 보여 주고 동의를 받은 뒤 넣는다 |
 | 프리셋에 넘길 캡처 정보 | `capture <profile_id>`(JSON: `profile_id`·`file`·`gear`·`output_trim_db`). Gate 0 pass가 아니거나 결함 캡처면 오류다. 5절 |
 | 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 서열 줄의 버튼). 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
 | 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8766/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report --out <파일.md>`(기본 경로 없음) |
 | TONE3000 | `t3k search --query … --archetype … --candidates <file>` → **사용자 승인** → `t3k approve --candidates <file>` → `t3k download --candidates <file>` |
+
+### 2-1. 소리 기술값(서명에 쓸 수 있는 이름)
+
+| 기술값 | 뜻 |
+|---|---|
+| `thd-30`·`thd-20`·`thd-10`·`thd-3` | 입력 −30/−20/−10/−3 dBFS에서 고조파 왜곡(dB). 클수록 많이 깨진다 |
+| `thd_max` | 네 레벨 중 가장 큰 왜곡 |
+| `drive_slope` | `thd-10` − `thd-30`. 세게 칠수록 왜곡이 느는 정도 |
+| `even_odd-20`·`even_odd-10`·`even_odd_avg` | 짝수차 − 홀수차 배음(dB). 클수록 짝수차 우세 |
+| `palm_low` | 60~250 Hz 팜뮤트 감쇠 시간(log10 τ). 작을수록 저역이 빨리 죽는다(타이트) |
+| `low`·`lowmid`·`mid750`·`upmid`·`bite`·`air` | 60~150·300~630·620~1000·1500~3400·2500~4300·6000~11500 Hz 응답 모양(100 Hz~6 kHz 평균 대비 dB) |
 
 ## 3. 규칙
 

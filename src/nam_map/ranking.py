@@ -9,7 +9,7 @@
 결함 검사에 걸린 캡처는 순위와 점수 없이 끝에 둔다.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -18,13 +18,14 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from scipy import stats
 
 from nam_map import archetypes, dsp, features, pipeline
-from nam_map.models import Sha256
+from nam_map.models import Sha256, Term
 from nam_map.store import Store
 
 TAGS = "tags"  # state 파일 이름
 TIERS = ("핵심", "계열", "약함")  # 기준 회로 그 자체 / 근거 있는 계보 / 이름·소리 중 일부만 맞음
 _IX = {name: i for i, name in enumerate(features.NAMES)}
 _LEVELS = (-30, -20, -10, -3)
+_SIGN = {"high": 1.0, "low": -1.0}  # 맞는 쪽이 큰 백분위가 되게
 _SHAPE_REF_HZ = (100.0, 6000.0)  # 음량이 아니라 모양만 보려고 이 대역 평균을 뺀다
 _BANDS_HZ = {
     "low": (60.0, 150.0),
@@ -100,46 +101,26 @@ def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
         out[f"thd{lv}"] = _power_db(h)
         if lv in (-20, -10):
             out[f"even_odd{lv}"] = _power_db(h[0::2]) - _power_db(h[1::2])  # H2,4,.. − H3,5,..
+    out["thd_max"] = max(out[f"thd{lv}"] for lv in _LEVELS)
+    out["drive_slope"] = out["thd-10"] - out["thd-30"]  # 세게 칠수록 왜곡이 느는 정도
+    out["even_odd_avg"] = (out["even_odd-20"] + out["even_odd-10"]) / 2
     out["palm_low"] = float(f[_IX["dyn_60-250Hz_palm_decay_log10tau"]])
     lin = f[features.BLOCKS["lin"]]
     shape = lin - _band(lin, *_SHAPE_REF_HZ)
     return out | {name: _band(shape, lo, hi) for name, (lo, hi) in _BANDS_HZ.items()}
 
 
-# 설계서 §4.3 서명 중 지금 측정값으로 가를 수 있는 것만(값이 클수록 그 아키타입답다).
-# 새그·압축·터치 값은 캡처 사이 차이가 거의 없어 쓰지 않는다(2026-11-29 실측).
-# shortcut: 시드 아키타입만 서명이 있다, 새 아키타입도 소리 점수가 필요해지면 state로 옮긴다.
-SIGNATURES: dict[str, dict[str, Callable[[Mapping[str, float]], float]]] = {
-    "Clean_Glassy_Funk": {
-        "전 구간 저왜율": lambda d: -max(d[f"thd{lv}"] for lv in _LEVELS),
-        "300~600 Hz 딥": lambda d: -d["lowmid"],
-        "열린 초고역": lambda d: d["air"],
-    },
-    "Blues_EoB_Vocal": {
-        "짝수차 배음 우세": lambda d: (d["even_odd-20"] + d["even_odd-10"]) / 2,
-        "세게 칠수록 왜곡 증가": lambda d: d["thd-10"] - d["thd-30"],
-        "700 Hz~1 kHz 미드": lambda d: d["mid750"],
-    },
-    "Vintage_Plexi_Roar": {
-        "약하게 치면 깨끗해짐": lambda d: d["thd-10"] - d["thd-30"],
-        "2.5~4 kHz 바이트": lambda d: d["bite"],
-    },
-    "80s_HardRock_Crunch": {
-        "어퍼미드 중심": lambda d: d["upmid"],
-        "단단한 저역(팜뮤트가 빨리 죽음)": lambda d: -d["palm_low"],
-    },
-    "90s_Prog_Thrash_Tight": {
-        "홀수차 배음 우세": lambda d: -d["even_odd-10"],
-        "빠른 팜뮤트 감쇠": lambda d: -d["palm_low"],
-        "750 Hz 스쿱": lambda d: -d["mid750"],
-    },
-    "Modern_Djent_Surgical": {
-        "홀수차 배음 우세": lambda d: -d["even_odd-10"],
-        "60~150 Hz 타이트": lambda d: -d["low"],
-        "빠른 팜뮤트 감쇠": lambda d: -d["palm_low"],
-        "1.5~3.4 kHz 어택": lambda d: d["upmid"],
-    },
-}
+DESCRIPTORS = tuple(descriptors(np.zeros(len(features.NAMES))))  # 서명이 가리킬 수 있는 이름
+_TERMS = TypeAdapter(list[Term])
+
+
+def set_signature(store: Store, name: str, data: Any) -> None:
+    """아키타입의 소리 서명을 통째로 바꾼다. `[]`이면 소리 점수 없이 등급·이름순이 된다."""
+    terms = _TERMS.validate_python(data)
+    for t in terms:
+        if t.descriptor not in DESCRIPTORS:
+            raise ValueError(f"없는 기술값: {t.descriptor!r} (있는 것: {list(DESCRIPTORS)})")
+    archetypes.set_signature(store, name, terms)
 
 
 def load_tags(store: Store) -> dict[str, CaptureTags]:
@@ -174,10 +155,11 @@ def counts(store: Store, defects: Mapping[str, Sequence[str]]) -> dict[str, int]
 
 def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranking:
     """`defects` = Gate 0를 통과한 프로파일 → 걸린 결함 지표(`pipeline.qtech_defects`)."""
-    goldens = {g.profile_id for g in archetypes.get(store, name).goldens}
+    a = archetypes.get(store, name)
+    goldens = {g.profile_id for g in a.goldens}
     found, stale = _candidates(store, defects)
     sound = [c for c in found[name] if not defects[c[0]]]
-    terms = SIGNATURES.get(name, {})
+    terms = a.signature
     fit: dict[str, float | None] = {pid: None for pid, _, _ in sound}
     if terms and sound:
         desc = [
@@ -185,7 +167,10 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
             for pid, _, _ in sound
         ]
         pct = np.mean(
-            [100 * stats.rankdata([term(d) for d in desc]) / len(desc) for term in terms.values()],
+            [
+                100 * stats.rankdata([d[t.descriptor] * _SIGN[t.prefer] for d in desc]) / len(desc)
+                for t in terms
+            ],
             axis=0,
         )
         fit = {pid: round(float(x), 1) for (pid, _, _), x in zip(sound, pct, strict=True)}
@@ -211,7 +196,9 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
     )
     flagged = sorted((c for c in found[name] if defects[c[0]]), key=by_label)
     rows = [row(i, *c) for i, c in enumerate(ordered, 1)] + [row(None, *c) for c in flagged]
-    return Ranking(archetype=name, terms=tuple(terms), rows=rows, stale=stale[name])
+    return Ranking(
+        archetype=name, terms=tuple(t.label for t in terms), rows=rows, stale=stale[name]
+    )
 
 
 def import_tags(store: Store, data: Any, defects: Mapping[str, Sequence[str]]) -> int:

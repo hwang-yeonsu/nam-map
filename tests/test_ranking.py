@@ -80,6 +80,11 @@ def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
     assert (d["even_odd-20"], d["even_odd-10"]) == pytest.approx((10 * np.log10(even / odd),) * 2)
     assert d["palm_low"] == -1.5
     assert {k: d[k] for k in BANDS} == pytest.approx(dict.fromkeys(BANDS, 0.0))
+    # 둘 이상을 섞던 서명 항목이 기술값 하나가 된다
+    assert d["thd_max"] == max(d[f"thd{lv}"] for lv in levels)
+    assert d["drive_slope"] == pytest.approx(d["thd-10"] - d["thd-30"])
+    assert d["even_odd_avg"] == pytest.approx((d["even_odd-20"] + d["even_odd-10"]) / 2)
+    assert sorted(d) == sorted(ranking.DESCRIPTORS)
 
 
 @pytest.mark.parametrize("band", sorted(BANDS))
@@ -100,9 +105,11 @@ def test_descriptors_reject_a_malformed_feature_vector(bad):
         ranking.descriptors(bad)
 
 
-def test_every_seed_archetype_has_a_signature():
-    assert sorted(ranking.SIGNATURES) == sorted(archetypes.SEED_NAMES)
-    assert all(len(terms) >= 2 for terms in ranking.SIGNATURES.values())
+def test_every_seed_archetype_has_a_signature_of_known_descriptors():
+    sig = {a.name: a.signature for a in archetypes.seeds()}
+    assert sorted(sig) == sorted(archetypes.SEED_NAMES)
+    assert all(len(terms) >= 2 for terms in sig.values())
+    assert {t.descriptor for terms in sig.values() for t in terms} <= set(ranking.DESCRIPTORS)
 
 
 # ---- 서열 ----
@@ -124,7 +131,8 @@ def test_rank_puts_the_semantic_tier_first_then_the_sound_score(lib):
         },
     )
     out = ranking.rank(store, M80, _defects(store))
-    assert (out.archetype, out.terms, out.stale) == (M80, tuple(ranking.SIGNATURES[M80]), 0)
+    labels = tuple(t.label for t in archetypes.get(store, M80).signature)
+    assert (out.archetype, out.terms, out.stale) == (M80, labels, 0)
     # 점수 = 두 서명 항목의 후보 내 백분위 평균. 이 데이터에서는 두 항목의 순서가 같다
     by_sound = sorted(sounds, key=lambda p: sounds[p][0])
     fit = {p: round(100 * (i + 1) / len(sounds), 1) for i, p in enumerate(by_sound)}
@@ -212,6 +220,61 @@ def test_rank_for_an_archetype_without_a_signature_orders_by_tier_then_label(lib
         (2, "a", "약함", None),
         (3, "b", "약함", None),
     ]
+
+
+def _signature(*terms):
+    return [{"label": d, "descriptor": d, "prefer": p} for d, p in terms]
+
+
+@pytest.mark.parametrize("prefer", ["high", "low"])
+def test_a_new_archetype_scores_by_the_signature_it_was_given(lib, prefer):
+    store, ids = lib
+    archetypes.add(store, "Britpop_Wall", "Oasis")
+    ranking.set_signature(store, "Britpop_Wall", _signature(("upmid", prefer)))
+    upmid = {ids[0]: 1.0, ids[1]: 3.0, ids[2]: 2.0}
+    for pid, db in upmid.items():
+        set_features(store, pid, _m80_sound(db, 0.0))
+    tag = [_tag("계열", archetype="Britpop_Wall")]
+    _write(store, {p: (f"amp {i}", tag) for i, p in enumerate(upmid)})
+    out = ranking.rank(store, "Britpop_Wall", _defects(store))
+    order = sorted(upmid, key=upmid.get, reverse=prefer == "high")  # 맞는 쪽이 앞
+    assert out.terms == ("upmid",)
+    assert [(r.profile_id, r.fit) for r in out.rows] == [
+        (p, round(100 * (len(order) - i) / len(order), 1)) for i, p in enumerate(order)
+    ]
+
+
+def test_an_empty_signature_clears_the_sound_score(lib):
+    store, ids = lib
+    ranking.set_signature(store, M80, [])
+    _write(store, {ids[0]: ("a", [_tag("계열")])})
+    out = ranking.rank(store, M80, _defects(store))
+    assert (out.terms, [r.fit for r in out.rows]) == ((), [None])
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (_signature(("no_such", "high")), "없는 기술값: 'no_such'"),
+        ([{"label": "x", "descriptor": "air", "prefer": "up"}], "prefer"),
+        ([{"label": "", "descriptor": "air", "prefer": "high"}], "label"),
+        ([{"label": "x", "descriptor": "air", "prefer": "high", "weight": 2}], "weight"),
+        (_signature(("air", "high")) * 2, "같은 이름의 서명 항목"),
+        ({"label": "x"}, "list"),
+    ],
+)
+def test_set_signature_rejects_a_malformed_signature_and_writes_nothing(lib, data, message):
+    store, _ = lib
+    before = archetypes.get(store, M80)
+    with pytest.raises((ValueError, ValidationError), match=message):
+        ranking.set_signature(store, M80, data)
+    assert archetypes.get(store, M80) == before
+
+
+def test_set_signature_rejects_an_unknown_archetype(lib):
+    store, _ = lib
+    with pytest.raises(ValueError, match="없는 아키타입"):
+        ranking.set_signature(store, "No_Such", [])
 
 
 def test_rank_without_tags_is_empty_and_counts_are_zero(lib):

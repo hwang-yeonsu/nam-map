@@ -9,7 +9,7 @@ from functools import wraps
 from pydantic import TypeAdapter
 
 from nam_map import pipeline, render
-from nam_map.models import Archetype, Golden
+from nam_map.models import Archetype, Golden, Term
 from nam_map.store import STATE_LOCK, Store
 
 
@@ -53,11 +53,51 @@ _SEEDS = (
     ),
 )
 SEED_NAMES = tuple(name for name, _, _ in _SEEDS)
+# 설계서 §4.3 서명 중 지금 측정값으로 가를 수 있는 것만: (이름, 기술값, 맞는 쪽).
+# 새그·압축·터치 값은 캡처 사이 차이가 거의 없어 쓰지 않는다(2026-11-29 실측).
+_SEED_SIGNATURES = {
+    "Clean_Glassy_Funk": (
+        ("전 구간 저왜율", "thd_max", "low"),
+        ("300~600 Hz 딥", "lowmid", "low"),
+        ("열린 초고역", "air", "high"),
+    ),
+    "Blues_EoB_Vocal": (
+        ("짝수차 배음 우세", "even_odd_avg", "high"),
+        ("세게 칠수록 왜곡 증가", "drive_slope", "high"),
+        ("700 Hz~1 kHz 미드", "mid750", "high"),
+    ),
+    "Vintage_Plexi_Roar": (
+        ("약하게 치면 깨끗해짐", "drive_slope", "high"),
+        ("2.5~4 kHz 바이트", "bite", "high"),
+    ),
+    "80s_HardRock_Crunch": (
+        ("어퍼미드 중심", "upmid", "high"),
+        ("단단한 저역(팜뮤트가 빨리 죽음)", "palm_low", "low"),
+    ),
+    "90s_Prog_Thrash_Tight": (
+        ("홀수차 배음 우세", "even_odd-10", "low"),
+        ("빠른 팜뮤트 감쇠", "palm_low", "low"),
+        ("750 Hz 스쿱", "mid750", "low"),
+    ),
+    "Modern_Djent_Surgical": (
+        ("홀수차 배음 우세", "even_odd-10", "low"),
+        ("60~150 Hz 타이트", "low", "low"),
+        ("빠른 팜뮤트 감쇠", "palm_low", "low"),
+        ("1.5~3.4 kHz 어택", "upmid", "high"),
+    ),
+}
 _list = TypeAdapter(list[Archetype])
 
 
 def seeds() -> list[Archetype]:
-    return [Archetype(name=n, description=f"{who} — 앵커: {anchor}") for n, who, anchor in _SEEDS]
+    return [
+        Archetype(
+            name=n,
+            description=f"{who} — 앵커: {anchor}",
+            signature=[Term(label=lb, descriptor=d, prefer=p) for lb, d, p in _SEED_SIGNATURES[n]],
+        )
+        for n, who, anchor in _SEEDS
+    ]
 
 
 def load(store: Store) -> list[Archetype]:
@@ -116,6 +156,13 @@ def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0)
         raise ValueError(f"이미 {name}의 골든이다: {profile_id}")
     g = Golden(profile_id=profile_id, max_value=max_value, reference_ir_sha256=ir_sha)
     _replace(store, name, a.model_copy(update={"goldens": [*a.goldens, g]}))
+
+
+@_locked
+def set_signature(store: Store, name: str, terms: list[Term]) -> None:
+    """기술값 이름 검사는 호출하는 쪽(`ranking.set_signature`)이 한다."""
+    a = get(store, name)
+    _replace(store, name, Archetype.model_validate({**a.model_dump(), "signature": terms}))
 
 
 @_locked
