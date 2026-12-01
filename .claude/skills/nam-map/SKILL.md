@@ -1,6 +1,6 @@
 ---
 name: nam-map
-description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 톤 추천을 `uv run nam-map` CLI로 수행한다. "Twin 같은 클린 톤 추천", "이 라이브러리 품질 평가", "골든 지정", "TONE3000 후보 검색" 같은 요청에 쓴다.
+description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤 추천, Anagram 프리셋에 넘길 캡처 정보를 `uv run nam-map` CLI로 수행한다. "Twin 같은 클린 톤 추천", "이 라이브러리 품질 평가", "골든 지정", "TONE3000 후보 검색", "이 톤으로 Anagram 프리셋" 같은 요청에 쓴다.
 ---
 
 # nam-map 스킬
@@ -29,8 +29,9 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 �
 | 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate` |
 | 결함 회귀(결함 검사의 검증) | `defects run` |
 | 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, why, defects, golden}]`). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(설계서 서명 중 잴 수 있는 항목의 후보 내 백분위 평균). 등급은 에이전트가 캡처 이름·회로 계보를 해석(검색 포함)해 달고 `tags import <json>`으로 넣는다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`(통째로 바꾼다, 한 캡처가 여러 아키타입에 있어도 된다). 캡처별 판정 목록은 `local/`에만 둔다 |
+| 프리셋에 넘길 캡처 정보 | `capture <profile_id>`(JSON: `profile_id`·`file`·`gear`·`output_trim_db`). Gate 0 pass가 아니거나 결함 캡처면 오류다. 5절 |
 | 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 서열 줄의 버튼). 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
-| 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8765/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
+| 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8766/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report --out <파일.md>`(기본 경로 없음) |
 | TONE3000 | `t3k search --query … --archetype … --candidates <file>` → **사용자 승인** → `t3k approve --candidates <file>` → `t3k download --candidates <file>` |
 
@@ -50,3 +51,28 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 �
 - 결함 캡처(`rank`가 null)는 걸린 지표와 함께 따로 말한다. `stale`이 0이 아니면 라이브러리에서 빠져 건너뛴 태그 수를 말한다.
 - 리포트의 상태(통과 / 미통과 / 미검증(사용자 필요) / 폐기(사용자 결정))는 그대로 옮긴다. "미검증"이나 "폐기"를 통과로 바꿔 말하지 않는다.
 - 제외·실패·확인 필요 항목은 개수와 사유를 함께 말한다.
+
+## 5. 프리셋 인계 — Anagram
+
+2026-12-01 사용자 결정: "nam-map에서 프로파일 선택 + … + anagram-tone-maker로 anagram 조작하기" 구조로 진행한다. 1단계 스펙의 "참고만 하고 의존하지 않는다(독립 구현)"는 이 결정으로 바뀌었다. nam-map 코드는 그 저장소를 import하지 않는다.
+
+프리셋 작성·검증·미리 듣기·저장·측정은 anagram-tone-maker(github.com/basster6/anagram-tone-maker, 커밋 6469cc7 기준)의 절차를 따른다. 그 저장소는 고치지 않는다. nam-map이 넘기는 것은 아래뿐이다.
+
+1. 사용자가 `recommend` 서열에서 고른 캡처. 결함 캡처(`rank`가 null)는 `capture`가 거부한다.
+2. `capture <profile_id>`의 값.
+   - `file`: `<tone_id>/<model_id>.nam`(TONE3000 톤·모델 ID).
+   - `gear`: `.nam` 메타데이터의 장비 정보.
+   - `output_trim_db`: 서브모델별 NAM 로더 Output 값(dB). `0.5` ≈ Lite, `1.0` ≈ Full은 추정이다. 기준 IR 3개를 거친 오프라인 측정으로 모든 캡처를 같은 라우드니스에 맞추는 값이고, 기준은 고정값(`pipeline.OUTPUT_REF_GAIN_DB`)이다. 페달에서 재기 전에는 "미검증(사용자 필요)"이라고 말한다.
+3. 아키타입 설명(`archetype list`)과 그 서열 줄의 `why`.
+
+기타 체인 규칙. 그쪽 안내(블록 고르는 법은 베이스 기준)와 겹치면 이것이 앞선다.
+- 순서(설계서 §5.3): 노이즈 게이트 → 컴프레서 → 프리 드라이브 → NAM → Parametric EQ → 모듈레이션 → 딜레이 → 리버브.
+- 앰프 리턴으로 가는 잭 출력 경로에는(설계서 §5.2) 캐비넷·IR 블록을 넣지 않는다. 사용자가 FOH 동시 송출을 요청할 때만 NAM 뒤에서 나눠 XLR 쪽에만 넣는다.
+- NAM 뒤 EQ는 평탄에서 시작한다. 설계서 §5.2의 ΔEQ는 골든과의 거리로 맞추는 방식이라 폐기와 함께 기준 곡선이 없다.
+- 그쪽 첫 실행 설정(`rig.yaml`)에서 사용자에게 확인할 체인: 기타 → Anagram → 진공관 인헨서 → 앰프 리턴 → 실제 기타 캐비넷(설계서 §1.2).
+
+확인 전 — 지어내지 않는다.
+- 페달 쪽 모델 경로와 TONE3000 NAM Loader가 모델을 가리키는 방식. 페달에 저장된 프리셋을 읽어 확인한다. 그쪽 검증기는 모델 참조를 검사하지 않는다.
+- `.nam`을 페달에 넣는 길. 그쪽 도구에 올리기 동작이 없어 Darkglass Suite로 넣는 것으로 보인다(미확인). 장치 명령 전에는 Suite를 끈다.
+- 슬롯 저장은 사용자가 슬롯을 정해 요청할 때만 한다.
+- nam-map 화면은 8766, 그쪽 스튜디오(`tools/cli.py studio`)는 8765를 쓴다.

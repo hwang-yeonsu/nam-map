@@ -14,7 +14,7 @@ uv run nam-map set-di <DI 클립 wav>
 uv run nam-map serve
 ```
 
-`serve` 뒤 http://127.0.0.1:8765/guide 를 연다. 누가 무엇을 어느 순서로 하는지와 용어는 그 화면에 있다.
+`serve` 뒤 http://127.0.0.1:8766/guide 를 연다. 누가 무엇을 어느 순서로 하는지와 용어는 그 화면에 있다.
 
 - 명령 목록: `uv run nam-map --help`
 - 모델·IR·모델별 결과는 `local/`에만 둔다(커밋하지 않는다).

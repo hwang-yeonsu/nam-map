@@ -33,6 +33,10 @@ S2_ARRAY = "s2_out_1.0"  # Gate 0 합성 양성용 S2 원출력 전체(max_value
 REFERENCE_TONE = "82871"  # 라우드니스 기준 IR 3개(U7)
 DEFAULT_IR_DIR = Path("local/t3k/irs-t3k")
 EVAL_LOG = "evaluate_log.json"  # store.root 아래: 추론 실패·실행 시간
+# shortcut: 2026-12-01 라이브러리 262개의 라우드니스 이득 중앙값(약 −14 dB)을 0 dB로 둔 고정값.
+# 라이브러리가 바뀌어도 이미 만든 프리셋과 맞게 고정한다. 페달에서 기준 출력을 재면 그 값으로 바꾼다
+OUTPUT_REF_GAIN_DB = -14.0
+GEAR_KEYS = ("gear_type", "gear_make", "gear_model", "tone_type")
 HEARTBEAT_S = runner.HEARTBEAT_S
 
 
@@ -221,6 +225,35 @@ def tone_count(profiles: Sequence[Profile], ids) -> int:
 
 def rank_measurement(store: Store, profile_id: str) -> dict:
     return store.load_scalars(profile_id)["submodels"][RANK_MV]
+
+
+def capture_info(store: Store, profile_id: str) -> dict:
+    """프리셋에 넘길 것: 파일(<tone_id>/<model_id>.nam), 장비, 서브모델별 NAM 로더 Output 값.
+
+    추천 대상과 같은 조건(Gate 0 pass, 결함 없음)이 아니면 넘기지 않는다.
+    """
+    profiles = list_profiles(store)
+    p = next((p for p in profiles if p.profile_id == profile_id), None)
+    if p is None:
+        raise ValueError(f"라이브러리에 없는 캡처: {profile_id}")
+    j = gate0_judgments(store, profiles).get(profile_id)
+    if j is None or j.verdict != "pass":
+        state = "측정 없음·제외 — `nam-map evaluate` 대상인지 확인" if j is None else j.verdict
+        raise ValueError(f"Gate 0 pass가 아닌 캡처: {profile_id} (현재 {state})")
+    if bad := qtech_defects(store, profiles)[profile_id]:
+        raise ValueError(
+            f"결함 캡처는 프리셋에 넘기지 않는다: {profile_id} (결함: {', '.join(bad)})"
+        )
+    submodels = store.load_scalars(profile_id)["submodels"]
+    return {
+        "profile_id": profile_id,
+        "file": p.path.relative_to(library_dir(store)).as_posix(),
+        "gear": {k: p.metadata.get(k) for k in GEAR_KEYS},
+        # 모든 캡처를 같은 라우드니스로 맞추는 이득(기준 IR 경유)을 고정 기준만큼 옮긴 값
+        "output_trim_db": {
+            mv: round(m["loudness_gain_db"] - OUTPUT_REF_GAIN_DB, 1) for mv, m in submodels.items()
+        },
+    }
 
 
 def gate0_measurement(store: Store, profile_id: str) -> gate0.Gate0Measurement:
