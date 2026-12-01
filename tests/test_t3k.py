@@ -670,6 +670,12 @@ def test_403_fails_item_as_partner_only(
             httpx.Response(200, json={"id": 101, "title": "no license"}),
             "응답 형식 오류: license: missing",
         ),
+        # 제목·모델 이름은 의미 등급의 판정 재료라 다운로드에서 거른다
+        (httpx.Response(200, json={"id": 101, "license": "t3k"}), "응답 형식 오류: title: missing"),
+        (
+            httpx.Response(200, json={"id": 101, "license": "t3k", "title": ""}),
+            "응답 형식 오류: title: string_too_short",
+        ),
     ],
 )
 def test_malformed_tone_meta_fails_item_with_explicit_reason(
@@ -708,6 +714,13 @@ def test_malformed_tone_meta_fails_item_with_explicit_reason(
         (
             httpx.Response(200, json=models_page(102, {})),
             "응답 형식 오류: data: too_short",
+        ),
+        (
+            httpx.Response(
+                200,
+                json={**models_page(102, {}), "data": [{"id": 1021, "name": "", "model_url": "x"}]},
+            ),
+            "응답 형식 오류: data.0.name: string_too_short",
         ),
         (
             httpx.Response(200, json=models_page(102, {1021: model_url(1021)}, total_pages=2)),
