@@ -1,5 +1,6 @@
 """상태 파일: 쓰다 실패해도 이전 내용이 남고(이슈 #3), 틀린 수정은 쓰기 전에 거부된다(이슈 #6)."""
 
+import stat
 from pathlib import Path
 
 import pytest
@@ -60,3 +61,12 @@ def test_editing_an_archetype_without_a_description_writes_nothing(tmp_path: Pat
         archetypes.edit(store, "Surf", None)
     assert store.read_state("archetypes") == before
     assert archetypes.get(store, "Surf").description == "Dick Dale"  # 다른 명령이 계속 읽힌다
+
+
+def test_saving_over_a_looser_token_file_leaves_it_owner_only(tmp_path: Path) -> None:
+    path = tmp_path / "secrets" / "t3k_token.json"
+    path.parent.mkdir()
+    path.write_text(_token(1).model_dump_json())
+    path.chmod(0o644)
+    t3k.save_token(_token(2), path)
+    assert (stat.S_IMODE(path.stat().st_mode), t3k.load_token(path)) == (0o600, _token(2))
