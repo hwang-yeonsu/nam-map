@@ -450,3 +450,14 @@ def test_reference_and_cab_ir_sets(tmp_path):
 def test_reference_irs_missing_is_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="82871"):
         pipeline.reference_irs(tmp_path)
+
+
+def test_a_broken_link_in_the_library_is_a_failed_file_not_a_crash(tmp_path):
+    store, entries = build_library(tmp_path)
+    link = tmp_path / "lib" / "9999" / "gone.nam"
+    link.parent.mkdir()
+    link.symlink_to(tmp_path / "nowhere.nam")
+    profiles = {p.path: p for p in pipeline.list_profiles(store)}
+    assert len(profiles) == len(entries) + 1  # 다른 캡처는 그대로 읽힌다
+    adm = profiles[link].admission
+    assert (adm.status, adm.reason.split(":")[0]) == (AdmissionStatus.FAILED, "읽기 실패")

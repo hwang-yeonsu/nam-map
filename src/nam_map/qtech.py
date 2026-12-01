@@ -231,8 +231,9 @@ def tail_dropout_ratio(y: np.ndarray, notes: Sequence[st.Note]) -> float:
         tail = np.zeros(len(en), dtype=bool)
         tail[pk + 1 :] = en[pk + 1 :] < thr
         tail_e += float(np.sum(10 ** (en[tail] / 10)))
-        prev_max = np.full(len(en), np.inf)
-        prev_min = np.full(len(en), -np.inf)
+        # 직전 10 ms 이력이 없는 앞 프레임은 떨어짐·회복으로 세지 않는다
+        prev_max = np.full(len(en), -np.inf)
+        prev_min = np.full(len(en), np.inf)
         win = sliding_window_view(en, DROP_LOOK)[:-1]
         prev_max[DROP_LOOK:] = win.max(axis=1)
         prev_min[DROP_LOOK:] = win.min(axis=1)

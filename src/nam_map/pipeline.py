@@ -157,7 +157,10 @@ _CATALOG: dict[tuple[Path, Path], tuple[tuple[int, int], NamFile]] = {}
 
 
 def _catalog_entry(path: Path, root: Path) -> NamFile:
-    st_ = path.stat()
+    try:
+        st_ = path.stat()
+    except OSError:  # 깨진 링크 등: read_nam이 읽기 실패(사유)로 판정한다. 캐시하지 않는다
+        return read_nam(path, root)
     sig = (st_.st_mtime_ns, st_.st_size)
     hit = _CATALOG.get((path, root))
     if hit is None or hit[0] != sig:

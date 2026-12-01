@@ -65,6 +65,7 @@ def _read_json(path: Path) -> dict | None:
 
 def collect(store: Store, defects_dir: Path) -> dict:
     profiles = pipeline.list_profiles(store)
+    pipeline.require_measured(profiles)  # 9행의 근거: 미측정 포함 캡처가 있으면 만들지 않는다
     status = Counter(p.admission.status for p in profiles)
     judg = pipeline.gate0_judgments(store, profiles)
     split = pipeline.amp_split(profiles)
@@ -311,6 +312,7 @@ def rows(d: dict) -> list[Row]:
             PASS,
             [
                 "엇갈림·경계 → needs_review 테스트(tests/test_gate0.py, tests/test_pipeline.py)",
+                "Gate 0 조정이 없으면 리포트를 만들지 않는다(조정 없이 판정하지 않는다)",
                 f"로컬 needs_review: {review}; 사용자 결정 {lis['gate0_decisions']}건",
             ],
         ),
@@ -325,6 +327,7 @@ def rows(d: dict) -> list[Row]:
                 f"로컬 {inp['files']}개: 포함 {inp['included']} {inp['included_labels']}, "
                 f"제외 {inp['excluded']} {inp['excluded_reasons']}, 실패 {inp['failed']}",
                 _cab_evidence(v),
+                "사유 없는 제외는 판정 모델이 받지 않는다(Admission 검증)",
             ],
         ),
         Row(
@@ -334,6 +337,7 @@ def rows(d: dict) -> list[Row]:
             [
                 "깨진 파일 섞인 배치 테스트(tests/test_runner.py, tests/test_cli.py)",
                 f"로컬 실행 추론 실패 {ev['inference_failures']}건(기록·재시도 대상)",
+                "측정도 실패 기록도 없는 포함 캡처가 있으면 리포트를 만들지 않는다",
             ],
         ),
         Row(

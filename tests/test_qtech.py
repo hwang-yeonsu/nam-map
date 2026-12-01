@@ -249,6 +249,14 @@ def test_tail_dropout_ignores_cut_without_recovery():
     assert qtech.tail_dropout_ratio(g, notes) == 0.0
 
 
+def test_tail_dropout_does_not_count_frames_without_10_ms_of_history():
+    # 피크 바로 뒤(앞 10 ms 안)에 꼬리가 시작되는 짧은 클릭: 회복이 없으니 끊김도 없다(이슈 #4)
+    y = np.zeros(FS // 2)
+    y[: qtech.ENV_WIN] = 0.5
+    note = st.Note(articulation="single", level_dbfs=-10, start=0, end=len(y))
+    assert qtech.tail_dropout_ratio(y, [note]) == 0.0
+
+
 def test_raw_metrics_keys_and_gain_dependence():
     outs = {k: np.tanh(2 * v.signal.astype(np.float64)) + 1e-4 for k, v in STIMS.items()}
     m0 = qtech.raw_metrics(outs, gain_db=0.0)

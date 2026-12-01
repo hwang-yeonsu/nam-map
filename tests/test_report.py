@@ -235,3 +235,15 @@ def test_row2_defect_check_reports_numbers_without_a_pass_claim(
     section = md.split("### 2.")[1].split("### 3.")[0]
     assert section.count(IN_SAMPLE) == in_sample_notes
     assert section.count("결함 회귀 미실행") == (1 if override is None else 0)
+
+
+def test_report_refuses_a_library_with_an_unmeasured_included_capture(tmp_path):
+    # 9행 "실패 처리"의 통과는 구조로 보장된다: 미측정 포함 캡처가 있으면 리포트를 만들지 않는다
+    store, entries = build_library(tmp_path)
+    irs = gate0.synth_cab_responses(4)
+    pipeline.calibrate_gate0(store, irs[:2], irs[2:])
+    pipeline.calibrate_qtech(store)
+    pid = next(e.profile_id for e in entries if e.spec.gear_type == "amp")
+    (store.results_dir / f"{pid}.json").unlink()
+    with pytest.raises(ValueError, match="측정 안 된 포함 프로파일 1개"):
+        report.collect(store, tmp_path / "defects")

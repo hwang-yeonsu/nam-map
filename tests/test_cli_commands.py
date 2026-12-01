@@ -1,15 +1,17 @@
 """`nam-map` 나머지 하위 명령: 상태 명령, 추천(요구사항 기준 서열), 리포트."""
 
 import hashlib
+import io
 import json
 import re
+import sys
 
 import numpy as np
 import pytest
 import soundfile as sf
 from pipeline_fixtures import build_library, by_name, set_qtech_raw, write_retired_leftovers
 
-from nam_map import archetypes, cli, features, gate0, pipeline, qtech, ranking
+from nam_map import archetypes, cli, features, gate0, pipeline, qtech, ranking, t3k
 from nam_map.store import Store
 
 BLUES = "Blues_EoB_Vocal"
@@ -324,3 +326,59 @@ def test_state_dir_option_separates_state(lib, capsys, tmp_path):
     assert _run(capsys, [*root, "--state-dir", str(smoke), "archetype", "add", "X", "y"])[0] == 0
     assert archetypes.load(Store(root=store.root, state_dir=smoke))[-1].name == "X"
     assert store.read_state("archetypes") is None
+
+
+class _Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize(
+    ("stdin", "approved"),
+    [
+        (io.StringIO("승인\n"), False),  # 터미널이 아니다(에이전트·파이프)
+        (_Terminal("아니\n"), False),
+        (_Terminal("승인\n"), True),
+    ],
+)
+def test_t3k_approve_needs_the_user_typing_at_a_terminal(
+    lib, capsys, tmp_path, monkeypatch, stdin, approved
+):
+    store, _, root, _ = lib
+    cand = tmp_path / "candidates.json"
+    cand.write_text(t3k.make_candidates("clean", [5, 6], "search").model_dump_json())
+    monkeypatch.setattr(sys, "stdin", stdin)
+    code, _, err = _run(capsys, [*root, "t3k", "approve", "--candidates", str(cand)])
+    written = (store.state_dir / "approvals.json").exists()
+    assert (code == 0, written) == (approved, approved)
+    assert ("[5, 6]" in err) == stdin.isatty()  # 터미널이면 승인할 목록을 먼저 보여 준다
+
+
+def test_t3k_approve_refuses_a_candidates_file_changed_while_waiting(
+    lib, capsys, tmp_path, monkeypatch
+):
+    store, _, root, _ = lib
+    cand = tmp_path / "candidates.json"
+    cand.write_text(t3k.make_candidates("clean", [5, 6], "search").model_dump_json())
+
+    class SwapWhileWaiting(_Terminal):
+        def readline(self, *args) -> str:  # 사용자가 읽는 동안 다른 쓰기가 목록을 바꾼다
+            cand.write_text(t3k.make_candidates("clean", [7, 8], "search").model_dump_json())
+            return "승인\n"
+
+    monkeypatch.setattr(sys, "stdin", SwapWhileWaiting())
+    code, _, err = _run(capsys, [*root, "t3k", "approve", "--candidates", str(cand)])
+    assert (code, (store.state_dir / "approvals.json").exists()) == (1, False)
+    assert "바뀌었다" in err
+
+
+def test_t3k_approve_shows_the_archetype_with_control_characters_escaped(
+    lib, capsys, tmp_path, monkeypatch
+):
+    _, _, root, _ = lib
+    archetype = "clean\x1b[2K\rfake"  # 줄을 지우고 다른 글자로 덮으려는 이름
+    cand = tmp_path / "candidates.json"
+    cand.write_text(t3k.make_candidates(archetype, [5], "search").model_dump_json())
+    monkeypatch.setattr(sys, "stdin", _Terminal("아니\n"))
+    _, _, err = _run(capsys, [*root, "t3k", "approve", "--candidates", str(cand)])
+    assert json.dumps(archetype, ensure_ascii=False) in err
