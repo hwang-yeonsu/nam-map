@@ -55,6 +55,8 @@ def untouched() -> dict[str, str]:
     """스모크가 바꾸면 안 되는 사용자 파일(조정·결함·평가 기록·상태)의 내용 해시."""
     dirs = ("calibration", "defects", "state")
     files = [p for d in dirs for p in sorted((LOCAL / d).rglob("*")) if p.is_file()]
+    # 사용자 서버(nam-map-serve)가 재생마다 덧붙이는 기록은 스모크와 무관하게 바뀔 수 있다
+    files = [p for p in files if p.name != "listening.json"]
     files.append(LOCAL / "evaluate_log.json")
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.exists()}
 
@@ -66,7 +68,8 @@ def main() -> int:
     before = untouched()
     shutil.rmtree(ROOT, ignore_errors=True)  # 스모크 전용 루트를 새로. 안의 링크는 따라가지 않는다
     STATE.mkdir(parents=True)
-    (ROOT / "results").symlink_to((LOCAL / "results").resolve())
+    for shared in ("results", "di", "gate0_reference"):  # 결과는 재지 않게, 나머지는 읽기만
+        (ROOT / shared).symlink_to((LOCAL / shared).resolve(strict=True))
     store = Store(root=ROOT, state_dir=STATE)
     di = STATE / "di_synth.wav"
     t = np.arange(4 * dsp.FS) / dsp.FS

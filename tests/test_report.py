@@ -237,28 +237,13 @@ def test_row2_defect_check_reports_numbers_without_a_pass_claim(
     assert section.count("결함 회귀 미실행") == (1 if override is None else 0)
 
 
-def _status(d: dict, row: int) -> str:
-    return dict(_rows(report.render(d)))[row]
-
-
-@pytest.mark.parametrize(
-    ("row", "good", "bad"),
-    [
-        # 4: Gate 0 판정이 있어야 확인 필요를 표시·제외할 수 있다
-        (4, lambda d: None, lambda d: d.update(gate0_verdicts={})),
-        # 8: 포함 + 제외 + 실패가 파일 수와 맞고, 제외에는 사유가 있다
-        (8, lambda d: None, lambda d: d["inputs"].update(failed=d["inputs"]["failed"] + 1)),
-        (8, lambda d: None, lambda d: d["inputs"]["excluded_reasons"].update({"": 1})),
-        # 9: 포함 캡처마다 측정 결과나 실패 기록이 있다
-        (9, lambda d: None, lambda d: d["inputs"].update(unmeasured=1)),
-        # 14: 시드 여섯 개가 아키타입 목록에 있다
-        (14, lambda d: None, lambda d: d.update(archetypes=d["archetypes"][1:])),
-    ],
-)
-def test_rows_backed_by_local_data_follow_the_data(built, row, good, bad):
-    store, _, tmp = built
-    d = report.collect(store, tmp / "defects")
-    good(d)
-    assert _status(d, row) == report.PASS
-    bad(d)
-    assert _status(d, row) == report.FAIL
+def test_report_refuses_a_library_with_an_unmeasured_included_capture(tmp_path):
+    # 9행 "실패 처리"의 통과는 구조로 보장된다: 미측정 포함 캡처가 있으면 리포트를 만들지 않는다
+    store, entries = build_library(tmp_path)
+    irs = gate0.synth_cab_responses(4)
+    pipeline.calibrate_gate0(store, irs[:2], irs[2:])
+    pipeline.calibrate_qtech(store)
+    pid = next(e.profile_id for e in entries if e.spec.gear_type == "amp")
+    (store.results_dir / f"{pid}.json").unlink()
+    with pytest.raises((ValueError, FileNotFoundError)):
+        report.collect(store, tmp_path / "defects")

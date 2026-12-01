@@ -66,7 +66,7 @@ def _check_pid(profile_id: str) -> None:
 @dataclass(frozen=True)
 class Store:
     root: Path = Path("local")
-    state_dir: Path | None = None  # None이면 root/state. M7 스모크는 local/smoke-state/
+    state_dir: Path | None = None  # None이면 root/state. M7 스모크는 local/smoke/state/
 
     def __post_init__(self) -> None:
         if self.state_dir is None:

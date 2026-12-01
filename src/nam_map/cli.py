@@ -4,9 +4,11 @@
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
+import unicodedata
 from collections import Counter
 from dataclasses import asdict
 from functools import partial
@@ -186,11 +188,12 @@ def cmd_serve(a, store: Store) -> None:
 
 def _confirm_at_terminal(c: t3k.Candidates) -> None:
     """다운로드 승인은 사람이 터미널에서 목록을 보고 '승인'을 입력해야 기록된다."""
-    if not sys.stdin.isatty():
+    if sys.stdin is None or not sys.stdin.isatty():
         raise ValueError("t3k approve는 사용자가 터미널에서 직접 실행한다(에이전트·파이프 불가)")
-    print(f"후보: 아키타입 {c.archetype}, 톤 {len(c.tone_ids)}개 {c.tone_ids}", file=sys.stderr)
+    name = json.dumps(c.archetype, ensure_ascii=False)  # 제어 문자로 줄을 덮지 못하게 이스케이프
+    print(f"후보: 아키타입 {name}, 톤 {len(c.tone_ids)}개 {c.tone_ids}", file=sys.stderr)
     print("다운로드를 승인하려면 '승인'을 입력: ", end="", file=sys.stderr, flush=True)
-    if sys.stdin.readline().strip() != "승인":
+    if unicodedata.normalize("NFC", sys.stdin.readline().strip()) != "승인":
         raise ValueError("승인하지 않았다 — 아무것도 기록하지 않았다")
 
 
@@ -199,8 +202,10 @@ def cmd_t3k(a, store: Store) -> None:
 
     approvals = store.state_dir / "approvals.json"
     if a.action == "approve":
-        _confirm_at_terminal(t3k.Candidates.model_validate_json(a.candidates.read_bytes()))
-        _print(t3k.approve(a.candidates, approvals).model_dump(mode="json"))
+        raw = a.candidates.read_bytes()  # 보여 준 바로 이 내용만 승인한다
+        _confirm_at_terminal(t3k.Candidates.model_validate_json(raw))
+        digest = hashlib.sha256(raw).hexdigest()
+        _print(t3k.approve(a.candidates, approvals, expected_sha256=digest).model_dump(mode="json"))
         return
     client_id = os.environ.get(T3K_CLIENT_ENV)
     if not client_id:

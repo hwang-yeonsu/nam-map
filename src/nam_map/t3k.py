@@ -414,12 +414,20 @@ def _load_approvals(path: Path) -> Approvals:
     return Approvals.model_validate_json(path.read_bytes())
 
 
-def approve(candidates_path: Path, approvals_path: Path) -> ApprovalRecord:
-    """후보 파일의 sha256과 ID를 승인 기록에 덧붙인다."""
+def approve(
+    candidates_path: Path, approvals_path: Path, expected_sha256: str | None = None
+) -> ApprovalRecord:
+    """후보 파일의 sha256과 ID를 승인 기록에 덧붙인다.
+
+    `expected_sha256`이 있으면 사용자가 본 내용과 지금 파일이 같을 때만 기록한다.
+    """
     raw = candidates_path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ApprovalError("후보 파일이 확인한 뒤 바뀌었다 — 다시 실행해 목록을 확인할 것")
     candidates = Candidates.model_validate_json(raw)
     record = ApprovalRecord(
-        candidates_sha256=hashlib.sha256(raw).hexdigest(),
+        candidates_sha256=digest,
         archetype=candidates.archetype,
         tone_ids=candidates.tone_ids,
     )
