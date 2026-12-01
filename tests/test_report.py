@@ -245,5 +245,5 @@ def test_report_refuses_a_library_with_an_unmeasured_included_capture(tmp_path):
     pipeline.calibrate_qtech(store)
     pid = next(e.profile_id for e in entries if e.spec.gear_type == "amp")
     (store.results_dir / f"{pid}.json").unlink()
-    with pytest.raises((ValueError, FileNotFoundError)):
+    with pytest.raises(ValueError, match="측정 안 된 포함 프로파일 1개"):
         report.collect(store, tmp_path / "defects")

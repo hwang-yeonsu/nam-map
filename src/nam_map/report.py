@@ -65,6 +65,7 @@ def _read_json(path: Path) -> dict | None:
 
 def collect(store: Store, defects_dir: Path) -> dict:
     profiles = pipeline.list_profiles(store)
+    pipeline.require_measured(profiles)  # 9행의 근거: 미측정 포함 캡처가 있으면 만들지 않는다
     status = Counter(p.admission.status for p in profiles)
     judg = pipeline.gate0_judgments(store, profiles)
     split = pipeline.amp_split(profiles)
