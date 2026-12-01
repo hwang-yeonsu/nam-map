@@ -30,7 +30,6 @@ from nam_map.nam_file import validate_labels
 from nam_map.store import Store
 
 EXIT_ERROR = 1
-DEFAULT_REPORT = Path("reports/2026-11-28_phase1-measurement.md")
 T3K_CLIENT_ENV = "T3K_CLIENT_ID"
 
 
@@ -260,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_recommend)
 
     s = sub.add_parser("report", help="인수 조건 16행 실측 리포트(집계만)")
-    s.add_argument("--out", dest="report_out", type=Path, default=DEFAULT_REPORT)
+    s.add_argument("--out", dest="report_out", type=Path, required=True)
     s.add_argument("--defects-dir", dest="out", type=Path, default=None)
     s.set_defaults(func=cmd_report)
 

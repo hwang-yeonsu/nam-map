@@ -204,6 +204,14 @@ def test_retired_commands_and_options_are_usage_errors(argv):
     assert e.value.code == 2
 
 
+def test_report_requires_an_explicit_output_path():
+    with pytest.raises(
+        SystemExit
+    ) as e:  # 기본 경로가 없다 — 날짜가 박힌 파일을 조용히 덮어쓰지 않는다
+        cli.build_parser().parse_args(["report"])
+    assert e.value.code == 2
+
+
 def test_commands_work_with_leftovers_of_retired_features_and_keep_them(lib, capsys, tmp_path):
     store, _, root, ir_dir = lib
     old, files = write_retired_leftovers(store)
