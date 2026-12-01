@@ -56,7 +56,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 
 2026-12-01 사용자 결정: "nam-map에서 프로파일 선택 + … + anagram-tone-maker로 anagram 조작하기" 구조로 진행한다. 1단계 스펙의 "참고만 하고 의존하지 않는다(독립 구현)"는 이 결정으로 바뀌었다. nam-map 코드는 그 저장소를 import하지 않는다.
 
-프리셋 작성·검증·미리 듣기·저장·측정은 anagram-tone-maker(github.com/basster6/anagram-tone-maker, 커밋 6469cc7 기준)의 절차를 따른다. 그 저장소는 고치지 않는다. nam-map이 넘기는 것은 아래뿐이다.
+프리셋 작성·검증·미리 듣기·저장·측정은 anagram-tone-maker(github.com/basster6/anagram-tone-maker, 커밋 6469cc7 기준)의 절차를 따른다. 그 저장소는 고치지 않는다. 그쪽 도구는 MCP 서버 `anagram-tone-maker`(사용자 범위 등록)로 부르고, 등록되지 않은 세션이면 그 클론에서 `.venv/bin/python tools/cli.py`로 부른다. 어느 쪽이든 먼저 그쪽 `SKILL.md`(MCP로는 `read_guide("skill")`)를 읽는다. nam-map이 넘기는 것은 아래뿐이다.
 
 1. 사용자가 `recommend` 서열에서 고른 캡처. 결함 캡처(`rank`가 null)는 `capture`가 거부한다.
 2. `capture <profile_id>`의 값.
