@@ -10,7 +10,7 @@
 결함 검사에 걸린 캡처는 순위와 점수 없이 끝에 둔다.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -223,7 +223,13 @@ def import_tags(
     missing = sorted(pid[:12] for pid in tags if pid not in defects)
     if missing:
         raise ValueError(f"{TAGS}: 라이브러리에 없는 프로파일: {missing}")
-    kept = load_tags(store) if merge else {}
+    kept: dict[str, CaptureTags] = {}
+    if merge:
+        try:
+            kept = load_tags(store)
+        except ValueError as e:
+            hint = "--merge 없이 전체를 다시 넣어야 한다"
+            raise ValueError(f"기존 {TAGS}.json이 틀렸다 — {hint}: {e}") from e
     store.write_state(TAGS, _TAGS.dump_python({**kept, **tags}, mode="json"))
     return len(tags)
 
@@ -235,15 +241,19 @@ class _ToneFile(BaseModel):
 _MODEL_NAMES = TypeAdapter(dict[str, str])
 
 
+def _read_names[T](path: Path, parse: Callable[[bytes], T]) -> T | None:
+    if not path.exists():
+        return None
+    try:
+        return parse(path.read_bytes())
+    except ValueError as e:  # JSON·형식 오류(pydantic ValidationError 포함)
+        raise ValueError(f"이름 파일이 틀렸다: {path} ({e})") from e
+
+
 def _names(tone_dir: Path) -> tuple[str | None, dict[str, str]]:
     """(톤 제목, 모델 ID → 이름). 파일이 없으면 비어 있고, 틀린 파일은 에러다."""
-    tone, models = tone_dir / "tone.json", tone_dir / "models.json"
-    try:
-        title = _ToneFile.model_validate_json(tone.read_bytes()).title if tone.exists() else None
-        names = _MODEL_NAMES.validate_json(models.read_bytes()) if models.exists() else {}
-    except ValueError as e:
-        raise ValueError(f"{tone_dir.name}의 이름 파일(tone.json·models.json)이 틀렸다: {e}") from e
-    return title, names
+    title = _read_names(tone_dir / "tone.json", lambda b: _ToneFile.model_validate_json(b).title)
+    return title, _read_names(tone_dir / "models.json", _MODEL_NAMES.validate_json) or {}
 
 
 def captures(

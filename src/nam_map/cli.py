@@ -272,7 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.set_defaults(func=cmd_archetype)
 
-    s = sub.add_parser("tags", help="아키타입 태그(에이전트의 판정 결과)를 통째로 바꾼다")
+    s = sub.add_parser("tags", help="아키타입 태그(에이전트 판정)를 넣는다(--merge 없으면 통째로)")
     s.add_argument("action", choices=["import"])
     s.add_argument("file", type=Path, help="{profile_id: {label, tags: [{archetype, tier, why}]}}")
     s.add_argument("--merge", action="store_true", help="준 캡처만 바꾸고 나머지 태그는 둔다")

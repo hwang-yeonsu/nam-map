@@ -96,12 +96,13 @@ class SearchPage(BaseModel):
 
 class ModelRef(BaseModel):
     id: int
-    name: str
+    name: str = Field(min_length=1)  # 의미 등급 판정 재료(models.json)
     model_url: str
 
 
 class ToneMeta(BaseModel):
     license: str
+    title: str = Field(min_length=1)  # tone.json → `nam-map captures`의 톤 제목
 
 
 class ModelPage(BaseModel):

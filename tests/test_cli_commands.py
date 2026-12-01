@@ -158,11 +158,14 @@ def test_captures_and_merge_import_close_the_tagging_loop(lib, capsys, tmp_path)
     taggable = sorted(pipeline.qtech_defects(store, pipeline.list_profiles(store)))
     code, out, _ = _run(capsys, [*root, "captures", "--untagged"])
     assert (code, sorted(c["profile_id"] for c in json.loads(out))) == (0, taggable)
+    before = {taggable[1]: {"label": "two", "tags": []}}
+    store.write_state("tags", before)
     path = tmp_path / "new.json"
     path.write_text(json.dumps({taggable[0]: {"label": "one", "tags": []}}))
     assert _run(capsys, [*root, "tags", "import", str(path), "--merge"])[0] == 0
+    assert store.read_state("tags") == {**before, taggable[0]: {"label": "one", "tags": []}}
     code, out, _ = _run(capsys, [*root, "captures", "--untagged"])
-    assert sorted(c["profile_id"] for c in json.loads(out)) == taggable[1:]
+    assert sorted(c["profile_id"] for c in json.loads(out)) == taggable[2:]
 
 
 def test_label_writes_state_and_rejects_bad_label(lib, capsys):
