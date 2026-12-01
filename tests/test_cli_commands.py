@@ -153,6 +153,18 @@ def test_tags_import_checks_the_file_against_the_library_before_writing(lib, cap
     assert store.read_state("tags") == good
 
 
+def test_captures_and_merge_import_close_the_tagging_loop(lib, capsys, tmp_path):
+    store, _, root, _ = lib
+    taggable = sorted(pipeline.qtech_defects(store, pipeline.list_profiles(store)))
+    code, out, _ = _run(capsys, [*root, "captures", "--untagged"])
+    assert (code, sorted(c["profile_id"] for c in json.loads(out))) == (0, taggable)
+    path = tmp_path / "new.json"
+    path.write_text(json.dumps({taggable[0]: {"label": "one", "tags": []}}))
+    assert _run(capsys, [*root, "tags", "import", str(path), "--merge"])[0] == 0
+    code, out, _ = _run(capsys, [*root, "captures", "--untagged"])
+    assert sorted(c["profile_id"] for c in json.loads(out)) == taggable[1:]
+
+
 def test_label_writes_state_and_rejects_bad_label(lib, capsys):
     store, entries, root, _ = lib
     pid = entries[0].profile_id

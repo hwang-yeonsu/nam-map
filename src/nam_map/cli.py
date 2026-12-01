@@ -133,8 +133,13 @@ def cmd_archetype(a, store: Store) -> None:
 
 def cmd_tags(a, store: Store) -> None:
     defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
-    n = ranking.import_tags(store, json.loads(a.file.read_text()), defects)
+    n = ranking.import_tags(store, json.loads(a.file.read_text()), defects, merge=a.merge)
     _print({"captures": n})
+
+
+def cmd_captures(a, store: Store) -> None:
+    defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
+    _print(ranking.captures(store, defects, untagged=a.untagged))
 
 
 def cmd_recommend(a, store: Store) -> None:
@@ -270,7 +275,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("tags", help="아키타입 태그(에이전트의 판정 결과)를 통째로 바꾼다")
     s.add_argument("action", choices=["import"])
     s.add_argument("file", type=Path, help="{profile_id: {label, tags: [{archetype, tier, why}]}}")
+    s.add_argument("--merge", action="store_true", help="준 캡처만 바꾸고 나머지 태그는 둔다")
     s.set_defaults(func=cmd_tags)
+
+    s = sub.add_parser("captures", help="의미 등급 판정 재료: 캡처별 이름·장비·소리·현재 태그")
+    s.add_argument("--untagged", action="store_true", help="태그 파일에 아직 없는 캡처만")
+    s.set_defaults(func=cmd_captures)
 
     s = sub.add_parser("recommend", help="아키타입 추천: 요구사항에 가까운 순서(등급 → 소리 점수)")
     s.add_argument("archetype")

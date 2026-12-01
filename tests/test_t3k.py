@@ -428,7 +428,7 @@ def expected_files(tone_ids: list[int]) -> set[str]:
     files: set[str] = set()
     for tone_id in tone_ids:
         base = f"neural-models-t3k/{tone_id}"
-        files |= {f"{base}/tone.json", f"{base}/license.txt"}
+        files |= {f"{base}/tone.json", f"{base}/models.json", f"{base}/license.txt"}
         files |= {f"{base}/{m}.nam" for m in TONES[tone_id]}
     return files
 
@@ -522,6 +522,8 @@ def test_download_writes_only_models_meta_license_and_no_url(
         for m in model_ids:
             assert (base / str(tone_id) / f"{m}.nam").read_bytes() == api.model_bytes(m)
         assert (base / str(tone_id) / "license.txt").read_text() == api.meta(tone_id)["license"]
+        names = json.loads((base / str(tone_id) / "models.json").read_text())
+        assert names == {str(m): f"model {m}" for m in model_ids}  # 판정 재료: 모델 이름
         assert json.loads((base / str(tone_id) / "tone.json").read_text()) == {
             "id": tone_id,
             "title": f"tone {tone_id}",
@@ -701,7 +703,7 @@ def test_malformed_tone_meta_fails_item_with_explicit_reason(
         (httpx.Response(200, content=b"{broken"), "응답 형식 오류: <본문>: json_invalid"),
         (
             httpx.Response(200, json={"data": [{"id": 1021, "model_url": model_url(1021)}]}),
-            "응답 형식 오류: total_pages: missing",
+            "응답 형식 오류: data.0.name: missing; total_pages: missing",
         ),
         (
             httpx.Response(200, json=models_page(102, {})),

@@ -28,7 +28,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 | 라이브러리 평가(증분) | `uv run nam-map evaluate local/t3k/neural-models-t3k` |
 | 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate` |
 | 결함 회귀(결함 검사의 검증) | `defects run` |
-| 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, why, defects, golden}]`). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(그 아키타입 서명 항목의 후보 내 백분위 평균). 등급은 에이전트가 캡처 이름·회로 계보를 해석(검색 포함)해 달고 `tags import <json>`으로 넣는다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`(통째로 바꾼다, 한 캡처가 여러 아키타입에 있어도 된다). 캡처별 판정 목록은 `local/`에만 둔다 |
+| 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, why, defects, golden}]`). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(그 아키타입 서명 항목의 후보 내 백분위 평균). 등급은 에이전트가 판정해 넣는다(6절) |
 | 소리 서명 | `archetype signature <아키타입> '<JSON>'` — `[{"label": 보이는 이름, "descriptor": 기술값, "prefer": "high"|"low"}]`(통째로 바꾼다, `[]`이면 점수 없음). 새 아키타입은 서명을 달아야 소리 점수가 나온다. 시드 여섯 개는 설계서 §4.3 서명을 갖고 시작한다. 기술값은 2-1절. 서명은 사용자에게 보여 주고 동의를 받은 뒤 넣는다 |
 | 프리셋에 넘길 캡처 정보 | `capture <profile_id>`(JSON: `profile_id`·`file`·`gear`·`output_trim_db`). Gate 0 pass가 아니거나 결함 캡처면 오류다. 5절 |
 | 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 서열 줄의 버튼). 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
@@ -88,3 +88,20 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 - `.nam`을 페달에 넣는 길. 그쪽 도구에 올리기 동작이 없어 Darkglass Suite로 넣는 것으로 보인다(미확인). 장치 명령 전에는 Suite를 끈다.
 - 슬롯 저장은 사용자가 슬롯을 정해 요청할 때만 한다.
 - nam-map 화면은 8766, 그쪽 스튜디오(`tools/cli.py studio`)는 8765를 쓴다.
+
+## 6. 의미 등급 매기기(태그)
+
+엔진은 판정하지 않는다. 에이전트가 판정해 `tags.json`에 넣는다.
+
+1. `captures --untagged`로 아직 판정하지 않은 캡처를 본다. 새로 받은 톤이 여기 나온다. 전체는 `captures`.
+   - `tone`·`model`: TONE3000 톤 제목·모델 이름. 채널·세팅·앞단 페달·캡처 구간이 여기 있다. 이름 파일은 `t3k download`가 톤 폴더에 쓴다(`tone.json`·`models.json`). `null`이면 이름 없이 판정하지 않고 사용자에게 알린다.
+   - `gear`(`.nam` 메타데이터), `sound`(2-1절 기술값), `defects`, 지금의 `label`·`tags`.
+2. 아키타입마다 등급을 정한다. 앵커는 `archetype list`의 설명에 있다.
+   - 핵심: 앵커 회로 그 자체.
+   - 계열: 근거 있는 계보(그 회로를 이은 모델, 그 앰프로 알려진 아티스트 톤). 근거는 검색으로 확인한다.
+   - 약함: 이름·소리 중 일부만 맞는다.
+   - `why`에 근거를 한 줄로 적는다. 어디에도 맞지 않으면 `"tags": []`로 넣는다(판정했다는 기록).
+3. `tags import <file> --merge`로 넣는다. 준 캡처만 바뀐다. `--merge`가 없으면 파일 전체가 바뀐다.
+   - 형식: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`. 한 캡처가 여러 아키타입에 있어도 된다.
+4. 새 아키타입을 만들면 `captures` 전체를 다시 훑어 그 아키타입 태그를 더한다.
+5. 판정 목록 파일은 `local/`에만 둔다. 판정은 사용자 확인 전 제안이라고 말한다.

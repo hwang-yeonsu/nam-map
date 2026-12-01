@@ -1,5 +1,7 @@
 """요구사항 기준 추천(ranking): 의미 등급 → 소리 점수 서열과 태그 state."""
 
+import json
+
 import numpy as np
 import pytest
 import soundfile as sf
@@ -326,6 +328,65 @@ def test_import_tags_validates_and_replaces_the_state(lib):
     newer = {ids[1]: {"label": "two", "tags": []}}
     assert ranking.import_tags(store, newer, _defects(store)) == len(newer)
     assert store.read_state("tags") == newer  # 합치지 않고 바꾼다
+
+
+def test_import_tags_merge_replaces_only_the_given_captures(lib):
+    store, ids = lib
+    one = {ids[0]: {"label": "one", "tags": [_tag("핵심")]}}
+    two = {ids[1]: {"label": "two", "tags": []}}
+    ranking.import_tags(store, one, _defects(store))
+    assert ranking.import_tags(store, two, _defects(store), merge=True) == len(two)
+    assert store.read_state("tags") == {**one, **two}
+    again = {ids[0]: {"label": "one again", "tags": [_tag("계열")]}}
+    ranking.import_tags(store, again, _defects(store), merge=True)
+    assert store.read_state("tags") == {**again, **two}
+    with pytest.raises(ValueError, match="라이브러리에 없는 프로파일"):
+        ranking.import_tags(store, {STRAY: {"label": "x", "tags": []}}, _defects(store), merge=True)
+    assert store.read_state("tags") == {**again, **two}
+
+
+# ---- 판정 재료 ----
+
+
+def _profiles(store):
+    return {p.profile_id: p for p in pipeline.list_profiles(store)}
+
+
+def test_captures_lists_what_the_agent_judges_tiers_from(lib):
+    store, ids = lib
+    named, tagged, bare = ids[0], ids[1], ids[2]
+    p = _profiles(store)[named]
+    (p.path.parent / "tone.json").write_text('{"id": 7, "title": "Tone A", "gear": "amp"}')
+    (p.path.parent / "models.json").write_text(json.dumps({p.path.stem: "Model A"}))
+    _write(store, {tagged: ("Tagged", [_tag("계열")])})
+    defects = _defects(store)
+    got = {c["profile_id"]: c for c in ranking.captures(store, defects)}
+    assert sorted(got) == sorted(defects)  # Gate 0 통과 캡처 전부(결함 캡처도 태그는 단다)
+    assert {k: got[named][k] for k in ("tone", "model", "label", "tags")} == {
+        "tone": "Tone A",
+        "model": "Model A",
+        "label": None,
+        "tags": [],
+    }
+    assert (got[tagged]["label"], got[tagged]["tags"]) == ("Tagged", [_tag("계열")])
+    assert got[bare]["model"] is None  # 이름 파일이 없는 캡처
+    feats = pipeline.rank_measurement(store, bare)["features"]["high_dim"]
+    assert got[bare]["sound"] == {k: round(v, 2) for k, v in ranking.descriptors(feats).items()}
+    assert got[bare]["defects"] == list(defects[bare])
+    assert (
+        got[bare]["file"]
+        == _profiles(store)[bare].path.relative_to(pipeline.library_dir(store)).as_posix()
+    )
+    untagged = ranking.captures(store, defects, untagged=True)
+    assert sorted(c["profile_id"] for c in untagged) == sorted(set(defects) - {tagged})
+
+
+def test_captures_rejects_a_malformed_names_file(lib):
+    store, ids = lib
+    p = _profiles(store)[ids[0]]
+    (p.path.parent / "models.json").write_text('["not", "an", "object"]')
+    with pytest.raises(ValueError, match="models.json"):
+        ranking.captures(store, _defects(store))
 
 
 @pytest.mark.parametrize(
