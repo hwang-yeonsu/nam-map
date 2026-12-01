@@ -178,6 +178,47 @@ def test_features_prints_named_vector(lib, capsys):
     assert list(got["high_dim"].values()) == raw["high_dim"]
 
 
+def test_capture_prints_what_a_preset_needs(lib, capsys):
+    store, entries, root, _ = lib
+    e = by_name(entries)["cal-near"]
+    scalars, arrays = store.load_result(e.profile_id)
+    gains = {"0.5": -25.43, "1.0": -2.06}  # 서브모델마다 다르게 — 키가 섞이면 드러난다
+    for mv, g in gains.items():
+        scalars["submodels"][mv]["loudness_gain_db"] = g
+    store.save_result(e.profile_id, scalars, arrays)
+    meta = json.loads(e.path.read_text())["metadata"]
+    code, out, _ = _run(capsys, [*root, "capture", e.profile_id])
+    assert code == 0
+    assert json.loads(out) == {
+        "profile_id": e.profile_id,
+        "file": e.path.relative_to(pipeline.library_dir(store)).as_posix(),
+        "gear": {k: meta.get(k) for k in ("gear_type", "gear_make", "gear_model", "tone_type")},
+        "output_trim_db": {
+            mv: round(g - pipeline.OUTPUT_REF_GAIN_DB, 1) for mv, g in gains.items()
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        (None, "라이브러리에 없는 캡처"),
+        ("pedal", "측정되지 않은 캡처"),
+    ],
+)
+def test_capture_rejects_a_capture_outside_the_measured_library(lib, capsys, name, message):
+    store, entries, root, _ = lib
+    pid = "0" * 64 if name is None else by_name(entries)[name].profile_id
+    code, out, err = _run(capsys, [*root, "capture", pid])
+    assert (code, out) == (1, "")
+    assert f"{message}: {pid}" in err
+
+
+def test_serve_leaves_8765_to_the_pedal_studio():
+    # anagram-tone-maker의 `cli.py studio` 기본 포트가 8765다
+    assert cli.build_parser().parse_args(["serve"]).port == 8766
+
+
 def test_report_command_writes_markdown(lib, capsys, tmp_path):
     _, _, root, _ = lib
     out = tmp_path / "r.md"

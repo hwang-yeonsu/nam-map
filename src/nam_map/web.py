@@ -29,6 +29,7 @@ from nam_map.nam_file import read_nam
 from nam_map.store import Store
 
 HOST = "127.0.0.1"
+PORT = 8766  # anagram-tone-maker의 `cli.py studio` 기본 포트(8765)와 겹치지 않게
 NAV = (
     ("/guide", "안내"),
     ("/", "프로파일"),
@@ -603,7 +604,7 @@ def _pick(seq, i: int):
     return seq[i]
 
 
-def make_server(store: Store, port: int = 8765) -> ThreadingHTTPServer:
+def make_server(store: Store, port: int = PORT) -> ThreadingHTTPServer:
     app = App(store)
     gets: dict[str, Callable[[dict], bytes]] = {
         "/guide": app.guide,

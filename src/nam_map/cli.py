@@ -102,6 +102,10 @@ def cmd_features(a, store: Store) -> None:
     )
 
 
+def cmd_capture(a, store: Store) -> None:
+    _print(pipeline.capture_info(store, a.profile_id))
+
+
 # ---- 아키타입·추천 ----
 
 
@@ -242,6 +246,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("profile_id")
     s.set_defaults(func=cmd_features)
 
+    s = sub.add_parser("capture", help="프리셋에 넘길 캡처 정보: 파일·장비·NAM 로더 Output 값")
+    s.add_argument("profile_id")
+    s.set_defaults(func=cmd_capture)
+
     s = sub.add_parser("archetype", help="아키타입 목록·추가·수정·골든")
     s.add_argument("action", choices=["list", "add", "edit", "golden", "ungolden"])
     s.add_argument("name", nargs="?")
@@ -279,7 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_set_di)
 
     s = sub.add_parser("serve", help="로컬 화면(127.0.0.1)")
-    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--port", type=int, default=web.PORT)
     s.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("t3k", help="TONE3000(사용자 직접 실행, 승인 뒤에만 다운로드)")
