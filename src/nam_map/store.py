@@ -44,9 +44,14 @@ def _atomic_write(path: Path, write) -> None:
         raise
 
 
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    """중간에 끊겨도 이전 내용이 남는다. 새 파일은 0600(mkstemp)으로 생긴다."""
+    _atomic_write(path, lambda f: f.write(data))
+
+
 def write_json_atomic(path: Path, data: Any) -> None:
     text = json.dumps(data, ensure_ascii=False, indent=2).encode()  # 직렬화 실패는 쓰기 전에 난다
-    _atomic_write(path, lambda f: f.write(text))
+    write_bytes_atomic(path, text)
 
 
 def _read_json(path: Path) -> Any | None:
