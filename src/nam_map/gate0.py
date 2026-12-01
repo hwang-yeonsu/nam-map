@@ -16,6 +16,7 @@ import numpy as np
 from scipy.signal import butter, sosfilt
 
 from nam_map import dsp
+from nam_map.store import write_json_atomic
 
 FS = dsp.FS
 MAX_FALSE_REJECT = 0.025
@@ -262,7 +263,7 @@ def score_once(
             "results": results,
         }
     )
-    path.write_text(json.dumps(data, indent=2))
+    write_json_atomic(path, data)  # 1회 소모 기록이 반쯤 쓰이면 다시 채점할 수 있게 된다
     return results
 
 

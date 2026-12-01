@@ -146,7 +146,9 @@ def add(store: Store, name: str, description: str) -> None:
 
 @_locked
 def edit(store: Store, name: str, description: str) -> None:
-    _replace(store, name, get(store, name).model_copy(update={"description": description}))
+    # model_copy는 검사하지 않는다 — 설명 없이 쓰면 그 뒤 모든 읽기가 깨졌다(이슈 #6)
+    a = get(store, name)
+    _replace(store, name, Archetype.model_validate({**a.model_dump(), "description": description}))
 
 
 @_locked

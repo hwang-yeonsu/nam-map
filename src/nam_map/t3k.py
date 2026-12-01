@@ -12,7 +12,6 @@
 import base64
 import hashlib
 import json
-import os
 import re
 import secrets
 import time
@@ -26,6 +25,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
+
+from nam_map.store import write_bytes_atomic
 
 API_BASE = "https://www.tone3000.com"
 API_HOST = httpx.URL(API_BASE).host
@@ -167,10 +168,8 @@ def authorization_url(client_id: str, redirect_uri: str, challenge: str, state: 
 
 def save_token(token: Token, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)  # 이미 있던 파일은 os.open의 mode가 적용되지 않는다
-    with os.fdopen(fd, "w") as f:
-        f.write(token.model_dump_json())
+    # 제자리에 덮어쓰다 끊기면 회전된 refresh_token을 잃는다. 임시 파일(0600)에 쓰고 바꾼다
+    write_bytes_atomic(path, token.model_dump_json().encode())
 
 
 def load_token(path: Path) -> Token:
@@ -426,8 +425,7 @@ def approve(candidates_path: Path, approvals_path: Path) -> ApprovalRecord:
     )
     approvals = _load_approvals(approvals_path)
     approvals.approvals.append(record)
-    approvals_path.parent.mkdir(parents=True, exist_ok=True)
-    approvals_path.write_text(approvals.model_dump_json(indent=2))
+    write_bytes_atomic(approvals_path, approvals.model_dump_json(indent=2).encode())
     return record
 
 
