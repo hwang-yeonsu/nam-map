@@ -96,11 +96,13 @@ class SearchPage(BaseModel):
 
 class ModelRef(BaseModel):
     id: int
+    name: str = Field(min_length=1)  # 의미 등급 판정 재료(models.json)
     model_url: str
 
 
 class ToneMeta(BaseModel):
     license: str
+    title: str = Field(min_length=1)  # tone.json → `nam-map captures`의 톤 제목
 
 
 class ModelPage(BaseModel):
@@ -464,6 +466,7 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
                 f"모델 목록이 {page.total_pages}쪽이다 — 한 쪽({MODELS_PAGE_SIZE}개)만 받는다"
             )
         models = {m.id: _model_bytes(client, m.model_url) for m in page.data}
+        names = {str(m.id): m.name for m in page.data}
     except StatusError as exc:
         reason = PARTNER_ONLY if exc.status == 403 else str(exc)
         return ItemResult(tone_id=tone_id, status="failed", reason=reason)
@@ -476,6 +479,8 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
         (tone_dir / f"{model_id}.nam").write_bytes(content)
     tone_json = json.dumps(_strip_urls(resp.json()), ensure_ascii=False, indent=2)
     (tone_dir / "tone.json").write_text(tone_json)
+    # 의미 등급의 판정 재료(`nam-map captures`): 채널·세팅·앞단 페달이 모델 이름에 있다
+    (tone_dir / "models.json").write_text(json.dumps(names, ensure_ascii=False, indent=2))
     (tone_dir / "license.txt").write_text(meta.license)
     return ItemResult(tone_id=tone_id, status="downloaded")
 
@@ -490,7 +495,7 @@ def download(
     """승인된 후보 목록의 ID만 받는다. 승인 검사는 어떤 요청보다 먼저 한다.
 
     톤마다 `root/neural-models-t3k/<tone_id>/`에
-    `<model_id>.nam`, `tone.json`(URL 제거), `license.txt`를 쓴다.
+    `<model_id>.nam`, `tone.json`(URL 제거), `models.json`(모델 ID → 이름), `license.txt`를 쓴다.
     401(갱신 후)은 AuthError로 전체를 멈추고, 그 밖의 항목 실패는 failed로 남기고 계속한다.
     """
     digest = hashlib.sha256(candidates_path.read_bytes()).hexdigest()
