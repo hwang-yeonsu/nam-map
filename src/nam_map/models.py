@@ -86,10 +86,26 @@ class Golden(_Frozen):
     reference_ir_sha256: Sha256
 
 
+class Term(_Frozen):
+    """소리 서명 항목: 이 기술값이 높을수록(high)/낮을수록(low) 그 아키타입답다."""
+
+    label: str = Field(min_length=1)
+    descriptor: str = Field(min_length=1)  # ranking.DESCRIPTORS 중 하나(set_signature가 검사)
+    prefer: Literal["high", "low"]
+
+
 class Archetype(_Frozen):
     name: str = Field(min_length=1)
     description: str
     goldens: list[Golden] = []
+    signature: list[Term] = []  # 비어 있으면 소리 점수 없이 등급·이름순
+
+    @model_validator(mode="after")
+    def _unique_term_labels(self) -> Self:
+        labels = [t.label for t in self.signature]
+        if len(set(labels)) != len(labels):
+            raise ValueError(f"같은 이름의 서명 항목이 둘 이상이다: {sorted(labels)}")
+        return self
 
 
 class VerificationStatus(StrEnum):

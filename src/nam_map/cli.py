@@ -122,6 +122,12 @@ def cmd_archetype(a, store: Store) -> None:
             archetypes.set_golden(store, a.name, a.value)
         case "ungolden":
             archetypes.remove_golden(store, a.name, a.value)
+        case "signature":
+            try:
+                data = json.loads(a.value)
+            except (TypeError, json.JSONDecodeError) as e:
+                raise ValueError(f"서명은 JSON 목록이어야 한다: {e}") from e
+            ranking.set_signature(store, a.name, data)
     _print(archetypes.get(store, a.name).model_dump(mode="json"))
 
 
@@ -250,10 +256,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("profile_id")
     s.set_defaults(func=cmd_capture)
 
-    s = sub.add_parser("archetype", help="아키타입 목록·추가·수정·골든")
-    s.add_argument("action", choices=["list", "add", "edit", "golden", "ungolden"])
+    s = sub.add_parser("archetype", help="아키타입 목록·추가·수정·골든·소리 서명")
+    s.add_argument("action", choices=["list", "add", "edit", "golden", "ungolden", "signature"])
     s.add_argument("name", nargs="?")
-    s.add_argument("value", nargs="?", help="설명(add/edit) 또는 profile hash(golden/ungolden)")
+    s.add_argument(
+        "value",
+        nargs="?",
+        help="설명(add/edit), profile hash(golden/ungolden) 또는 서명 JSON(signature): "
+        '[{"label", "descriptor", "prefer": "high"|"low"}]',
+    )
     s.set_defaults(func=cmd_archetype)
 
     s = sub.add_parser("tags", help="아키타입 태그(에이전트의 판정 결과)를 통째로 바꾼다")

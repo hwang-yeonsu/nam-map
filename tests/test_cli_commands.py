@@ -89,11 +89,12 @@ def test_recommend_prints_the_requirement_ranking_as_json(lib, capsys):
 
 
 def test_recommend_without_tags_is_an_empty_ranking_and_exits_0(lib, capsys):
-    _, _, root, _ = lib
+    store, _, root, _ = lib
     code, out, _ = _run(capsys, [*root, "recommend", BLUES])
+    terms = [t.label for t in archetypes.get(store, BLUES).signature]
     assert (code, json.loads(out)) == (
         0,
-        {"archetype": BLUES, "terms": list(ranking.SIGNATURES[BLUES]), "stale": 0, "rows": []},
+        {"archetype": BLUES, "terms": terms, "stale": 0, "rows": []},
     )
 
 
@@ -119,6 +120,11 @@ def test_archetype_commands(lib, capsys, tmp_path):
     assert _run(capsys, [*root, "archetype", "add", "Surf", "Dick Dale"])[0] == 0
     assert _run(capsys, [*root, "archetype", "edit", "Surf", "Showman"])[0] == 0
     assert archetypes.get(store, "Surf").description == "Showman"
+    sig = [{"label": "열린 초고역", "descriptor": "air", "prefer": "high"}]
+    code, out, _ = _run(capsys, [*root, "archetype", "signature", "Surf", json.dumps(sig)])
+    assert (code, json.loads(out)["signature"]) == (0, sig)
+    code, _, err = _run(capsys, [*root, "archetype", "signature", "Surf", "[{"])
+    assert code == 1 and "서명은 JSON 목록이어야 한다" in err
     ir = ir_dir / pipeline.REFERENCE_TONE / "0.wav"
     assert _run(capsys, [*root, "set-reference-ir", str(ir)])[0] == 0
     pid = _usable(store)[0]
