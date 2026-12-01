@@ -180,35 +180,52 @@ def test_features_prints_named_vector(lib, capsys):
 
 def test_capture_prints_what_a_preset_needs(lib, capsys):
     store, entries, root, _ = lib
-    e = by_name(entries)["cal-near"]
-    scalars, arrays = store.load_result(e.profile_id)
+    pid = _usable(store)[0]
+    e = next(e for e in entries if e.profile_id == pid)
+    scalars, arrays = store.load_result(pid)
     gains = {"0.5": -25.43, "1.0": -2.06}  # 서브모델마다 다르게 — 키가 섞이면 드러난다
     for mv, g in gains.items():
         scalars["submodels"][mv]["loudness_gain_db"] = g
-    store.save_result(e.profile_id, scalars, arrays)
+    store.save_result(pid, scalars, arrays)
     meta = json.loads(e.path.read_text())["metadata"]
-    code, out, _ = _run(capsys, [*root, "capture", e.profile_id])
+    code, out, _ = _run(capsys, [*root, "capture", pid])
+    got = json.loads(out)
     assert code == 0
-    assert json.loads(out) == {
-        "profile_id": e.profile_id,
+    assert got == {
+        "profile_id": pid,
         "file": e.path.relative_to(pipeline.library_dir(store)).as_posix(),
         "gear": {k: meta.get(k) for k in ("gear_type", "gear_make", "gear_model", "tone_type")},
         "output_trim_db": {
             mv: round(g - pipeline.OUTPUT_REF_GAIN_DB, 1) for mv, g in gains.items()
         },
     }
+    # 더 큰 소리(맞추는 이득이 더 낮은 쪽)가 더 낮은 Output을 받는다
+    assert got["output_trim_db"]["0.5"] < got["output_trim_db"]["1.0"]
 
 
 @pytest.mark.parametrize(
-    ("name", "message"),
+    ("case", "message"),
     [
-        (None, "라이브러리에 없는 캡처"),
-        ("pedal", "측정되지 않은 캡처"),
+        ("unknown", "라이브러리에 없는 캡처"),
+        ("pedal", "Gate 0 pass가 아닌 캡처"),  # 제외 — 측정하지 않는다
+        ("cab-hit", "Gate 0 pass가 아닌 캡처"),  # 이 픽스처의 조정에서 needs_review
+        ("no-result", "Gate 0 pass가 아닌 캡처"),  # 포함된 앰프인데 측정 결과가 없다
+        ("defect", "결함 캡처는 프리셋에 넘기지 않는다"),
     ],
 )
-def test_capture_rejects_a_capture_outside_the_measured_library(lib, capsys, name, message):
+def test_capture_hands_over_only_usable_captures(lib, capsys, case, message):
     store, entries, root, _ = lib
-    pid = "0" * 64 if name is None else by_name(entries)[name].profile_id
+    match case:
+        case "unknown":
+            pid = "0" * 64
+        case "no-result":
+            pid = _usable(store)[0]
+            (store.results_dir / f"{pid}.json").unlink()
+        case "defect":
+            pid = _usable(store)[0]
+            set_qtech_raw(store, pid, ring_peak_db=qtech.FAIL_LINE["ring_peak_db"])
+        case _:
+            pid = by_name(entries)[case].profile_id
     code, out, err = _run(capsys, [*root, "capture", pid])
     assert (code, out) == (1, "")
     assert f"{message}: {pid}" in err

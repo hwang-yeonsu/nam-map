@@ -228,12 +228,22 @@ def rank_measurement(store: Store, profile_id: str) -> dict:
 
 
 def capture_info(store: Store, profile_id: str) -> dict:
-    """프리셋에 넘길 것: 파일(<tone_id>/<model_id>.nam), 장비, 서브모델별 NAM 로더 Output 값."""
-    p = next((p for p in list_profiles(store) if p.profile_id == profile_id), None)
+    """프리셋에 넘길 것: 파일(<tone_id>/<model_id>.nam), 장비, 서브모델별 NAM 로더 Output 값.
+
+    추천 대상과 같은 조건(Gate 0 pass, 결함 없음)이 아니면 넘기지 않는다.
+    """
+    profiles = list_profiles(store)
+    p = next((p for p in profiles if p.profile_id == profile_id), None)
     if p is None:
         raise ValueError(f"라이브러리에 없는 캡처: {profile_id}")
-    if not p.measured:
-        raise ValueError(f"측정되지 않은 캡처: {profile_id}")
+    j = gate0_judgments(store, profiles).get(profile_id)
+    if j is None or j.verdict != "pass":
+        state = "측정 없음·제외 — `nam-map evaluate` 대상인지 확인" if j is None else j.verdict
+        raise ValueError(f"Gate 0 pass가 아닌 캡처: {profile_id} (현재 {state})")
+    if bad := qtech_defects(store, profiles)[profile_id]:
+        raise ValueError(
+            f"결함 캡처는 프리셋에 넘기지 않는다: {profile_id} (결함: {', '.join(bad)})"
+        )
     submodels = store.load_scalars(profile_id)["submodels"]
     return {
         "profile_id": profile_id,
