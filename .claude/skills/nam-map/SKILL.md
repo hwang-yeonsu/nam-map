@@ -31,7 +31,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech)와 아키타입 �
 | 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, why, defects, golden}]`). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(설계서 서명 중 잴 수 있는 항목의 후보 내 백분위 평균). 등급은 에이전트가 캡처 이름·회로 계보를 해석(검색 포함)해 달고 `tags import <json>`으로 넣는다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`(통째로 바꾼다, 한 캡처가 여러 아키타입에 있어도 된다). 캡처별 판정 목록은 `local/`에만 둔다 |
 | 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 서열 줄의 버튼). 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
 | 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8765/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
-| 리포트(집계만) | `report` |
+| 리포트(집계만) | `report --out <파일.md>`(기본 경로 없음) |
 | TONE3000 | `t3k search --query … --archetype … --candidates <file>` → **사용자 승인** → `t3k approve --candidates <file>` → `t3k download --candidates <file>` |
 
 ## 3. 규칙
