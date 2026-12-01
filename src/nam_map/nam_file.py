@@ -65,7 +65,7 @@ def read_nam(path: Path, root: Path, labels: Mapping[str, str] | None = None) ->
         return failed("빈 파일")
     try:
         data = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+    except (ValueError, RecursionError) as e:  # 깨진 JSON·인코딩, 거대 정수, 깊은 중첩
         return failed(f"JSON 파싱 실패: {e}")
     if not isinstance(data, dict):
         return failed("최상위가 JSON 객체가 아님")

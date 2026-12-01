@@ -82,6 +82,19 @@ def test_broken_json_is_failed_with_parse_reason(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "content",
+    [
+        "[" * 100_000 + "]" * 100_000,  # 깊은 중첩: RecursionError
+        '{"architecture": ' + "9" * 5000 + "}",  # 거대 정수: 자릿수 한도 ValueError
+    ],
+)
+def test_pathological_json_is_failed_not_raised(tmp_path, content):
+    # 배치 하나를 통째로 멈추지 않고, 그 파일만 실패(사유)로 남는다(이슈 #6)
+    nf = read_nam(write_nam(tmp_path, content), root=tmp_path)
+    assert (nf.admission.status, nf.admission.reason[:10]) == ("failed", "JSON 파싱 실패")
+
+
+@pytest.mark.parametrize(
     ("bad_sub", "index"),
     [({"model": {}}, 1), ({"max_value": 1.0}, 1), ({"max_value": 0.0, "model": {}}, 1), ([], 1)],
 )

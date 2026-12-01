@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from nam_map import pipeline, verify
+from nam_map import archetypes, pipeline, verify
 from nam_map.models import AdmissionStatus, VerificationStatus
 from nam_map.store import Store
 
@@ -39,6 +39,7 @@ REPORT_KEYS = frozenset(
         "defects",
         "listening",
         "smoke",
+        "archetypes",
     }
 )
 INPUT_KEYS = frozenset(
@@ -47,6 +48,7 @@ INPUT_KEYS = frozenset(
         "included",
         "excluded",
         "failed",
+        "unmeasured",
         "excluded_reasons",
         "included_labels",
         "esr_files",
@@ -79,6 +81,10 @@ def collect(store: Store, defects_dir: Path) -> dict:
             "included": status[AdmissionStatus.INCLUDED],
             "excluded": status[AdmissionStatus.EXCLUDED],
             "failed": status[AdmissionStatus.FAILED],
+            # 포함인데 측정 결과도 추론 실패 기록도 없다 = 아직 평가하지 않았다
+            "unmeasured": sum(
+                p.admission.status is AdmissionStatus.INCLUDED and not p.measured for p in profiles
+            ),
             "excluded_reasons": dict(
                 Counter(
                     p.admission.reason
@@ -132,6 +138,7 @@ def collect(store: Store, defects_dir: Path) -> dict:
         "defects": verify.defect_rates(store, defects_dir),
         "listening": verify.listening_summary(store),
         "smoke": _read_json(store.root / SMOKE_FILE),
+        "archetypes": [a.name for a in archetypes.load(store)],
     }
     assert set(data) == REPORT_KEYS and set(data["inputs"]) == INPUT_KEYS
     return data
@@ -295,6 +302,11 @@ def _cab_evidence(verdicts: dict[str, int]) -> str:
     )
 
 
+def _data_row(no: int, title: str, holds: bool, why: str, evidence: list[str]) -> Row:
+    """로컬 데이터로 확인되는 행: 데이터가 맞을 때만 통과다(테스트가 있다는 것만으로는 아니다)."""
+    return Row(no, title, PASS if holds else FAIL, evidence + ([] if holds else [f"미통과: {why}"]))
+
+
 def rows(d: dict) -> list[Row]:
     inp, ev = d["inputs"], d["evaluation"]
     v = d["gate0_verdicts"]
@@ -305,10 +317,11 @@ def rows(d: dict) -> list[Row]:
         _row1(d),
         _row2(d),
         Row(3, "Gate 0 채점(실제 50개 ≥ 98%, 앰프 전용 오탈락 ≤ 5%)", user, _row3(d)),
-        Row(
+        _data_row(
             4,
             "Gate 0 확인 필요 표시·제외",
-            PASS,
+            bool(v),
+            "Gate 0 판정이 없다(조정 전)",
             [
                 "엇갈림·경계 → needs_review 테스트(tests/test_gate0.py, tests/test_pipeline.py)",
                 f"로컬 needs_review: {review}; 사용자 결정 {lis['gate0_decisions']}건",
@@ -317,20 +330,23 @@ def rows(d: dict) -> list[Row]:
         _retired(5, "추천 자동 검증 ≥ 70%(두 방식)"),
         _retired(6, "블라인드 청취 7/10"),
         _retired(7, "추천 합격"),
-        Row(
+        _data_row(
             8,
             "입력 범위 제외(사유)",
-            PASS,
+            inp["files"] == inp["included"] + inp["excluded"] + inp["failed"]
+            and all(inp["excluded_reasons"]),
+            "포함·제외·실패 수가 파일 수와 맞지 않거나 사유 없는 제외가 있다",
             [
                 f"로컬 {inp['files']}개: 포함 {inp['included']} {inp['included_labels']}, "
                 f"제외 {inp['excluded']} {inp['excluded_reasons']}, 실패 {inp['failed']}",
                 _cab_evidence(v),
             ],
         ),
-        Row(
+        _data_row(
             9,
             "실패 처리",
-            PASS,
+            inp["unmeasured"] == 0,
+            f"측정 결과도 실패 기록도 없는 포함 캡처 {inp['unmeasured']}개(평가 전)",
             [
                 "깨진 파일 섞인 배치 테스트(tests/test_runner.py, tests/test_cli.py)",
                 f"로컬 실행 추론 실패 {ev['inference_failures']}건(기록·재시도 대상)",
@@ -353,7 +369,16 @@ def rows(d: dict) -> list[Row]:
                 "기준 IR 확정(#23: 710022/710024/710732 중 69Mars412 GRN)은 사용자",
             ],
         ),
-        Row(14, "아키타입 6개 + 추가·수정", PASS, ["시드·추가·수정 테스트(test_archetypes.py)"]),
+        _data_row(
+            14,
+            "아키타입 6개 + 추가·수정",
+            set(archetypes.SEED_NAMES) <= set(d["archetypes"]),
+            "시드 아키타입이 빠졌다",
+            [
+                "시드·추가·수정 테스트(test_archetypes.py)",
+                f"로컬 아키타입 {len(d['archetypes'])}개",
+            ],
+        ),
         Row(
             15,
             "사용 형태(스킬/CLI·HTML·LLM 호출 없음)",

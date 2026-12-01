@@ -1,16 +1,19 @@
 """M7 스모크: `local/` 데이터로 모든 하위 명령(t3k 제외)을 한 번씩 돌린다.
 
-- 상태는 `local/smoke-state/`(사용자 상태 `local/state/`는 건드리지 않음). 결과·조정은 `local/`을
-  공유하지만 조정은 결정적이라 같은 값을 다시 쓴다. Gate 0 채점은 리허설(조정용 절반)만 한다.
+- 루트는 `local/smoke/`다. 상태·조정·결함·평가 기록을 거기에 쓰고, 측정 결과(`local/results`)만
+  링크로 공유한다(다시 재지 않게). 사용자의 조정·결함·상태는 건드리지 않고, 끝에 해시로 확인한다
+  (이슈 #6: 예전엔 조정을 Gate 0 결정 없이 다시 써서 실제 Q_tech 조정을 바꿀 수 있었다).
+  Gate 0 채점은 리허설(조정용 절반)만 한다.
 - 아키타입 추가·수정·골든은 스모크 전용 아키타입 `smoke`로 한다. 태그가 없어 `recommend`의
   서열은 비어 있다(종료 코드만 본다).
 - 렌더·서버는 코드로 합성한 DI와 로컬 IR 710732로 돌린다 — "스모크 — 기준 IR 아님".
 - Gate 0 결정은 기계가 넣은 값이다(명령 동작 확인용, 청취 결과 아님).
-결과(종료 코드 집계)는 `local/verify/smoke.json`.
+결과(종료 코드 집계)는 `local/verify/smoke.json`(리포트 16행이 읽는다).
 
     uv run python scripts/smoke_m7.py
 """
 
+import hashlib
 import json
 import shutil
 import sys
@@ -25,11 +28,12 @@ import soundfile as sf
 from nam_map import cli, dsp, pipeline, web
 from nam_map.store import Store, write_json_atomic
 
-ROOT = Path("local")
-STATE = ROOT / "smoke-state"
-LIB = ROOT / "t3k/neural-models-t3k"
-SMOKE_IR = ROOT / "t3k/irs-t3k/82871/710732.wav"
-NOTE = "스모크 — 기준 IR 아님(710732), 합성 DI, 상태 local/smoke-state, 청취 답은 기계 입력"
+LOCAL = Path("local")
+ROOT = LOCAL / "smoke"
+STATE = ROOT / "state"
+LIB = LOCAL / "t3k/neural-models-t3k"
+SMOKE_IR = LOCAL / "t3k/irs-t3k/82871/710732.wav"
+NOTE = "스모크 — 기준 IR 아님(710732), 합성 DI, 루트 local/smoke, 청취 답은 기계 입력"
 codes: dict[str, int] = {}
 
 
@@ -47,12 +51,22 @@ def run(name: str, *argv: str) -> int:
     return code
 
 
+def untouched() -> dict[str, str]:
+    """스모크가 바꾸면 안 되는 사용자 파일(조정·결함·평가 기록·상태)의 내용 해시."""
+    dirs = ("calibration", "defects", "state")
+    files = [p for d in dirs for p in sorted((LOCAL / d).rglob("*")) if p.is_file()]
+    files.append(LOCAL / "evaluate_log.json")
+    return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.exists()}
+
+
 def main() -> int:
     start = time.monotonic()
     stop = threading.Event()
     threading.Thread(target=heartbeat, args=(start, stop), daemon=True).start()
-    shutil.rmtree(STATE, ignore_errors=True)  # 스모크 전용 임시 상태 — 매번 새로 시작
+    before = untouched()
+    shutil.rmtree(ROOT, ignore_errors=True)  # 스모크 전용 루트를 새로. 안의 링크는 따라가지 않는다
     STATE.mkdir(parents=True)
+    (ROOT / "results").symlink_to((LOCAL / "results").resolve())
     store = Store(root=ROOT, state_dir=STATE)
     di = STATE / "di_synth.wav"
     t = np.arange(4 * dsp.FS) / dsp.FS
@@ -91,9 +105,10 @@ def main() -> int:
     server.server_close()
     run("report", "report", "--out", str(STATE / "report.md"))
 
+    codes["사용자 조정·결함·평가 기록·상태 그대로"] = 0 if untouched() == before else 1
     stop.set()
     summary = {"commands": codes, "note": NOTE, "elapsed_s": round(time.monotonic() - start)}
-    write_json_atomic(ROOT / "verify/smoke.json", summary)
+    write_json_atomic(LOCAL / "verify/smoke.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     return 1 if any(codes.values()) else 0
 
