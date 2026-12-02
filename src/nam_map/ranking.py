@@ -253,6 +253,36 @@ def spread(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Spr
     return Spread(tiers, strips)
 
 
+@dataclass(frozen=True)
+class Ridges:
+    everyone: list[float]  # 결함 없는 Gate 0 통과 캡처 전부
+    rows: dict[str, list[float]]  # 아키타입(순서 그대로) → 고른 등급의 태그가 있는 캡처
+    untagged: list[float]  # 태그가 하나도 없는 캡처
+
+
+def ridges(
+    store: Store, defects: Mapping[str, Sequence[str]], descriptor: str, tiers: Sequence[str]
+) -> Ridges:
+    """리지라인 재료: 한 기술값의 분포를 전체·아키타입별·태그 없음으로 나눈다(서열과 무관)."""
+    if descriptor not in DESCRIPTORS:
+        raise ValueError(f"없는 기술값: {descriptor!r} (있는 것: {list(DESCRIPTORS)})")
+    if not tiers or not set(tiers) <= set(TIERS):
+        raise ValueError(f"등급은 {TIERS} 중 하나 이상이어야 한다: {list(tiers)}")
+    value = {
+        pid: _descriptors(store, pid)[descriptor] for pid in sorted(defects) if not defects[pid]
+    }
+    found = _candidates(store, defects)[0]
+    tagged = {pid for c in found.values() for pid, _, _ in c}
+    return Ridges(
+        everyone=list(value.values()),
+        rows={
+            name: [value[pid] for pid, _, tag in c if pid in value and tag.tier in tiers]
+            for name, c in found.items()
+        },
+        untagged=[v for pid, v in value.items() if pid not in tagged],
+    )
+
+
 def import_tags(
     store: Store, data: Any, defects: Mapping[str, Sequence[str]], merge: bool = False
 ) -> int:

@@ -19,12 +19,16 @@
 
 import hashlib
 import html
+import math
+import unicodedata
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast
 from urllib.parse import parse_qs, quote, urlsplit
+
+import numpy as np
 
 from nam_map import archetypes, listening, pipeline, ranking, render
 from nam_map.nam_file import read_nam
@@ -209,6 +213,12 @@ _STYLE = (
     ".pin rect{opacity:.5}"
     ".lead{font-size:.8rem;color:var(--muted)}.lead b{color:var(--fg)}"
     ".lead b.warn{color:var(--warn)}"
+    # 프로파일 탭의 리지라인
+    ".ridges{display:block;margin:8px 0}.ridges text{fill:var(--muted);font-size:11px}"
+    ".ridges .grid{fill:var(--line)}.ridge-area{fill:var(--accent);fill-opacity:.3;"
+    "stroke:var(--accent);stroke-width:1}.tick{fill:var(--accent);opacity:.8}"
+    ".ridge-all .ridge-area{fill:var(--muted);stroke:var(--muted)}"
+    ".ridge-all .tick{fill:var(--muted)}"
 )
 
 
@@ -474,6 +484,93 @@ def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
     )
 
 
+# 프로파일 탭의 리지라인(2026-12-02 사용자 확정): 가로 범위·줄 높이·곡선 높이(viewBox 단위)
+_RIDGE_X0, _RIDGE_X1, _RIDGE_RH, _RIDGE_TOP, _RIDGE_PEAK = 190, 690, 32, 26, 38
+_RIDGE_MIN = 15  # 이보다 적은 줄은 곡선 없이 눈금만
+_RIDGE_TIERS = {"1": "핵심", "2": "핵심+계열", "3": "핵심+계열+약함"}  # 값 = 앞에서 몇 등급
+
+
+def _fit_label(name: str, room: int = 24) -> str:
+    """이름 칸(라틴 약 24자 폭)에 맞게 줄인다. 한글 같은 넓은 글자는 2칸."""
+    width = [2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in name]
+    if sum(width) <= room:
+        return name
+    out, used = "", 0
+    for c, w in zip(name, width, strict=True):
+        if used + w > room - 1:  # '…' 한 칸을 남긴다
+            break
+        out, used = out + c, used + w
+    return out + "…"
+
+
+def _ridgeline(r: ranking.Ridges, descriptor: str) -> str:
+    """줄마다 곡선(높이를 줄마다 맞춘 커널 밀도)과 캡처 하나당 눈금 하나."""
+    everyone = np.asarray(r.everyone)
+    lo, hi = float(everyone.min()), float(everyone.max())
+
+    def x(v: float) -> float:
+        if hi == lo:
+            return (_RIDGE_X0 + _RIDGE_X1) / 2
+        return round(_RIDGE_X0 + (_RIDGE_X1 - _RIDGE_X0) * (v - lo) / (hi - lo), 1)
+
+    # 띠 폭은 전체 분포에서 한 번 정한다(Silverman) — 줄끼리 모양을 같은 잣대로 비교한다
+    q75, q25 = np.percentile(everyone, [75, 25])
+    scale = [s for s in (float(everyone.std()), float(q75 - q25) / 1.34) if s > 0]
+    bw = 0.9 * min(scale) * len(everyone) ** -0.2 if scale else 0.0
+    # 띠 폭보다 촘촘하게 칸을 둔다(띠 폭이 좁으면 121칸으로는 곡선이 깨진다)
+    n_grid = math.ceil(min(2000, max(121, 4 * (hi - lo) / bw))) if bw and hi > lo else 0
+    grid = np.linspace(lo, hi, n_grid)
+    rows = [
+        ("전체 · Gate 0 통과", r.everyone),
+        *r.rows.items(),
+        ("어느 아키타입에도 없음", r.untagged),
+    ]
+    out = []
+    for i, (name, values) in enumerate(rows):
+        base = _RIDGE_TOP + (i + 1) * _RIDGE_RH
+        area = ""
+        dens = np.zeros(0)
+        if n_grid and len(values) >= _RIDGE_MIN:
+            with np.errstate(over="ignore"):  # 아주 좁은 띠 폭: 먼 칸은 inf → exp(-inf) = 0
+                z = (grid[:, None] - np.asarray(values)[None, :]) / bw
+                dens = np.exp(-0.5 * z**2).sum(1)
+        if dens.size and dens.max() > 0:  # 무리가 칸 사이에 끼어 밀도가 모두 0이면 눈금만
+            dens /= dens.max()
+            pts = " ".join(
+                f"{x(float(g))},{base - _RIDGE_PEAK * d:.1f}"
+                for g, d in zip(grid, dens, strict=True)
+            )
+            area = f'<polygon class="ridge-area" points="{x(lo)},{base} {pts} {x(hi)},{base}"/>'
+        ticks = "".join(
+            f'<rect class="tick" x="{x(v) - 0.4:.1f}" y="{base + 2}" width="0.8" height="5"/>'
+            for v in values
+        )
+        top = " ridge-all" if i == 0 else ""
+        shown = _fit_label(name)
+        tip = "" if shown == name else f"<title>{_e(name)}</title>"  # 줄였으면 전체는 툴팁으로
+        out.append(
+            f'<g class="ridge{top}"><text x="{_RIDGE_X0 - 10}" y="{base - 4}" text-anchor="end">'
+            f"{_e(shown)} {len(values)}{tip}</text>{area}{ticks}</g>"
+        )
+    axis_y = _RIDGE_TOP + len(rows) * _RIDGE_RH + 18
+    marks = np.linspace(lo, hi, 5) if hi > lo else np.array([lo])
+    axis = "".join(
+        f'<rect class="grid" x="{x(float(m)) - 0.3:.1f}" y="{_RIDGE_TOP}" width="0.6" '
+        f'height="{axis_y - 10 - _RIDGE_TOP}"/>'
+        f'<text x="{x(float(m))}" y="{axis_y}" text-anchor="middle">{m:.1f}</text>'
+        for m in marks
+    )
+    title = (
+        f'<text class="axis-title" x="{(_RIDGE_X0 + _RIDGE_X1) / 2}" y="{axis_y + 16}" '
+        f'text-anchor="middle">{descriptor}</text>'
+    )
+    return (
+        f'<svg class="ridges" width="100%" viewBox="0 0 700 {axis_y + 24}" role="img" '
+        f'aria-label="{descriptor} 분포: 전체·아키타입별·태그 없음">'
+        f"{axis}{''.join(out)}{title}</svg>"
+    )
+
+
 class App:
     def __init__(self, store: Store) -> None:
         self.store = store
@@ -545,7 +642,46 @@ class App:
         rows.sort(key=lambda r: r[0], reverse=True)  # Q_tech 높은 순, 점수 없는 것은 뒤
         head = "<tr><th>파일</th><th>상태</th><th>사유</th><th>라벨</th><th>Gate 0</th>"
         body = "".join(r for _, r in rows)
-        return _page("프로파일", f"<table>{head}<th>Q_tech</th></tr>{body}</table>", clip)
+        table = f"<h2>파일 ({len(profiles)})</h2><table>{head}<th>Q_tech</th></tr>{body}</table>"
+        return _page("프로파일", self._ridge_section(q, clip, defects) + table, clip)
+
+    def _ridge_section(self, q: dict, clip: str | None, defects: dict) -> str:
+        descriptor = (q.get("d") or ["drive_slope"])[0]
+        if descriptor not in ranking.DESCRIPTORS:
+            raise HttpError(HTTPStatus.BAD_REQUEST, f"없는 기술값: {descriptor!r}")
+        t = (q.get("t") or ["2"])[0]
+        if t not in _RIDGE_TIERS:
+            raise HttpError(HTTPStatus.BAD_REQUEST, f"t는 {', '.join(_RIDGE_TIERS)} 중 하나: {t!r}")
+        try:
+            r = ranking.ridges(self.store, defects, descriptor, ranking.TIERS[: int(t)])
+        except ValueError as e:  # 태그·아키타입 파일이 틀려도 파일 표는 보인다 — 이유를 적는다
+            return f'<h2>아키타입별 분포</h2><p class="note">{_e(f"분포 꺼짐: {e}")}</p>'
+
+        def select(name: str, label: str, opts: dict[str, str], current: str) -> str:
+            o = "".join(
+                f'<option value="{_e(k)}"{" selected" if k == current else ""}>{_e(v)}</option>'
+                for k, v in opts.items()
+            )
+            return f'<label>{label} <select name="{name}">{o}</select></label>'
+
+        pick = (
+            '<form method="get"><p>'
+            + select("d", "기술값", {d: d for d in ranking.DESCRIPTORS}, descriptor)
+            + " "
+            + select("t", "등급", _RIDGE_TIERS, t)
+            + f" {_hidden_di(clip)}<button>보기</button></p></form>"
+        )
+        if not r.everyone:
+            n = '<p class="note">그릴 캡처가 없다(Gate 0 통과·결함 없음 0개).</p>'
+            return f"<h2>아키타입별 분포</h2>{pick}{n}"
+        notes = (
+            "Gate 0 통과·결함 없는 캡처만. 열 때마다 지금 state로 다시 그린다. 서열과 무관하다.",
+            "곡선은 줄마다 높이를 맞췄다. 눈금 하나가 캡처 하나.",
+            f"{_RIDGE_MIN}개 미만인 줄은 눈금만 그린다.",
+        )
+        return f"<h2>아키타입별 분포</h2>{pick}{_ridgeline(r, descriptor)}" + "".join(
+            f'<p class="note">{n}</p>' for n in notes
+        )
 
     def gate0(self, q: dict) -> bytes:
         clip = self._clip(q)

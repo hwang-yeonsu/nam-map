@@ -171,6 +171,194 @@ def test_index_shows_why_a_defect_capture_is_left_out(app):
     assert reasons == want
 
 
+# ---- 프로파일 탭의 리지라인(2026-12-02 사용자 확정 설계) ----
+
+RIDGE_X0, RIDGE_X1, RIDGE_TOP, RIDGE_RH, RIDGE_PEAK = 190, 690, 26, 32, 38
+RIDGE_ROW = (
+    r'<g class="ridge( ridge-all)?"><text[^>]*>([^<]*)(?:<title>[^<]*</title>)?</text>(.*?)</g>'
+)
+
+
+def _ridge_x(everyone, v):
+    lo, hi = min(everyone), max(everyone)
+    return round(RIDGE_X0 + (RIDGE_X1 - RIDGE_X0) * (v - lo) / (hi - lo), 1)
+
+
+def test_index_draws_a_ridgeline_per_archetype_above_the_profile_table(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    ids = _ids(store)
+    blues, clean, weak = ids[:15], ids[15:29], ids[29]  # 15개는 곡선, 14개는 눈금만
+    tags = {p: [_tag(BLUES, "계열")] for p in blues} | {p: [_tag(CLEAN, "핵심")] for p in clean}
+    tags[weak] = [_tag(CLEAN, "약함")]  # 기본 등급(핵심+계열)에서는 빠진다
+    store.write_state("tags", {p: {"label": p[:4], "tags": t} for p, t in tags.items()})
+    html = _get(base + "/")[2].decode()
+    r = ranking.ridges(store, _defects(store), "drive_slope", ("핵심", "계열"))
+    names = [a.name for a in archetypes.load(store)]
+    want = [("전체 · Gate 0 통과", r.everyone)] + [(n, r.rows[n]) for n in names]
+    want.append(("어느 아키타입에도 없음", r.untagged))
+    rows = re.findall(RIDGE_ROW, html, re.S)
+    assert [(top, label) for top, label, _ in rows] == [
+        (" ridge-all" if i == 0 else "", f"{n} {len(v)}") for i, (n, v) in enumerate(want)
+    ]
+    assert (len(r.rows[BLUES]), len(r.rows[CLEAN])) == (len(blues), len(clean))
+    for (_, _, g), (_, values) in zip(rows, want, strict=True):
+        # 눈금 하나가 캡처 하나, 가로는 그 값. 15개 이상인 줄만 곡선
+        ticks = re.findall(r'<rect class="tick" x="([\d.]+)"', g)
+        assert sorted(float(x) for x in ticks) == pytest.approx(
+            sorted(_ridge_x(r.everyone, v) - 0.4 for v in values)
+        )
+        assert g.count('class="ridge-area"') == int(len(values) >= 15)
+    # 곡선: 전체 분포의 Silverman 띠 폭으로 그 줄의 밀도를 그리고, 줄마다 꼭대기를 맞춘다
+    every = np.asarray(r.everyone)
+    lo, hi = every.min(), every.max()
+    q75, q25 = np.percentile(every, [75, 25])
+    bw = 0.9 * min(every.std(), (q75 - q25) / 1.34) * len(every) ** -0.2
+    i = 1 + names.index(BLUES)
+    floor = RIDGE_TOP + (i + 1) * RIDGE_RH
+    (points,) = re.findall(r'class="ridge-area" points="([^"]*)"', rows[i][2])
+    xy = [tuple(map(float, p.split(","))) for p in points.split()][1:-1]  # 양 끝은 바닥
+    at = [lo + (x - RIDGE_X0) / (RIDGE_X1 - RIDGE_X0) * (hi - lo) for x, _ in xy]
+    dens = [np.exp(-0.5 * ((u - np.asarray(r.rows[BLUES])) / bw) ** 2).sum() for u in at]
+    assert [y for _, y in xy] == pytest.approx(
+        [floor - RIDGE_PEAK * d / max(dens) for d in dens], abs=0.3
+    )
+    assert min(y for _, y in xy) == pytest.approx(floor - RIDGE_PEAK, abs=0.1)
+    assert html.index('class="ridges"') < html.index("<tr data-status=")  # 그림이 표 위
+    # 고르는 칸: 기술값 16개(기본 drive_slope), 등급(기본 핵심+계열). DI 클립은 지킨다
+    picks = re.findall(r'<select name="(\w+)">(.*?)</select>', html, re.S)
+    assert [(name, re.findall(r'<option value="([^"]*)"', o)) for name, o in picks] == [
+        ("d", list(ranking.DESCRIPTORS)),
+        ("t", ["1", "2", "3"]),
+    ]
+    assert re.findall(r'<option value="([^"]*)" selected>', html) == ["drive_slope", "2"]
+    assert re.findall(r'name="di" value="([^"]*)"', html) == ["di"]
+
+
+def test_index_ridgeline_follows_the_chosen_descriptor_and_tiers(app):
+    store, _, base, _ = app
+    ids = _ids(store)
+    store.write_state(
+        "tags",
+        {
+            ids[0]: {"label": "a", "tags": [_tag(BLUES, "핵심")]},
+            ids[1]: {"label": "b", "tags": [_tag(BLUES, "계열")]},
+        },
+    )
+    i = 1 + [a.name for a in archetypes.load(store)].index(BLUES)
+    for t, n in (("1", 1), ("2", 2)):  # 핵심만 / 핵심+계열
+        rows = re.findall(RIDGE_ROW, _get(base + f"/?d=upmid&t={t}")[2].decode(), re.S)
+        assert rows[i][1] == f"{BLUES} {n}"
+    html = _get(base + "/?d=upmid&t=1")[2].decode()
+    r = ranking.ridges(store, _defects(store), "upmid", ("핵심",))
+    rows = re.findall(RIDGE_ROW, html, re.S)
+    labels = [label for _, label, _ in rows]
+    assert labels[-1] == f"어느 아키타입에도 없음 {len(r.untagged)}"
+    # 눈금 위치도 고른 기술값(upmid)의 값이다
+    for g, values in ((rows[0][2], r.everyone), (rows[i][2], r.rows[BLUES])):
+        ticks = re.findall(r'<rect class="tick" x="([\d.]+)"', g)
+        assert sorted(float(x) for x in ticks) == pytest.approx(
+            sorted(_ridge_x(r.everyone, v) - 0.4 for v in values)
+        )
+    assert re.findall(r'<option value="([^"]*)" selected>', html) == ["upmid", "1"]
+    assert re.findall(r'<text class="axis-title"[^>]*>([^<]*)</text>', html) == ["upmid"]
+
+
+@pytest.mark.parametrize(("query", "message"), [("d=no_such", "없는 기술값"), ("t=4", "t는")])
+def test_index_rejects_an_unknown_descriptor_or_tier_choice(app, query, message):
+    _, _, base, _ = app
+    status, _, body = _get(base + "/?" + query)
+    assert (status, message in body.decode()) == (400, True)
+
+
+def test_index_keeps_the_profile_table_when_the_tags_file_is_bad(app):
+    store, entries, base, _ = app
+    store.write_state("tags", [])  # 객체가 아니다
+    with pytest.raises(ValueError, match="객체") as e:
+        ranking.load_tags(store)
+    status, _, body = _get(base + "/")
+    html = body.decode()
+    assert (status, html.count('class="ridges"')) == (200, 0)
+    assert re.findall(r'<p class="note">(분포 꺼짐: [^<]*)</p>', html) == [
+        html_lib.escape(f"분포 꺼짐: {e.value}")
+    ]
+    assert html.count("<tr data-status=") == len(entries)  # 표는 그대로
+
+
+def test_index_shortens_a_long_archetype_name_and_keeps_it_in_a_tooltip(app):
+    store, _, base, _ = app
+    name = "Very_Long_Archetype_Name_" * 2
+    archetypes.add(store, name, "d")
+    html = _get(base + "/")[2].decode()
+    assert re.findall(r"<text[^>]*>([^<]*)<title>([^<]*)</title></text>", html) == [
+        (f"{name[:23]}… 0", name)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("everyone", "row", "curves"),
+    [
+        ([0.1] * 30, [0.1] * 30, 0),  # 값이 모두 같다(표준편차는 0이 아닌 반올림 오차)
+        # 띠 폭이 칸 간격보다 훨씬 좁다: 촘촘한 무리는 밀도가 0으로 떨어진다
+        (
+            [0.0, 1000.0] + [3.0 + 1e-7 * k for k in range(-50, 50)],
+            [3.0 + 1e-7 * k for k in range(-50, 50)],
+            1,
+        ),
+    ],
+)
+def test_ridgeline_leaves_out_curves_it_cannot_draw(everyone, row, curves):
+    svg = web._ridgeline(ranking.Ridges(everyone=everyone, rows={"A": row}, untagged=[]), "x")
+    points = re.findall(r'class="ridge-area" points="([^"]*)"', svg)
+    assert len(points) == curves
+    assert all(np.isfinite(float(c)) for p in points for xy in p.split() for c in xy.split(","))
+
+
+def test_ridgeline_grid_is_finer_than_the_bandwidth():
+    rng = np.random.default_rng(0)
+    everyone = [*rng.normal(0, 1, 300), 80.0]  # 먼 값 하나 때문에 띠 폭이 121칸 간격보다 좁다
+    svg = web._ridgeline(ranking.Ridges(everyone=everyone, rows={}, untagged=[]), "x")
+    every = np.asarray(everyone)
+    q75, q25 = np.percentile(every, [75, 25])
+    bw = 0.9 * min(every.std(), (q75 - q25) / 1.34) * len(every) ** -0.2
+    span = every.max() - every.min()
+    assert span / 120 > bw  # 고정 121칸이면 칸 간격이 띠 폭보다 넓다
+    (points,) = re.findall(r'class="ridge-area" points="([^"]*)"', svg)
+    assert len(points.split()) == min(2000, max(121, int(np.ceil(4 * span / bw)))) + 2
+
+
+def test_ridgeline_survives_a_subnormal_bandwidth():
+    everyone = [0.0] * 50 + [1e-305] * 50 + [1000.0]
+    svg = web._ridgeline(ranking.Ridges(everyone=everyone, rows={}, untagged=[]), "x")
+    assert re.findall(r'<g class="(ridge[^"]*)">', svg) == ["ridge ridge-all", "ridge"]
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("A" * 24, "A" * 24),  # 라틴 24자는 그대로
+        ("A" * 25, "A" * 23 + "…"),
+        ("가" * 12, "가" * 12),  # 넓은 글자는 2칸: 12자 = 24칸
+        ("가" * 13, "가" * 11 + "…"),
+    ],
+)
+def test_ridgeline_shortens_labels_by_their_width(name, shown):
+    svg = web._ridgeline(ranking.Ridges(everyone=[0.0, 1.0], rows={name: [0.0]}, untagged=[]), "x")
+    labels = re.findall(r"<text[^>]*>([^<]*?) \d+(?:<title>([^<]*)</title>)?</text>", svg)
+    assert labels[1] == (shown, "" if shown == name else name)
+
+
+def test_index_says_so_when_no_capture_can_be_drawn(app):
+    store, entries, base, _ = app
+    for pid in _defects(store):
+        set_qtech_raw(store, pid, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    status, _, body = _get(base + "/")
+    html = body.decode()
+    assert (status, html.count('class="ridges"')) == (200, 0)
+    assert "그릴 캡처가 없다(Gate 0 통과·결함 없음 0개)." in html
+    assert html.count("<tr data-status=") == len(entries)  # 표는 그대로
+
+
 def test_audio_requires_reference_ir(app):
     _, entries, base, _ = app
     pid = by_name(entries)["cal-near"].profile_id
