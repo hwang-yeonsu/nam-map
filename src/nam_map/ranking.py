@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from scipy import stats
 
 from nam_map import archetypes, dsp, features, pipeline
-from nam_map.models import Sha256, Term
+from nam_map.models import Archetype, Sha256, Term
 from nam_map.store import Store
 
 TAGS = "tags"  # state 파일 이름
@@ -73,6 +73,8 @@ class Ranked:
     tier: str
     why: str
     fit: float | None  # 0~100. 결함 캡처와 서명 없는 아키타입은 None
+    # 서명 항목마다 후보 내 백분위(반올림 전, fit = 평균). 점수 없으면 ()
+    term_pct: tuple[float, ...]
     defects: tuple[str, ...]
     golden: bool
 
@@ -83,6 +85,20 @@ class Ranking:
     terms: tuple[str, ...]  # 점수에 쓴 서명 항목
     rows: list[Ranked]  # 순위순, 결함 캡처는 끝
     stale: int  # 라이브러리에서 빠져 건너뛴 태그 수
+
+
+@dataclass(frozen=True)
+class Strip:
+    label: str
+    descriptor: str
+    values: dict[str, float]  # 프로파일 → 기술값 × 방향(클수록 잘 맞음)
+    core_lead: float | None  # 핵심이 태그 없음보다 클 확률(%, 같으면 반). 한쪽이 비면 None
+
+
+@dataclass(frozen=True)
+class Spread:
+    tiers: dict[str, str | None]  # 결함 없는 Gate 0 통과 캡처 → 이 아키타입 등급(태그 없음 None)
+    strips: list[Strip]  # 서명 항목마다
 
 
 def _power_db(db: np.ndarray) -> float:
@@ -151,6 +167,16 @@ def _candidates(
     return found, stale
 
 
+def _signature(a: Archetype) -> list[Term]:
+    if unknown := [t.descriptor for t in a.signature if t.descriptor not in DESCRIPTORS]:
+        raise ValueError(f"{a.name} 서명의 없는 기술값: {', '.join(map(repr, unknown))}")
+    return list(a.signature)
+
+
+def _descriptors(store: Store, pid: str) -> dict[str, float]:
+    return descriptors(pipeline.rank_measurement(store, pid)["features"]["high_dim"])
+
+
 def counts(store: Store, defects: Mapping[str, Sequence[str]]) -> dict[str, int]:
     """아키타입마다 후보 수(결함 캡처 포함, 라이브러리에서 빠진 것 제외)."""
     return {name: len(c) for name, c in _candidates(store, defects)[0].items()}
@@ -162,23 +188,22 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
     goldens = {g.profile_id for g in a.goldens}
     found, stale = _candidates(store, defects)
     sound = [c for c in found[name] if not defects[c[0]]]
-    terms = a.signature
-    if unknown := [t.descriptor for t in terms if t.descriptor not in DESCRIPTORS]:
-        raise ValueError(f"{name} 서명의 없는 기술값: {', '.join(map(repr, unknown))}")
+    terms = _signature(a)
     fit: dict[str, float | None] = {pid: None for pid, _, _ in sound}
+    term_pct: dict[str, tuple[float, ...]] = {}
     if terms and sound:
-        desc = [
-            descriptors(pipeline.rank_measurement(store, pid)["features"]["high_dim"])
-            for pid, _, _ in sound
-        ]
-        pct = np.mean(
+        desc = [_descriptors(store, pid) for pid, _, _ in sound]
+        pct = np.array(  # (항목, 후보)
             [
                 100 * stats.rankdata([d[t.descriptor] * _SIGN[t.prefer] for d in desc]) / len(desc)
                 for t in terms
-            ],
-            axis=0,
+            ]
         )
-        fit = {pid: round(float(x), 1) for (pid, _, _), x in zip(sound, pct, strict=True)}
+        pids = [pid for pid, _, _ in sound]
+        fit = {pid: round(float(x), 1) for pid, x in zip(pids, pct.mean(axis=0), strict=True)}
+        cols = zip(pids, pct.T, strict=True)
+        # 자릿수는 화면이 정한다
+        term_pct = {pid: tuple(float(x) for x in col) for pid, col in cols}
 
     def row(rank_: int | None, pid: str, capture: CaptureTags, tag: Tag) -> Ranked:
         return Ranked(
@@ -188,6 +213,7 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
             tier=tag.tier,
             why=tag.why,
             fit=fit.get(pid),
+            term_pct=term_pct.get(pid, ()),
             defects=tuple(defects[pid]),
             golden=pid in goldens,
         )
@@ -204,6 +230,27 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
     return Ranking(
         archetype=name, terms=tuple(t.label for t in terms), rows=rows, stale=stale[name]
     )
+
+
+def spread(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Spread:
+    """서명 항목마다 결함 없는 Gate 0 통과 캡처 전부의 값과 이 아키타입 등급(띠 그림 재료)."""
+    terms = _signature(archetypes.get(store, name))
+    tier = {pid: tag.tier for pid, _, tag in _candidates(store, defects)[0][name]}
+    tiers: dict[str, str | None] = {
+        pid: tier.get(pid) for pid in sorted(defects) if not defects[pid]
+    }
+    desc = {pid: _descriptors(store, pid) for pid in tiers} if terms else {}
+    strips = []
+    for t in terms:
+        values = {pid: d[t.descriptor] * _SIGN[t.prefer] for pid, d in desc.items()}
+        core = [v for pid, v in values.items() if tiers[pid] == "핵심"]
+        none = [v for pid, v in values.items() if tiers[pid] is None]
+        lead = None
+        if core and none:
+            diff = np.subtract.outer(core, none)
+            lead = float(100 * (np.sum(diff > 0) + 0.5 * np.sum(diff == 0)) / diff.size)
+        strips.append(Strip(t.label, t.descriptor, values, lead))
+    return Spread(tiers, strips)
 
 
 def import_tags(
