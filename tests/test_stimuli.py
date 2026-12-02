@@ -16,7 +16,7 @@ def test_constants_pinned():
     assert st.RF == 6347
     assert st.ANALYSIS_LEN == 48000
     assert st.S1_FREQS_HZ == (443, 1249, 2633)
-    assert st.S3_LEVELS_DBFS == tuple(range(-42, 1, 3))
+    assert tuple(range(-42, 1, 3)) == st.S3_LEVELS_DBFS
     assert len(st.S3_LEVELS_DBFS) == 15
     assert st.FEATURE_SINE_HZ == 109
     assert st.FEATURE_SINE_LEVELS_DBFS == (-30, -20, -10, -3)

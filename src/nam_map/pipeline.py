@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from scipy.signal import fftconvolve
@@ -102,7 +102,8 @@ def evaluate(
         r.file.profile_id: r.admission.reason
         for r in records
         if r.admission.status is AdmissionStatus.FAILED
-        and r.admission.reason.startswith(runner.MEASURE_FAILURE_PREFIXES)
+        # failed에는 reason이 늘 있다(Admission 검증)
+        and cast(str, r.admission.reason).startswith(runner.MEASURE_FAILURE_PREFIXES)
     }
     run = {
         "elapsed_s": time.monotonic() - start,
@@ -218,7 +219,10 @@ def require_measured(profiles: Sequence[Profile]) -> None:
 
 
 def amp_split(profiles: Sequence[Profile]) -> Split:
-    return split_profiles([(p.profile_id, p.group_key) for p in included(profiles, "amp")])
+    # included는 그룹 키가 있을 때만 난다(nam_file). 없으면 split_profiles가 빈 키로 거절한다
+    return split_profiles(
+        [(p.profile_id, cast(str, p.group_key)) for p in included(profiles, "amp")]
+    )
 
 
 def tone_count(profiles: Sequence[Profile], ids) -> int:
@@ -336,7 +340,7 @@ def _signal_judgments(store: Store, profiles: Sequence[Profile]) -> dict[str, ga
     }
 
 
-def gate0_decisions(store: Store) -> dict[str, str]:
+def gate0_decisions(store: Store) -> dict[str, gate0.Verdict]:
     """사용자 청취 결정(마지막 것): profile_id → "pass" | "cab"."""
     return {
         r["profile_id"]: r["decision"]

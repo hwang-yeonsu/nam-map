@@ -5,21 +5,27 @@ from conftest import NetworkBlockedError
 
 
 def test_non_loopback_connect_is_blocked():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        with pytest.raises(NetworkBlockedError, match=r"192\.0\.2\.1"):
-            s.connect(("192.0.2.1", 80))
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s,
+        pytest.raises(NetworkBlockedError, match=r"192\.0\.2\.1"),
+    ):
+        s.connect(("192.0.2.1", 80))
 
 
 def test_non_loopback_connect_ex_is_blocked():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        with pytest.raises(NetworkBlockedError, match=r"192\.0\.2\.1"):
-            s.connect_ex(("192.0.2.1", 80))
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s,
+        pytest.raises(NetworkBlockedError, match=r"192\.0\.2\.1"),
+    ):
+        s.connect_ex(("192.0.2.1", 80))
 
 
 def test_hostname_connect_is_blocked_without_resolution():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        with pytest.raises(NetworkBlockedError, match="example.com"):
-            s.connect(("example.com", 443))
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s,
+        pytest.raises(NetworkBlockedError, match=r"example\.com"),
+    ):
+        s.connect(("example.com", 443))
 
 
 def test_blocked_error_is_not_an_oserror():

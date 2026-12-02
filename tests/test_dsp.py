@@ -22,7 +22,7 @@ def _noise(n: int = 2 * FS, seed: int = 0) -> np.ndarray:
     [np.array([]), np.zeros((10, 2)), np.array([0.0, np.nan, 1.0]), np.array([np.inf, 0.0])],
 )
 def test_check_signal_rejects(bad):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="signal: "):
         dsp.check_signal(bad)
 
 
@@ -48,7 +48,7 @@ def test_silence_is_explicit_error(fn):
 
 
 def test_too_short_for_welch_errors():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Welch 구간"):
         dsp.spectral_slope_db_per_oct(_noise(1000))
 
 
@@ -141,7 +141,7 @@ def test_loudness_gain_is_mean_of_per_ir_gains():
 
 
 def test_loudness_gain_requires_irs():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="기준 IR이 없다"):
         dsp.loudness_gain_db(_noise(), [])
 
 
@@ -177,7 +177,7 @@ def test_load_irs_stereo_errors(tmp_path):
 
 
 def test_load_irs_empty_list_errors():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="경로가 없다"):
         dsp.load_irs([])
 
 

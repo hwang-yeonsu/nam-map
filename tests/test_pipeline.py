@@ -217,7 +217,8 @@ def test_gate0_calibrate_input_is_all_calibration_half_amp(lib, monkeypatch):
     # Gate 0 판정으로 거르지 않는다: 신호 cab·경계 프로파일도 들어간다
     assert {"cal-cab-like", "cal-near"} <= {e.spec.name for e in expected}
     want = {gate0.Gate0Measurement(**gate0_raw(e.spec, e.index)) for e in expected}
-    assert set(seen["neg"]) == want and len(seen["neg"]) == len(expected)
+    assert set(seen["neg"]) == want
+    assert len(seen["neg"]) == len(expected)
     assert (len(seen["pos_real"]), len(seen["pos_synth"])) == (len(expected), 2 * len(expected))
 
     saved = store.read_calibration("gate0")
@@ -227,7 +228,8 @@ def test_gate0_calibrate_input_is_all_calibration_half_amp(lib, monkeypatch):
         len(expected),
         2 * len(expected),
     )
-    assert saved["real_ir_included"] == 1 and saved["real_ir_excluded"] == 2
+    assert saved["real_ir_included"] == 1
+    assert saved["real_ir_excluded"] == 2
     assert saved["calibration_tones"] == len({e.spec.tone for e in expected})
     assert set(saved["thresholds"]) == {"theta_slope", "theta_cep", "delta_slope", "delta_cep"}
 
@@ -304,7 +306,7 @@ def test_user_gate0_decision_resolves_only_needs_review(tmp_path):
     pipeline.decide_gate0(store, near, "cab", ir)  # 마지막 결정이 남는다
     with pytest.raises(ValueError, match="needs_review"):
         pipeline.decide_gate0(store, hit, "pass", ir)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"결정은 pass\|cab"):
         pipeline.decide_gate0(store, near, "maybe", ir)
     j = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
     assert (j[near].verdict, j[hit].verdict) == ("cab", "cab")
@@ -326,7 +328,7 @@ def test_gate0_judgments_cover_included_labels(tmp_path):
 
 
 def test_qtech_scores_recompute_and_only_gate0_pass(tmp_path):
-    store, entries = build_library(tmp_path)
+    store, _ = build_library(tmp_path)
     write_gate0_thresholds(store)
     written = pipeline.calibrate_qtech(store)
     profiles = pipeline.list_profiles(store)

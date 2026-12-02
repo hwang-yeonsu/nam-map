@@ -317,7 +317,7 @@ def test_search_sends_exact_params_and_returns_ids(token_path: Path) -> None:
 @pytest.mark.parametrize("page_size", [0, t3k.MAX_PAGE_SIZE + 1])
 def test_search_rejects_out_of_range_page_size(token_path: Path, page_size: int) -> None:
     client, rec = make_client(search_handler([1]), token_path, FakeClock())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="page_size는 1~25"):
         t3k.search(client, "x", "amp", page_size=page_size)
     assert rec.requests == []
 
@@ -364,7 +364,7 @@ def test_search_21_results_become_exactly_20_candidates(token_path: Path) -> Non
 
 def test_search_rejects_unknown_gear(token_path: Path) -> None:
     client, rec = make_client(search_handler([1]), token_path, FakeClock())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="gear는"):
         t3k.search(client, "x", "pedal")  # type: ignore[arg-type]
     assert rec.requests == []
 
@@ -383,13 +383,13 @@ def test_refresh_failure_raises_auth_error(token_path: Path) -> None:
 
 
 def test_make_candidates_empty_raises() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least 1 item"):
         t3k.make_candidates("clean", [], "user")
 
 
 def test_candidates_file_over_max_rejected() -> None:
     raw = {"archetype": "a", "source": "user", "tone_ids": list(range(t3k.MAX_CANDIDATES + 1))}
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at most 20 items"):
         t3k.Candidates.model_validate(raw)
 
 
@@ -562,7 +562,7 @@ def test_approve_records_sha256_and_ids(tmp_path: Path) -> None:
 def test_approve_empty_candidate_file_raises(tmp_path: Path) -> None:
     cand_path = tmp_path / "candidates.json"
     cand_path.write_text(json.dumps({"archetype": "a", "source": "user", "tone_ids": []}))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least 1 item"):
         t3k.approve(cand_path, tmp_path / "approvals.json")
 
 
@@ -1074,7 +1074,7 @@ def test_download_empty_tone_ids_raises_with_zero_requests(
 ) -> None:
     cand_path, approvals_path = approved
     client, rec = make_client(FakeApi(TONES), token_path, FakeClock())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="받을 tone ID가 비어 있음"):
         t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k", tone_ids=[])
     assert rec.requests == []
 

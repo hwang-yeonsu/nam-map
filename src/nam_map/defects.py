@@ -32,7 +32,7 @@ GATE_SWITCH_PROBS = (0.1, 0.3, 0.5)
 GATE_BLOCK = FS // 100  # 10 ms
 GATE_TAIL_DB = -30.0
 GATE_SEED = 20261128
-DEFECT_STIMULI = tuple(f"s1_{f}" for f in st.S1_FREQS_HZ) + ("s2", "s3")
+DEFECT_STIMULI = (*(f"s1_{f}" for f in st.S1_FREQS_HZ), "s2", "s3")
 
 
 @dataclass(frozen=True)

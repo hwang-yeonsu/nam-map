@@ -56,6 +56,19 @@ def test_only_the_tone3000_client_and_its_command_import_a_network_client():
     assert users == {"cli", "t3k"}
 
 
+def test_every_text_read_and_write_in_the_engine_names_utf8():
+    """로캘 기본 인코딩에 기대지 않는다. ruff PLW1514는 미리 보기이고 변수에는 못 쓴다."""
+    encodings = {
+        f"{name}:{node.lineno}": [k.value.value for k in node.keywords if k.arg == "encoding"]
+        for name, text in _sources().items()
+        for node in ast.walk(ast.parse(text))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("read_text", "write_text")
+    }
+    assert {str(e) for e in encodings.values()} == {"['utf-8']"}, encodings
+
+
 def _commands() -> list[str]:
     """CLI 하위 명령. 동작(action)을 고르는 명령은 `명령 동작`마다 하나."""
     (sub,) = [a for a in cli.build_parser()._actions if isinstance(a, _SubParsersAction)]

@@ -67,7 +67,7 @@ def test_fit_sigmoid_iqr_below_floor_uses_floor():
 
 @pytest.mark.parametrize("bad", [np.array([]), np.array([1.0, np.nan])])
 def test_fit_sigmoid_rejects_bad_input(bad):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="fit_sigmoid: 비었거나 유한하지 않은 값"):
         qtech.fit_sigmoid(bad, iqr_floor=1.0)
 
 
@@ -104,7 +104,7 @@ def test_calibrate_uses_median_and_floor_per_metric():
 
 
 def test_calibrate_rejects_missing_metric_and_empty():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="조정용 측정값이 없다"):
         qtech.calibrate([])
     with pytest.raises(ValueError, match="asr_db"):
         qtech.calibrate([{k: 0.0 for k in qtech.METRICS if k != "asr_db"}])
@@ -113,7 +113,7 @@ def test_calibrate_rejects_missing_metric_and_empty():
 def test_load_calibration_rejects_bad_file(tmp_path):
     path = tmp_path / "bad.json"
     path.write_text(json.dumps({"asr_db": {"tau": 0.0, "s": 1.0}}))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="지표 집합 불일치"):
         qtech.load_calibration(path)
     with pytest.raises(FileNotFoundError):
         qtech.load_calibration(tmp_path / "missing.json")
@@ -141,7 +141,7 @@ def test_qtech_combination_formula():
     assert r.q == pytest.approx(expected, rel=1e-12)
     assert r.log_q == pytest.approx(math.log(expected), rel=1e-12)
     assert r.components == pytest.approx({"asr": sig["asr_db"], "r_ring": ring, "d_dyn": dyn})
-    assert qtech.WEIGHTS == pytest.approx({"asr": w[0], "r_ring": w[1], "d_dyn": w[2]})
+    assert pytest.approx({"asr": w[0], "r_ring": w[1], "d_dyn": w[2]}) == qtech.WEIGHTS
 
 
 def test_qtech_bounds():
@@ -168,7 +168,7 @@ def test_asr_clean_sine_hits_floor():
 
 
 def test_asr_requires_exact_window():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="창 길이 47999"):
         qtech.asr_db(np.ones(FS - 1), 443)
     with pytest.raises(ValueError, match="무음"):
         qtech.asr_db(np.zeros(FS), 443)
@@ -317,5 +317,5 @@ def test_defects_rejects_a_missing_or_non_finite_metric(metric):
         qtech.defects(missing)
     with pytest.raises(ValueError, match=metric):
         qtech.defects(_clean(**{metric: float("nan")}))  # NaN은 선과 비교하면 통과로 샌다
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="defects: 지표 asr_db"):
         qtech.defects({})

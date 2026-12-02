@@ -40,13 +40,25 @@ target-version = "py312"
 extend-exclude = [".amplified", ".deep-research", ".dynamic-review", ".cold-test", ".omc"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "RUF", "SIM", "C4", "PIE", "PT", "RET"]
+# 한국어 문서·주석의 −·×·∏ 같은 기호는 일부러 쓴 글자다
+ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [dependency-groups]
 dev = [
+    "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src"]
+
+# 타입 정보(py.typed·stub)가 없는 의존성
+[[tool.mypy.overrides]]
+module = ["nam.*", "pyloudnorm.*", "scipy.*", "soundfile.*"]
+ignore_missing_imports = true

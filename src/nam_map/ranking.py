@@ -89,7 +89,7 @@ def _power_db(db: np.ndarray) -> float:
 
 
 def _band(shape: np.ndarray, lo: float, hi: float) -> float:
-    return float(shape[(_CENTERS >= lo) & (_CENTERS <= hi)].mean())
+    return float(shape[(lo <= _CENTERS) & (hi >= _CENTERS)].mean())
 
 
 def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
@@ -112,7 +112,7 @@ def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
     return out | {name: _band(shape, lo, hi) for name, (lo, hi) in _BANDS_HZ.items()}
 
 
-DESCRIPTORS = tuple(descriptors(np.zeros(len(features.NAMES))))  # 서명이 가리킬 수 있는 이름
+DESCRIPTORS = tuple(descriptors([0.0] * len(features.NAMES)))  # 서명이 가리킬 수 있는 이름
 _TERMS = TypeAdapter(list[Term])
 
 

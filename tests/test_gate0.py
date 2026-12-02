@@ -75,7 +75,7 @@ def test_robust_delta():
     mad = np.median(np.abs(v - np.median(v)))
     assert gate0.robust_delta(v) == pytest.approx(1.4826 * mad * 0.5)
     assert gate0.robust_delta(np.full(7, 3.0)) == 0.0  # MAD 0 → 여유 폭 0
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="robust_delta: 비었거나 유한하지 않은 값"):
         gate0.robust_delta(np.array([]))
 
 
@@ -123,9 +123,9 @@ def test_calibrate_respects_false_reject_budget():
 
 
 def test_calibrate_rejects_empty():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="음성 또는 양성 측정값이 없다"):
         gate0.calibrate([], _m([(-30.0, 1.0)]), [])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="음성 또는 양성 측정값이 없다"):
         gate0.calibrate(_m([(-1.0, 1.0)]), [], [])
 
 

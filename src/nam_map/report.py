@@ -11,6 +11,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -73,7 +74,7 @@ def collect(store: Store, defects_dir: Path) -> dict:
     log = pipeline.read_eval_log(store)
     cal = store.read_calibration("gate0") or {}
     qmeta = store.read_calibration("qtech_meta") or {}
-    data = {
+    data: dict[str, Any] = {
         "generated": datetime.date.today().isoformat(),
         "inputs": {
             "files": len(profiles),
@@ -134,7 +135,8 @@ def collect(store: Store, defects_dir: Path) -> dict:
         "listening": verify.listening_summary(store),
         "smoke": _read_json(store.root / SMOKE_FILE),
     }
-    assert set(data) == REPORT_KEYS and set(data["inputs"]) == INPUT_KEYS
+    assert set(data) == REPORT_KEYS
+    assert set(data["inputs"]) == INPUT_KEYS
     return data
 
 

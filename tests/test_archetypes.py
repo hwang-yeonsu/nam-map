@@ -95,7 +95,7 @@ def test_add_duplicate_and_edit_missing_are_errors(store):
         archetypes.add(store, "Clean_Glassy_Funk", "x")
     with pytest.raises(ValueError, match="없는"):
         archetypes.edit(store, "Nope", "x")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least 1 character"):
         archetypes.add(store, "", "x")
 
 
