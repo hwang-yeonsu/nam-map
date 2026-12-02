@@ -19,6 +19,7 @@
 
 import hashlib
 import html
+import math
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -502,7 +503,9 @@ def _ridgeline(r: ranking.Ridges, descriptor: str) -> str:
     q75, q25 = np.percentile(everyone, [75, 25])
     scale = [s for s in (float(everyone.std()), float(q75 - q25) / 1.34) if s > 0]
     bw = 0.9 * min(scale) * len(everyone) ** -0.2 if scale else 0.0
-    grid = np.linspace(lo, hi, 121)
+    # 띠 폭보다 촘촘하게 칸을 둔다(띠 폭이 좁으면 121칸으로는 곡선이 깨진다)
+    n_grid = min(2000, max(121, math.ceil(4 * (hi - lo) / bw))) if bw and hi > lo else 0
+    grid = np.linspace(lo, hi, n_grid)
     rows = [
         ("전체 · Gate 0 통과", r.everyone),
         *r.rows.items(),
@@ -512,8 +515,10 @@ def _ridgeline(r: ranking.Ridges, descriptor: str) -> str:
     for i, (name, values) in enumerate(rows):
         base = _RIDGE_TOP + (i + 1) * _RIDGE_RH
         area = ""
-        if bw and len(values) >= _RIDGE_MIN:
+        dens = np.zeros(0)
+        if n_grid and len(values) >= _RIDGE_MIN:
             dens = np.exp(-0.5 * ((grid[:, None] - np.asarray(values)[None, :]) / bw) ** 2).sum(1)
+        if dens.size and dens.max() > 0:  # 무리가 칸 사이에 끼어 밀도가 모두 0이면 눈금만
             dens /= dens.max()
             pts = " ".join(
                 f"{x(float(g))},{base - _RIDGE_PEAK * d:.1f}"
@@ -525,9 +530,13 @@ def _ridgeline(r: ranking.Ridges, descriptor: str) -> str:
             for v in values
         )
         top = " ridge-all" if i == 0 else ""
+        # 긴 이름은 줄이고 전체는 툴팁으로(왼쪽 끝에서 잘리지 않게)
+        shown, tip = (
+            (name[:23] + "…", f"<title>{_e(name)}</title>") if len(name) > 24 else (name, "")
+        )
         out.append(
             f'<g class="ridge{top}"><text x="{_RIDGE_X0 - 10}" y="{base - 4}" text-anchor="end">'
-            f"{_e(name)} {len(values)}</text>{area}{ticks}</g>"
+            f"{_e(shown)} {len(values)}{tip}</text>{area}{ticks}</g>"
         )
     axis_y = _RIDGE_TOP + len(rows) * _RIDGE_RH + 18
     marks = np.linspace(lo, hi, 5) if hi > lo else np.array([lo])
@@ -629,7 +638,10 @@ class App:
         t = (q.get("t") or ["2"])[0]
         if t not in _RIDGE_TIERS:
             raise HttpError(HTTPStatus.BAD_REQUEST, f"t는 {', '.join(_RIDGE_TIERS)} 중 하나: {t!r}")
-        r = ranking.ridges(self.store, defects, descriptor, ranking.TIERS[: int(t)])
+        try:
+            r = ranking.ridges(self.store, defects, descriptor, ranking.TIERS[: int(t)])
+        except ValueError as e:  # 태그·아키타입 파일이 틀려도 파일 표는 보인다 — 이유를 적는다
+            return f'<h2>아키타입별 분포</h2><p class="note">{_e(f"분포 꺼짐: {e}")}</p>'
 
         def select(name: str, label: str, opts: dict[str, str], current: str) -> str:
             o = "".join(

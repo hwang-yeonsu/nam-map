@@ -394,6 +394,7 @@ def test_ridges_split_sound_captures_by_archetype_and_chosen_tiers(lib):
             family: ("f", [_tag("계열")]),
             weak: ("w", [_tag("약함")]),
             blues: ("bl", [_tag("핵심", archetype=blues_name)]),
+            STRAY: ("gone", [_tag("핵심")]),  # 라이브러리 밖 — 건너뛴다
         },
     )
     defects = _defects(store)
