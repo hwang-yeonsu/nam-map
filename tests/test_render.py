@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 from pathlib import Path
 
@@ -15,9 +16,11 @@ from nam_map.render import (
     RENDER_DIR,
     SAMPLE_RATE,
     TARGET_LUFS,
+    cached,
     default_di_name,
     di_clip,
     di_clips,
+    render_inputs,
     set_di,
     set_reference_ir,
 )
@@ -467,3 +470,58 @@ def test_missing_extra_ir_is_an_error(store, ready, profile, tmp_path):
     with pytest.raises(FileNotFoundError):
         render_profile(profile, 1.0, store, extra_ir=tmp_path / "nope.wav")
     assert list((store.root / RENDER_DIR).glob("*.json")) == []
+
+
+def test_a_rewrite_cut_off_midway_leaves_the_cached_wav_whole(store, ready, profile, monkeypatch):
+    """같은 키를 다시 렌더하다 쓰기가 끊겨도 최종 경로의 WAV는 온전하다(#3: 동시 렌더 경쟁)."""
+    first = render_profile(profile, 1.0, store)
+    whole = first.path.read_bytes()
+    first.path.with_suffix(".json").unlink()  # 메타가 없으면 캐시 미스 — 동시에 시작한 렌더와 같다
+    real = sf.write
+
+    def cut_off(file, data, *a, **kw):  # 실제 write가 만든 바이트의 앞 절반만 쓰고 디스크가 찬다
+        buf = io.BytesIO()
+        real(buf, data, *a, **{**kw, "format": "WAV"})
+        head = buf.getvalue()[: len(buf.getvalue()) // 2]
+        if isinstance(file, str | Path):
+            Path(file).write_bytes(head)
+        else:
+            file.write(head)
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(sf, "write", cut_off)
+    with pytest.raises(OSError, match="No space"):
+        render_profile(profile, 1.0, store)
+    assert first.path.read_bytes() == whole
+
+
+def test_cached_reads_a_finished_render_without_rendering(store, ready, profile, tmp_path, calls):
+    di, ir = ready
+    cab = _write_wav(tmp_path / "cab.wav", _ir(n=1200, seed=5))
+    pid, di_sha, ir_sha = _sha(profile), _sha(di), _sha(ir)
+    assert cached(store, pid, 1.0, di_sha, ir_sha) is None
+    plain = render_profile(profile, 1.0, store)
+    cabbed = render_profile(profile, 1.0, store, extra_ir=cab)
+    assert calls == {"load_submodel": 2, "run": 2}
+    got = [
+        cached(store, pid, 1.0, di_sha, ir_sha),
+        cached(store, pid, 1, di_sha, ir_sha, _sha(cab)),  # int 1과 1.0은 같은 키
+        cached(store, pid, 0.5, di_sha, ir_sha),
+    ]
+    assert got == [plain, cabbed, None]
+    assert calls == {"load_submodel": 2, "run": 2}
+
+
+def test_render_inputs_are_the_clip_and_ir_sha_or_none_before_both_are_set(store, tmp_path):
+    di = _write_wav(tmp_path / "local" / "di" / "clip.wav", _di())
+    ir = _write_wav(tmp_path / "ir.wav", _ir())
+    riff = _write_wav(tmp_path / "local" / "di" / "riff.wav", 0.5 * _di())
+    assert render_inputs(store, "riff") is None  # 기준 IR 없음
+    set_reference_ir(store, ir)
+    assert render_inputs(store, None) is None  # 기본 클립 없음
+    assert render_inputs(store, "riff") == (_sha(riff), _sha(ir))
+    set_di(store, di)
+    assert render_inputs(store, None) == (_sha(di), _sha(ir))
+    _write_wav(ir, _ir(seed=3))
+    with pytest.raises(ValueError, match="sha256 불일치"):  # 바뀐 파일은 덮지 않는다
+        render_inputs(store, None)

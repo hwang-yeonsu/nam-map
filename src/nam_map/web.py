@@ -17,6 +17,7 @@
 지표만 보이며 지정 버튼이 없다. 태그(state `tags.json`)가 없으면 탭 없이 전체 목록만 보인다.
 """
 
+import hashlib
 import html
 from collections.abc import Callable
 from http import HTTPStatus
@@ -40,7 +41,10 @@ REF_DIR = "gate0_reference"
 # 하위 폴더 → 재생기 이름
 REF_LABELS = {"amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
 REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
-IR_NOTE = '<p class="note">이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다.</p>'
+IR_NOTE = (
+    '<p class="note">이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다.</p>'
+    '<p class="note">‘작게 들림’은 한 번 재생한 소리에만 붙는다(새로고침하면 보인다).</p>'
+)
 REF_NOTES = (
     '<p class="note">앰프 전용 캡처는 보통의 앰프 소리다. 풀 리그 캡처와 합성은 캐비넷이 두 번 '
     "걸려 먹먹하다 — 이 먹먹함이 판단 단서다.</p>"
@@ -234,6 +238,14 @@ def _audio(src: str) -> str:
     return f'<audio controls preload="none" src="{_e(src)}"></audio>'
 
 
+def _peak(store: Store, inputs: tuple[str, str] | None, pid: str, extra: str | None = None) -> str:
+    """이미 렌더한 소리가 피크 때문에 작아졌으면 그 양(HTML). 렌더하지 않는다."""
+    rec = None if inputs is None else render.cached(store, pid, 1.0, *inputs, extra)
+    if rec is None or round(rec.peak_reduction_db, 1) == 0:
+        return ""
+    return f' <small class="why">피크 때문에 {rec.peak_reduction_db:.1f} dB 작게 들림</small>'
+
+
 def _refs(store: Store) -> tuple[dict[str, list[Path]], Path | None]:
     """Gate 0 기준 예시: (종류 → 이름순 `.nam`, 합성용 캐비넷 IR — 이름순 첫 파일, 없으면 None)."""
     base = store.root / REF_DIR
@@ -242,9 +254,9 @@ def _refs(store: Store) -> tuple[dict[str, list[Path]], Path | None]:
     return files, irs[0] if irs else None
 
 
-def _ref_player(label: str, kind: str, index: int, cab: int, clip: str | None) -> str:
+def _ref_player(label: str, kind: str, index: int, cab: int, clip: str | None, note: str) -> str:
     src = _with_di(f"/gate0-ref-audio?kind={kind}&index={index}&cab={cab}", clip)
-    return f'<span class="play">{_e(label)} {_audio(src)}</span>'
+    return f'<span class="play">{_e(label)} {_audio(src)}{note}</span>'
 
 
 def _ref_section(store: Store, clip: str | None) -> str:
@@ -257,16 +269,20 @@ def _ref_section(store: Store, clip: str | None) -> str:
     if not any(files.values()):
         return ""
     index = {kind: {p.name: i for i, p in enumerate(paths)} for kind, paths in files.items()}
+    inputs = render.render_inputs(store, clip)
+    cab_sha = None if cab_ir is None else hashlib.sha256(cab_ir.read_bytes()).hexdigest()
 
     def cap(kind: str, name: str) -> str:
         if name not in index[kind]:
             return '<div class="cap none">예시 없음</div>'
         i = index[kind][name]
-        players = _ref_player(REF_LABELS[kind], kind, i, 0, clip)
-        if kind == "amp" and cab_ir is not None:
-            players += _ref_player(REF_CAB, kind, i, 1, clip)
-        path = files[kind][i]
-        return f'<div class="cap">{_gear(read_nam(path, path.parent).metadata)}{players}</div>'
+        nf = read_nam(files[kind][i], files[kind][i].parent)
+        pid = nf.profile_id
+        players = _ref_player(REF_LABELS[kind], kind, i, 0, clip, _peak(store, inputs, pid))
+        if kind == "amp" and cab_sha is not None:
+            note = _peak(store, inputs, pid, cab_sha)
+            players += _ref_player(REF_CAB, kind, i, 1, clip, note)
+        return f'<div class="cap">{_gear(nf.metadata)}{players}</div>'
 
     cards = "".join(
         f'<section class="ref"><h3>{_e(Path(name).stem)}</h3>'
@@ -362,7 +378,8 @@ class App:
         rows = []
         for p in profiles:
             verdict = judg[p.profile_id].verdict if p.profile_id in judg else ""
-            status = "needs_review" if verdict == "needs_review" else p.admission.status.value
+            # Gate 0이 needs_review·cab이면 포함(included)이어도 서열에 들지 않는다 — 판정을 보인다
+            status = verdict if verdict in ("needs_review", "cab") else p.admission.status.value
             qt = scores.get(p.profile_id, {}).get(pipeline.RANK_MV)
             # 결함 캡처는 포함 상태지만 추천·골든에서 빠진다 — 사유 칸에 걸린 지표를 보인다
             reason = p.admission.reason or _defect_note(defects.get(p.profile_id, ()))
@@ -383,6 +400,7 @@ class App:
         clip = self._clip(q)
         profiles = pipeline.list_profiles(self.store)
         judg = pipeline.gate0_judgments(self.store, profiles)
+        inputs = render.render_inputs(self.store, clip)
         items = []
         for p in profiles:
             d = judg.get(p.profile_id)
@@ -393,7 +411,8 @@ class App:
             items.append(
                 f'<li><span class="desc">{_e(p.path.name)}{_gear(p.metadata)} 라벨 {_e(p.label)}'
                 f" · 기울기 {m.slope_db_per_oct:.1f} dB/oct"
-                f" · 켑스트럼 {m.cep_peak_db:.1f} dB</span> {_audio(src)}"
+                f" · 켑스트럼 {m.cep_peak_db:.1f} dB{_peak(self.store, inputs, p.profile_id)}"
+                f"</span> {_audio(src)}"
                 '<form method="post" action="/gate0/decide">'
                 f'<input type="hidden" name="profile_id" value="{p.profile_id}">{_hidden_di(clip)}'
                 '<button name="decision" value="pass">앰프 전용(pass)</button>'
@@ -433,12 +452,15 @@ class App:
         # '전체' 탭에서 지정하면 그 탭으로 돌아온다
         back = '<input type="hidden" name="all" value="1">' if show_all else ""
 
+        inputs = render.render_inputs(self.store, clip)
+
         def row(pid: str, text: str, pick: str, why: str = "") -> str:
             """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
             note = f"Q_tech {usable[pid]:.1f}" if pid in usable else _e(_defect_note(defects[pid]))
             reason = f' <small class="why">{_e(why)}</small>' if why else ""
+            peak = _peak(self.store, inputs, pid)
             return (
-                f'<li><span class="desc">{text}{_gear(meta[pid])} {note}{reason}'
+                f'<li><span class="desc">{text}{_gear(meta[pid])} {note}{reason}{peak}'
                 f"</span> {_audio(_with_di('/audio/' + pid, clip))}{pick}</li>"
             )
 
