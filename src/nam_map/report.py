@@ -60,7 +60,7 @@ def _quantiles(values: list[float]) -> list[float] | None:
 
 
 def _read_json(path: Path) -> dict | None:
-    return json.loads(path.read_text()) if path.exists() else None
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def collect(store: Store, defects_dir: Path) -> dict:
@@ -420,5 +420,5 @@ def render(d: dict) -> str:
 def write(store: Store, defects_dir: Path, out: Path) -> str:
     md = render(collect(store, defects_dir))
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(md)
+    out.write_text(md, encoding="utf-8")
     return md

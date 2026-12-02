@@ -3,7 +3,7 @@ import json
 import numpy as np
 import torch
 from fixtures import a2_dict, wavenet_submodel, write_nam
-from nam.models._from_nam import init_from_nam
+from nam.models import init_from_nam
 
 
 def test_wavenet_submodel_round_trips_through_init_from_nam():

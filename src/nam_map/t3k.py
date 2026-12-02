@@ -484,10 +484,11 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
     for model_id, content in models.items():
         (tone_dir / f"{model_id}.nam").write_bytes(content)
     tone_json = json.dumps(_strip_urls(resp.json()), ensure_ascii=False, indent=2)
-    (tone_dir / "tone.json").write_text(tone_json)
+    (tone_dir / "tone.json").write_text(tone_json, encoding="utf-8")
     # 의미 등급의 판정 재료(`nam-map captures`): 채널·세팅·앞단 페달이 모델 이름에 있다
-    (tone_dir / "models.json").write_text(json.dumps(names, ensure_ascii=False, indent=2))
-    (tone_dir / "license.txt").write_text(meta.license)
+    names_json = json.dumps(names, ensure_ascii=False, indent=2)
+    (tone_dir / "models.json").write_text(names_json, encoding="utf-8")
+    (tone_dir / "license.txt").write_text(meta.license, encoding="utf-8")
     return ItemResult(tone_id=tone_id, status="downloaded")
 
 

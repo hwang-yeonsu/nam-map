@@ -2,12 +2,15 @@
 
 import base64
 import hashlib
+import http.client
 import json
 import re
+import socket
 import stat
+import threading
 from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 import pytest
@@ -131,6 +134,100 @@ def test_exchange_code_posts_verifier_and_saves_token_0600(tmp_path: Path) -> No
     assert token == t3k.Token.model_validate(token_response(1))
     assert json.loads(path.read_text()) == token_response(1)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _browser(
+    reply: dict[str, str], send_state: bool = True
+) -> tuple[Callable[[str], None], list[dict[str, list[str]]]]:
+    """가짜 브라우저: 인가 주소를 받으면 그 redirect_uri로 돌아온다. 쿼리 = 받은 state + `reply`."""
+    seen: list[dict[str, list[str]]] = []
+
+    def open_browser(url: str) -> None:
+        q = parse_qs(urlsplit(url).query)
+        seen.append(q)
+        cb = urlsplit(q["redirect_uri"][0])
+        state = {"state": q["state"][0]} if send_state else {}
+        path = f"{cb.path}?{urlencode({**state, **reply})}"
+
+        def visit() -> None:
+            conn = http.client.HTTPConnection(cb.hostname, cb.port)
+            conn.request("GET", path)
+            conn.getresponse().read()
+            conn.close()
+
+        threading.Thread(target=visit, daemon=True).start()
+
+    return open_browser, seen
+
+
+def _within(fn: Callable[[], t3k.Token], seconds: float = 10.0) -> t3k.Token:
+    """`login`은 콜백을 시간 제한 없이 기다린다 — 테스트가 멈추지 않고 실패하게 따로 돌린다."""
+    out: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            out["value"] = fn()
+        except Exception as e:
+            out["error"] = e
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        pytest.fail(f"login이 {seconds}s 안에 끝나지 않았다")
+    if "error" in out:
+        raise out["error"]  # type: ignore[misc]
+    return out["value"]  # type: ignore[return-value]
+
+
+def test_login_trades_the_callback_code_for_a_saved_token(tmp_path: Path) -> None:
+    recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
+    http = httpx.Client(transport=httpx.MockTransport(recorder))
+    port, path = _free_port(), tmp_path / "secrets" / "t3k_token.json"
+    browser, seen = _browser({"code": "the-code"})
+
+    token = _within(lambda: t3k.login(http, "cid", path, port=port, open_browser=browser))
+
+    (auth,) = seen
+    redirect = f"http://127.0.0.1:{port}/callback"
+    form = parse_qs(recorder.requests[0].content.decode())
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(form["code_verifier"][0].encode()).digest()
+    ).rstrip(b"=")
+    assert (auth["client_id"], auth["redirect_uri"]) == (["cid"], [redirect])
+    assert auth["code_challenge"] == [challenge.decode()]  # 보낸 challenge의 verifier로 교환한다
+    assert {k: form[k] for k in ("code", "redirect_uri", "client_id")} == {
+        "code": ["the-code"],
+        "redirect_uri": [redirect],
+        "client_id": ["cid"],
+    }
+    assert token == t3k.Token.model_validate(token_response(1))
+    assert json.loads(path.read_text()) == token_response(1)
+
+
+@pytest.mark.parametrize(
+    ("reply", "send_state", "message"),
+    [
+        ({"state": "forged", "code": "the-code"}, True, "state 불일치"),
+        ({"code": "the-code"}, False, "state 불일치"),  # state 없는 콜백(로그인 CSRF)
+        ({"error": "access_denied"}, True, "인가 거부: access_denied"),
+    ],
+    ids=["forged-state", "no-state", "denied"],
+)
+def test_login_refuses_a_forged_or_denied_callback(tmp_path: Path, reply, send_state, message):
+    recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
+    http = httpx.Client(transport=httpx.MockTransport(recorder))
+    path = tmp_path / "secrets" / "t3k_token.json"
+    browser, _ = _browser(reply, send_state)
+    with pytest.raises(t3k.AuthError, match=message):
+        _within(lambda: t3k.login(http, "cid", path, port=_free_port(), open_browser=browser))
+    assert (len(recorder.requests), path.exists()) == (0, False)  # 토큰 요청도, 파일도 없다
 
 
 def test_exchange_code_error_status_raises(tmp_path: Path) -> None:

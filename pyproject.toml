@@ -9,7 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.29.0",
-    "neural-amp-modeler==0.13.0",
+    "neural-amp-modeler==0.13.0",  # 고정 근거는 src/nam_map/runner.py의 import 주석
     "numpy>=2.5.5",
     "pydantic>=2.14.4",
     "pyloudnorm>=0.2.0",

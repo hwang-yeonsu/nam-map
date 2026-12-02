@@ -122,7 +122,7 @@ def evaluate(
 
 def read_eval_log(store: Store) -> dict:
     path = store.root / EVAL_LOG
-    return json.loads(path.read_text()) if path.exists() else {}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 # ---- 프로파일 목록 ----

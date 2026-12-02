@@ -1,6 +1,5 @@
 """도메인 타입(계획 3.1). 이후 이정표가 필드를 늘린다."""
 
-from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -53,33 +52,6 @@ class Admission(_Frozen):
         return cls(status=AdmissionStatus.FAILED, reason=reason)
 
 
-class Gate0Verdict(StrEnum):
-    PASS = "pass"
-    CAB = "cab"
-    NEEDS_REVIEW = "needs_review"
-
-
-class Gate0Result(_Frozen):
-    verdict: Gate0Verdict
-    slope_db_per_oct: float
-    cep_peak_db: float
-
-
-class QtechResult(_Frozen):
-    max_value: MaxValue
-    asr_db: float
-    r_ring: float
-    d_dyn: float
-    q_tech: float = Field(ge=0.0, le=100.0)
-
-
-class FeatureVector(_Frozen):
-    profile_id: Sha256
-    max_value: MaxValue
-    high_dim: list[float] = Field(min_length=96, max_length=96)
-    baseline: list[float] = Field(min_length=72, max_length=72)
-
-
 class Golden(_Frozen):
     profile_id: Sha256
     max_value: MaxValue
@@ -112,11 +84,3 @@ class VerificationStatus(StrEnum):
     PASSED = "통과"
     FAILED = "미통과"
     NEEDS_USER = "미검증(사용자 필요)"
-
-
-class Approval(_Frozen):
-    """다운로드 승인 기록(계획 3.8). 후보 목록 sha256과 승인한 tone ID."""
-
-    candidates_sha256: Sha256
-    tone_ids: list[str] = Field(min_length=1)
-    approved_at: datetime

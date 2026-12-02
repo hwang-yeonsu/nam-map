@@ -222,7 +222,7 @@ def fingerprint(obj: object) -> str:
 
 
 def _load_consumed(path: Path) -> dict:
-    return json.loads(path.read_text()) if path.exists() else {"records": []}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"records": []}
 
 
 def score_once(

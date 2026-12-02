@@ -135,7 +135,8 @@ def cmd_archetype(a, store: Store) -> None:
 
 def cmd_tags(a, store: Store) -> None:
     defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
-    n = ranking.import_tags(store, json.loads(a.file.read_text()), defects, merge=a.merge)
+    data = json.loads(a.file.read_text(encoding="utf-8"))
+    n = ranking.import_tags(store, data, defects, merge=a.merge)
     _print({"captures": n})
 
 
@@ -220,7 +221,7 @@ def cmd_t3k(a, store: Store) -> None:
                 ids = t3k.search(client, a.query, a.gear)
                 c = t3k.make_candidates(a.archetype, ids, "search")
                 a.candidates.parent.mkdir(parents=True, exist_ok=True)
-                a.candidates.write_text(c.model_dump_json(indent=2))
+                a.candidates.write_text(c.model_dump_json(indent=2), encoding="utf-8")
                 _print(c.model_dump(mode="json"))
             case "download":
                 client = t3k.T3kClient(http, client_id)

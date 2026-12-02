@@ -5,7 +5,9 @@ import io
 import json
 import re
 import sys
+from unittest.mock import create_autospec
 
+import httpx
 import numpy as np
 import pytest
 import soundfile as sf
@@ -382,3 +384,80 @@ def test_t3k_approve_shows_the_archetype_with_control_characters_escaped(
     monkeypatch.setattr(sys, "stdin", _Terminal("아니\n"))
     _, _, err = _run(capsys, [*root, "t3k", "approve", "--candidates", str(cand)])
     assert json.dumps(archetype, ensure_ascii=False) in err
+
+
+@pytest.fixture
+def t3k_net(tmp_path, monkeypatch):
+    """t3k 네트워크 진입점을 모두 스텁으로 바꾸고 빈 작업 폴더에서 돈다.
+
+    상대 경로 기본값(`local/...`)이 실제 토큰·후보 파일에 닿지 않게 한다. 스텁은 부르면 실패한다 —
+    테스트가 필요한 것만 동작을 준다.
+    """
+    monkeypatch.chdir(tmp_path)
+    stubs = {
+        name: create_autospec(getattr(t3k, name), side_effect=AssertionError(f"{name} 호출"))
+        for name in ("login", "search", "download", "T3kClient")
+    }
+    for name, stub in stubs.items():
+        monkeypatch.setattr(t3k, name, stub)
+    return stubs
+
+
+@pytest.mark.parametrize("action", ["login", "search", "download"])
+def test_t3k_network_actions_need_the_client_id(capsys, tmp_path, monkeypatch, t3k_net, action):
+    monkeypatch.delenv(cli.T3K_CLIENT_ENV, raising=False)
+    code, out, err = _run(capsys, ["--root", str(tmp_path / "local"), "t3k", action])
+    assert (code, out, cli.T3K_CLIENT_ENV in err) == (1, "", True)
+    assert [s.call_count for s in t3k_net.values()] == [0, 0, 0, 0]
+
+
+def test_t3k_login_runs_the_browser_login_with_the_client_id(
+    capsys, tmp_path, monkeypatch, t3k_net
+):
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    login = t3k_net["login"]
+    login.side_effect = None
+    code, out, _ = _run(capsys, ["--root", str(tmp_path / "local"), "t3k", "login"])
+    login.assert_called_once()
+    http, client_id = login.call_args.args
+    assert (code, type(http), client_id) == (0, httpx.Client, "cid")
+    assert json.loads(out) == {"token": str(t3k.DEFAULT_TOKEN_PATH)}
+
+
+def _client_made_with(t3k_net, client_id: str):
+    """T3kClient가 한 번, (httpx.Client, client_id)로 만들어졌다. 만든 객체를 돌려준다."""
+    make = t3k_net["T3kClient"]
+    make.assert_called_once()
+    http, cid = make.call_args.args
+    assert (type(http), cid) == (httpx.Client, client_id)
+    return make.return_value
+
+
+def test_t3k_search_writes_and_prints_the_candidates(capsys, tmp_path, monkeypatch, t3k_net):
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    t3k_net["T3kClient"].side_effect = None
+    search = t3k_net["search"]
+    search.side_effect, search.return_value = None, [11, 12]
+    cand = tmp_path / "new" / "candidates.json"  # 없는 폴더도 만든다
+    argv = ["--root", str(tmp_path / "local"), "t3k", "search", "--query", "plexi"]
+    argv += ["--gear", "amp-cab", "--archetype", "Plexi", "--candidates", str(cand)]
+    code, out, _ = _run(capsys, argv)
+    want = t3k.make_candidates("Plexi", [11, 12], "search")
+    search.assert_called_once_with(_client_made_with(t3k_net, "cid"), "plexi", "amp-cab")
+    assert code == 0
+    assert t3k.Candidates.model_validate_json(cand.read_text()) == want
+    assert json.loads(out) == want.model_dump(mode="json")
+
+
+def test_t3k_download_reads_the_approvals_in_the_state_dir(capsys, tmp_path, monkeypatch, t3k_net):
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    t3k_net["T3kClient"].side_effect = None
+    download = t3k_net["download"]
+    download.side_effect, download.return_value = None, []
+    store = Store(tmp_path / "local")
+    cand = tmp_path / "candidates.json"
+    argv = ["--root", str(store.root), "t3k", "download", "--candidates", str(cand)]
+    code, out, _ = _run(capsys, argv)
+    client = _client_made_with(t3k_net, "cid")
+    download.assert_called_once_with(client, cand, store.state_dir / "approvals.json")
+    assert (code, json.loads(out)) == (0, [])
