@@ -314,6 +314,40 @@ def test_ridgeline_leaves_out_curves_it_cannot_draw(everyone, row, curves):
     assert all(np.isfinite(float(c)) for p in points for xy in p.split() for c in xy.split(","))
 
 
+def test_ridgeline_grid_is_finer_than_the_bandwidth():
+    rng = np.random.default_rng(0)
+    everyone = [*rng.normal(0, 1, 300), 80.0]  # 먼 값 하나 때문에 띠 폭이 121칸 간격보다 좁다
+    svg = web._ridgeline(ranking.Ridges(everyone=everyone, rows={}, untagged=[]), "x")
+    every = np.asarray(everyone)
+    q75, q25 = np.percentile(every, [75, 25])
+    bw = 0.9 * min(every.std(), (q75 - q25) / 1.34) * len(every) ** -0.2
+    span = every.max() - every.min()
+    assert span / 120 > bw  # 고정 121칸이면 칸 간격이 띠 폭보다 넓다
+    (points,) = re.findall(r'class="ridge-area" points="([^"]*)"', svg)
+    assert len(points.split()) == min(2000, max(121, int(np.ceil(4 * span / bw)))) + 2
+
+
+def test_ridgeline_survives_a_subnormal_bandwidth():
+    everyone = [0.0] * 50 + [1e-305] * 50 + [1000.0]
+    svg = web._ridgeline(ranking.Ridges(everyone=everyone, rows={}, untagged=[]), "x")
+    assert re.findall(r'<g class="(ridge[^"]*)">', svg) == ["ridge ridge-all", "ridge"]
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("A" * 24, "A" * 24),  # 라틴 24자는 그대로
+        ("A" * 25, "A" * 23 + "…"),
+        ("가" * 12, "가" * 12),  # 넓은 글자는 2칸: 12자 = 24칸
+        ("가" * 13, "가" * 11 + "…"),
+    ],
+)
+def test_ridgeline_shortens_labels_by_their_width(name, shown):
+    svg = web._ridgeline(ranking.Ridges(everyone=[0.0, 1.0], rows={name: [0.0]}, untagged=[]), "x")
+    labels = re.findall(r"<text[^>]*>([^<]*?) \d+(?:<title>([^<]*)</title>)?</text>", svg)
+    assert labels[1] == (shown, "" if shown == name else name)
+
+
 def test_index_says_so_when_no_capture_can_be_drawn(app):
     store, entries, base, _ = app
     for pid in _defects(store):
