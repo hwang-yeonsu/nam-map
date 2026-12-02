@@ -171,6 +171,90 @@ def test_index_shows_why_a_defect_capture_is_left_out(app):
     assert reasons == want
 
 
+# ---- 프로파일 탭의 리지라인(2026-12-02 사용자 확정 설계) ----
+
+RIDGE_X0, RIDGE_X1 = 190, 690
+RIDGE_ROW = r'<g class="ridge( ridge-all)?"><text[^>]*>([^<]*)</text>(.*?)</g>'
+
+
+def _ridge_x(everyone, v):
+    lo, hi = min(everyone), max(everyone)
+    return round(RIDGE_X0 + (RIDGE_X1 - RIDGE_X0) * (v - lo) / (hi - lo), 1)
+
+
+def test_index_draws_a_ridgeline_per_archetype_above_the_profile_table(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    ids = _ids(store)
+    blues, clean, weak = ids[:16], ids[16:19], ids[19]
+    tags = {p: [_tag(BLUES, "계열")] for p in blues} | {p: [_tag(CLEAN, "핵심")] for p in clean}
+    tags[weak] = [_tag(CLEAN, "약함")]  # 기본 등급(핵심+계열)에서는 빠진다
+    store.write_state("tags", {p: {"label": p[:4], "tags": t} for p, t in tags.items()})
+    html = _get(base + "/")[2].decode()
+    r = ranking.ridges(store, _defects(store), "drive_slope", ("핵심", "계열"))
+    names = [a.name for a in archetypes.load(store)]
+    want = [("전체 · Gate 0 통과", r.everyone)] + [(n, r.rows[n]) for n in names]
+    want.append(("어느 아키타입에도 없음", r.untagged))
+    rows = re.findall(RIDGE_ROW, html, re.S)
+    assert [(top, label) for top, label, _ in rows] == [
+        (" ridge-all" if i == 0 else "", f"{n} {len(v)}") for i, (n, v) in enumerate(want)
+    ]
+    assert (len(r.rows[BLUES]), len(r.rows[CLEAN])) == (len(blues), len(clean))
+    for (_, _, g), (_, values) in zip(rows, want, strict=True):
+        # 눈금 하나가 캡처 하나, 가로는 그 값. 15개 이상인 줄만 곡선
+        ticks = re.findall(r'<rect class="tick" x="([\d.]+)"', g)
+        assert sorted(float(x) for x in ticks) == pytest.approx(
+            sorted(_ridge_x(r.everyone, v) - 0.4 for v in values)
+        )
+        assert g.count('class="ridge-area"') == int(len(values) >= 15)
+    assert html.index('class="ridges"') < html.index("<tr data-status=")  # 그림이 표 위
+    # 고르는 칸: 기술값 16개(기본 drive_slope), 등급(기본 핵심+계열). DI 클립은 지킨다
+    picks = re.findall(r'<select name="(\w+)">(.*?)</select>', html, re.S)
+    assert [(name, re.findall(r'<option value="([^"]*)"', o)) for name, o in picks] == [
+        ("d", list(ranking.DESCRIPTORS)),
+        ("t", ["1", "2", "3"]),
+    ]
+    assert re.findall(r'<option value="([^"]*)" selected>', html) == ["drive_slope", "2"]
+    assert re.findall(r'name="di" value="([^"]*)"', html) == ["di"]
+
+
+def test_index_ridgeline_follows_the_chosen_descriptor_and_tiers(app):
+    store, _, base, _ = app
+    ids = _ids(store)
+    store.write_state(
+        "tags",
+        {
+            ids[0]: {"label": "a", "tags": [_tag(BLUES, "핵심")]},
+            ids[1]: {"label": "b", "tags": [_tag(BLUES, "약함")]},
+        },
+    )
+    html = _get(base + "/?d=upmid&t=1")[2].decode()
+    r = ranking.ridges(store, _defects(store), "upmid", ("핵심",))
+    labels = [label for _, label, _ in re.findall(RIDGE_ROW, html, re.S)]
+    assert labels[1 + [a.name for a in archetypes.load(store)].index(BLUES)] == f"{BLUES} 1"
+    assert labels[-1] == f"어느 아키타입에도 없음 {len(r.untagged)}"
+    assert re.findall(r'<option value="([^"]*)" selected>', html) == ["upmid", "1"]
+    assert re.findall(r'<text class="axis-title"[^>]*>([^<]*)</text>', html) == ["upmid"]
+
+
+@pytest.mark.parametrize(("query", "message"), [("d=no_such", "없는 기술값"), ("t=4", "t는")])
+def test_index_rejects_an_unknown_descriptor_or_tier_choice(app, query, message):
+    _, _, base, _ = app
+    status, _, body = _get(base + "/?" + query)
+    assert (status, message in body.decode()) == (400, True)
+
+
+def test_index_says_so_when_no_capture_can_be_drawn(app):
+    store, entries, base, _ = app
+    for pid in _defects(store):
+        set_qtech_raw(store, pid, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    status, _, body = _get(base + "/")
+    html = body.decode()
+    assert (status, html.count('class="ridges"')) == (200, 0)
+    assert "그릴 캡처가 없다(Gate 0 통과·결함 없음 0개)." in html
+    assert html.count("<tr data-status=") == len(entries)  # 표는 그대로
+
+
 def test_audio_requires_reference_ir(app):
     _, entries, base, _ = app
     pid = by_name(entries)["cal-near"].profile_id

@@ -378,6 +378,58 @@ def test_set_signature_rejects_an_unknown_archetype(lib):
         ranking.set_signature(store, "No_Such", [])
 
 
+def test_ridges_split_sound_captures_by_archetype_and_chosen_tiers(lib):
+    store, ids = lib
+    vectors = {p: _m80_sound(float(i), 0.0) for i, p in enumerate(ids)}
+    for pid, v in vectors.items():
+        set_features(store, pid, v)
+    bad, core, family, weak, blues = ids[:5]
+    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    blues_name = "Blues_EoB_Vocal"
+    _write(
+        store,
+        {
+            bad: ("b", [_tag("핵심")]),  # 결함 캡처는 어느 줄에도 없다
+            core: ("c", [_tag("핵심"), _tag("계열", archetype=blues_name)]),
+            family: ("f", [_tag("계열")]),
+            weak: ("w", [_tag("약함")]),
+            blues: ("bl", [_tag("핵심", archetype=blues_name)]),
+        },
+    )
+    defects = _defects(store)
+    sound = [p for p, d in defects.items() if not d]
+    value = {p: ranking.descriptors(vectors[p])["upmid"] for p in sound}
+    names = [a.name for a in archetypes.load(store)]
+    tagged = {core, family, weak, blues}
+    for tiers, rows in [
+        (("핵심",), {M80: [core], blues_name: [blues]}),
+        (("핵심", "계열"), {M80: [core, family], blues_name: [core, blues]}),
+        (ranking.TIERS, {M80: [core, family, weak], blues_name: [core, blues]}),
+    ]:
+        r = ranking.ridges(store, defects, "upmid", tiers)
+        assert sorted(r.everyone) == sorted(value.values())
+        assert list(r.rows) == names  # 아키타입 순서 그대로, 빈 줄도 있다
+        assert {n: sorted(v) for n, v in r.rows.items()} == {
+            n: sorted(value[p] for p in rows.get(n, [])) for n in names
+        }
+        # 태그가 하나도 없는 캡처(고른 등급과 상관없이)
+        assert sorted(r.untagged) == sorted(value[p] for p in sound if p not in tagged)
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "tiers", "message"),
+    [
+        ("no_such", ("핵심",), "없는 기술값: 'no_such'"),
+        ("upmid", (), "등급"),
+        ("upmid", ("최고",), "등급"),
+    ],
+)
+def test_ridges_reject_an_unknown_descriptor_or_tier(lib, descriptor, tiers, message):
+    store, _ = lib
+    with pytest.raises(ValueError, match=message):
+        ranking.ridges(store, _defects(store), descriptor, tiers)
+
+
 def test_rank_without_tags_is_empty_and_counts_are_zero(lib):
     store, _ = lib
     out = ranking.rank(store, M80, _defects(store))
