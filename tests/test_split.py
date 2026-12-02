@@ -1,6 +1,6 @@
 import hashlib
 from collections import Counter
-from itertools import count
+from itertools import count, islice
 
 import pytest
 
@@ -13,12 +13,8 @@ def _side(key: str) -> int:
 
 def _keys_on(side: int, n: int) -> list[str]:
     """해시가 `side`로 가는 합성 그룹 키 n개."""
-    out = []
-    for i in count():
-        if _side(k := f"tone-{i}") == side:
-            out.append(k)
-            if len(out) == n:
-                return out
+    keys = (f"tone-{i}" for i in count())
+    return list(islice((k for k in keys if _side(k) == side), n))
 
 
 def test_split_of_matches_hash_rule():
@@ -86,4 +82,4 @@ def test_duplicate_profile_or_empty_key_raises():
     with pytest.raises(ValueError, match="중복"):
         split_profiles(items + items[:1])
     with pytest.raises(ValueError, match="그룹 키"):
-        split_profiles(items + [("x", "")])
+        split_profiles([*items, ("x", "")])

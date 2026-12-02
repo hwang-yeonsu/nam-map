@@ -56,6 +56,49 @@ def test_only_the_tone3000_client_and_its_command_import_a_network_client():
     assert users == {"cli", "t3k"}
 
 
+def _text_io_encodings(text: str) -> list[tuple[int, str]]:
+    """read_text·write_text 호출마다 (줄, encoding). 키워드 없음은 "", 리터럴 아님은 "<변수>"."""
+    out = []
+    for node in ast.walk(ast.parse(text)):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("read_text", "write_text")
+        ):
+            continue
+        enc = next((k.value for k in node.keywords if k.arg == "encoding"), None)
+        match enc:
+            case None:
+                out.append((node.lineno, ""))
+            case ast.Constant(value=str(v)):
+                out.append((node.lineno, v))
+            case _:
+                out.append((node.lineno, "<변수>"))
+    return out
+
+
+@pytest.mark.parametrize(
+    ("code", "want"),
+    [
+        ("p.read_text()", [""]),
+        ('p.write_text(s, encoding="utf8")', ["utf8"]),
+        ("p.read_text(encoding=ENC)", ["<변수>"]),
+        ('a.write_text(b.read_text(encoding="utf-8"))', ["", "utf-8"]),
+        ('a.write_text("x"); b.read_text(encoding="utf-8")', ["", "utf-8"]),
+    ],
+)
+def test_the_utf8_check_sees_every_call_on_its_own(code, want):
+    assert sorted(enc for _, enc in _text_io_encodings(code)) == want
+
+
+def test_every_text_read_and_write_in_the_engine_names_utf8():
+    """로캘 기본 인코딩에 기대지 않는다. ruff PLW1514는 미리 보기이고 변수에는 못 쓴다."""
+    calls = {name: _text_io_encodings(text) for name, text in _sources().items()}
+    assert sum(map(len, calls.values())) > 0  # 빈 목록으로 통과하지 않게
+    bad = [(name, line, enc) for name, cs in calls.items() for line, enc in cs if enc != "utf-8"]
+    assert bad == []
+
+
 def _commands() -> list[str]:
     """CLI 하위 명령. 동작(action)을 고르는 명령은 `명령 동작`마다 하나."""
     (sub,) = [a for a in cli.build_parser()._actions if isinstance(a, _SubParsersAction)]

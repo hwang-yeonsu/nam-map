@@ -5,6 +5,7 @@
 
 from collections.abc import Callable
 from functools import wraps
+from typing import Literal
 
 from pydantic import TypeAdapter
 
@@ -55,7 +56,7 @@ _SEEDS = (
 SEED_NAMES = tuple(name for name, _, _ in _SEEDS)
 # 설계서 §4.3 서명 중 지금 측정값으로 가를 수 있는 것만: (이름, 기술값, 맞는 쪽).
 # 새그·압축·터치 값은 캡처 사이 차이가 거의 없어 쓰지 않는다(2026-11-29 실측).
-_SEED_SIGNATURES = {
+_SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]] = {
     "Clean_Glassy_Funk": (
         ("전 구간 저왜율", "thd_max", "low"),
         ("300~600 Hz 딥", "lowmid", "low"),
@@ -113,7 +114,7 @@ def _with_seed_signature(item: object) -> object:
     """2026-12-02 전 state엔 signature 키가 없다: 시드만 시드 서명으로 채운다."""
     if not isinstance(item, dict) or "signature" in item:
         return item  # 명시적인 []는 그대로 둔다
-    terms = _SEED_SIGNATURES.get(item.get("name"), ())  # 사용자 아키타입은 빈 서명
+    terms = _SEED_SIGNATURES.get(item.get("name", ""), ())  # 사용자 아키타입은 빈 서명
     sig = [{"label": lb, "descriptor": d, "prefer": p} for lb, d, p in terms]
     return {**item, "signature": sig}
 

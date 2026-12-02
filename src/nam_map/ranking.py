@@ -112,7 +112,7 @@ def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
     return out | {name: _band(shape, lo, hi) for name, (lo, hi) in _BANDS_HZ.items()}
 
 
-DESCRIPTORS = tuple(descriptors(np.zeros(len(features.NAMES))))  # 서명이 가리킬 수 있는 이름
+DESCRIPTORS = tuple(descriptors([0.0] * len(features.NAMES)))  # 서명이 가리킬 수 있는 이름
 _TERMS = TypeAdapter(list[Term])
 
 

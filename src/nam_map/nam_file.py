@@ -6,9 +6,9 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, TypeGuard, cast, get_args
 
-from nam_map.models import Admission, UserLabel
+from nam_map.models import Admission, IncludedLabel, UserLabel
 
 A2_ARCHITECTURE = "SlimmableContainer"
 SAMPLE_RATE = 48000
@@ -34,7 +34,7 @@ def validate_labels(labels: Mapping[str, str]) -> None:
             raise ValueError(f"labels 항목 오류: {key!r} → {value!r} (허용 라벨: {allowed})")
 
 
-def _is_number(x: object) -> bool:
+def _is_number(x: object) -> TypeGuard[int | float]:
     return isinstance(x, int | float) and not isinstance(x, bool)
 
 
@@ -115,4 +115,4 @@ def read_nam(path: Path, root: Path, labels: Mapping[str, str] | None = None) ->
         return done(Admission.excluded(reason))
     if group_key is None:
         return done(Admission.excluded("그룹 키 없음: tone_id·gear_make·gear_model 없음"))
-    return done(Admission.included(label))
+    return done(Admission.included(cast(IncludedLabel, label)))

@@ -304,14 +304,14 @@ def test_rank_rejects_an_unknown_archetype_and_a_tag_naming_one(lib):
     _write(store, {ids[0]: ("x", [_tag("계열", archetype="No_Such")])})
     for call in (ranking.rank, ranking.counts):
         args = (store, M80, _defects(store)) if call is ranking.rank else (store, _defects(store))
-        with pytest.raises(ValueError, match="tags.json의 아키타입이 없다: No_Such"):
+        with pytest.raises(ValueError, match=r"tags\.json의 아키타입이 없다: No_Such"):
             call(*args)
 
 
 def test_a_tags_file_that_is_not_an_object_is_an_error_even_when_empty(lib):
     store, _ = lib
     store.write_state("tags", [])
-    with pytest.raises(ValueError, match="tags.json은 프로파일 → 태그의 객체"):
+    with pytest.raises(ValueError, match=r"tags\.json은 프로파일 → 태그의 객체"):
         ranking.load_tags(store)
 
 

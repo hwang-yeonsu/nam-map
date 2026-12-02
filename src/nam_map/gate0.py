@@ -74,7 +74,7 @@ def signal_is_cab(m: Gate0Measurement, th: Gate0Thresholds) -> bool:
     return bool(m.slope_db_per_oct < th.theta_slope or m.cep_peak_db > th.theta_cep)
 
 
-def judge(label: str, m: Gate0Measurement, th: Gate0Thresholds) -> Gate0Decision:
+def judge(label: str | None, m: Gate0Measurement, th: Gate0Thresholds) -> Gate0Decision:
     if label not in ("amp", "amp_cab"):
         raise ValueError(f"Gate 0 라벨은 amp|amp_cab 이어야 한다: {label}")
     near = (

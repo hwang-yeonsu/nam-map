@@ -190,7 +190,7 @@ def test_set_di_refuses_a_name_taken_by_a_library_clip(store, tmp_path):
 
 def test_unreadable_library_clip_is_a_value_error(store, ready, profile):
     (store.root / "di" / "junk.wav").write_bytes(b"not audio")
-    with pytest.raises(ValueError, match="junk.wav"):
+    with pytest.raises(ValueError, match=r"junk\.wav"):
         render_profile(profile, 1.0, store, clip="junk")
 
 
@@ -217,7 +217,7 @@ def test_render_errors_when_ir_changed_after_setting(store, ready, profile):
 
 
 def test_render_unknown_max_value_errors(store, ready, profile):
-    with pytest.raises(ValueError, match="0.75"):
+    with pytest.raises(ValueError, match=r"0\.75"):
         render_profile(profile, 0.75, store)
 
 

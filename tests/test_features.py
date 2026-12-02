@@ -1,5 +1,7 @@
 """특징 추출(계획 3.6): 96D 고차원·72D 기준선, 합성 앰프로 확인."""
 
+from itertools import pairwise
+
 import numpy as np
 import pytest
 from scipy.signal import butter, lfilter, sosfilt, sosfreqz
@@ -73,21 +75,22 @@ def test_harmonics_db_of_known_partials():
 def test_harmonics_db_rejects_silence_and_bad_length():
     with pytest.raises(ValueError, match="H1"):
         features.harmonics_db(np.zeros(FS), st.FEATURE_SINE_HZ)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=f"창 길이 {FS - 1}"):
         features.harmonics_db(np.ones(FS - 1), st.FEATURE_SINE_HZ)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="harmonics window: 길이 0"):
         features.harmonics_db(np.array([]), st.FEATURE_SINE_HZ)
 
 
 def test_tanh_h3_grows_with_level(tanh8):
     hd, _ = _vec(tanh8)
     h3 = [hd[_idx(f"harm_{lv}dB_h3")] for lv in st.FEATURE_SINE_LEVELS_DBFS]
-    assert all(b > a for a, b in zip(h3, h3[1:], strict=False)), h3
+    assert all(b > a for a, b in pairwise(h3)), h3
 
 
 def test_linear_model_harmonics_at_floor_and_all_finite(identity):
     hd, bl = _vec(identity)
-    assert np.all(np.isfinite(hd)) and np.all(np.isfinite(bl))
+    assert np.all(np.isfinite(hd))
+    assert np.all(np.isfinite(bl))
     harm = hd[features.BLOCKS["harm"]]
     np.testing.assert_allclose(harm, features.HARM_FLOOR_DB, atol=0.5)
 
@@ -99,7 +102,7 @@ def test_filtered_noise_erb_curve_recovered(lowpass):
     hd, _ = _vec(lowpass)
     edges = dsp.erb_band_edges()
     expected = []
-    for lo, hi in zip(edges[:-1], edges[1:], strict=True):
+    for lo, hi in pairwise(edges):
         f = np.arange(np.ceil(lo), hi)
         _, h = sosfreqz(LP2K, worN=f, fs=FS)
         expected.append(10 * np.log10(np.mean(np.abs(h) ** 2)))
@@ -188,8 +191,7 @@ def test_linear_model_touch_and_dyn_neutral(identity):
         assert hd[_idx(f"dyn_{lo}-{hi}Hz_compression_curvature")] == pytest.approx(0.0, abs=1e-4)
 
 
-def test_saturating_model_breaks_up_and_compresses(identity, tanh8):
-    lin, _ = _vec(identity)
+def test_saturating_model_breaks_up_and_compresses(tanh8):
     sat, _ = _vec(tanh8)
     for art in st.S3_ARTICULATIONS:
         assert sat[_idx(f"touch_{art}_breakup_dbfs")] < features.NO_BREAKUP_DBFS
@@ -224,7 +226,7 @@ def test_extract_rejects_missing_output_bad_gain_and_silence(identity):
     with pytest.raises(ValueError, match="gain"):
         features.extract(identity, float("nan"))
     silent = {k: np.zeros_like(v) for k, v in identity.items()}
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="H1 전력 0"):
         features.extract(silent, 0.0)
     nan = dict(identity)
     nan["s3"] = np.full_like(identity["s3"], np.nan)

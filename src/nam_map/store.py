@@ -66,7 +66,9 @@ def _check_pid(profile_id: str) -> None:
 @dataclass(frozen=True)
 class Store:
     root: Path = Path("local")
-    state_dir: Path | None = None  # None이면 root/state. M7 스모크는 local/smoke/state/
+    # None도 받는다(cli --state-dir 기본값). __post_init__이 root/state로 채워 생성 뒤엔 늘 Path
+    # M7 스모크는 local/smoke/state/
+    state_dir: Path = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.state_dir is None:
@@ -91,7 +93,11 @@ class Store:
         self, profile_id: str, scalars: dict[str, Any], arrays: dict[str, np.ndarray]
     ) -> None:
         _check_pid(profile_id)
-        _atomic_write(self.results_dir / f"{profile_id}.npz", lambda f: np.savez(f, **arrays))
+        # numpy stub은 **kwds에 allow_pickle(bool) 키가 섞일 수 있다고 본다
+        _atomic_write(
+            self.results_dir / f"{profile_id}.npz",
+            lambda f: np.savez(f, **arrays),  # type: ignore[arg-type]
+        )
         write_json_atomic(
             self.results_dir / f"{profile_id}.json",
             {"engine_version": ENGINE_VERSION, "scalars": scalars},

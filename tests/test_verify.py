@@ -169,7 +169,7 @@ def test_defects_normal_set_is_scoring_half_gate0_pass(calibrated, tmp_path):
 
 
 def test_defects_normal_set_fixed_before_measuring(calibrated, tmp_path):
-    store, entries = calibrated
+    store, _ = calibrated
     out = tmp_path / "defects"
     verify.run_defects(store, "scoring", out, fake_defect_measure, workers=1)
     write_gate0_thresholds(store, theta_slope=-50.0)  # score-cab-like가 pass로 바뀐다
@@ -185,7 +185,8 @@ def test_defect_rates_missing_results_counted(calibrated, tmp_path):
     victim = next((out / "results").glob("*.json"))
     victim.unlink()
     r = verify.defect_rates(store, out)
-    assert r["n_missing"] == 1 and r["half"] == "calibration"
+    assert r["n_missing"] == 1
+    assert r["half"] == "calibration"
 
 
 def _write_defect_results(out, rows):

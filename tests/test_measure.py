@@ -87,7 +87,7 @@ def test_run_stimuli_passes_writable_float32_copy():
     ],
 )
 def test_run_stimuli_rejects_bad_outputs(bad):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=f"s1_{st.S1_FREQS_HZ[0]}: "):
         measure.run_stimuli(bad)
 
 
@@ -97,7 +97,7 @@ def test_measure_silent_model_is_explicit_error():
 
 
 def test_measure_requires_irs():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="measure_outputs: "):
         measure.measure_model(LIBRARY["tanh4"], [])
 
 

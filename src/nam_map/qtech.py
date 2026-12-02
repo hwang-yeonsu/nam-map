@@ -258,7 +258,7 @@ def _check_outputs(outputs: Mapping[str, np.ndarray], names: Sequence[str]) -> N
             raise ValueError(f"{name}: 출력 길이 {len(outputs[name])} ≠ 입력 길이")
 
 
-QTECH_STIMULI = tuple(f"s1_{f}" for f in st.S1_FREQS_HZ) + ("s2", "s3")
+QTECH_STIMULI = (*(f"s1_{f}" for f in st.S1_FREQS_HZ), "s2", "s3")
 
 
 def raw_metrics(outputs: Mapping[str, np.ndarray], gain_db: float) -> dict[str, float]:

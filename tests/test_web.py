@@ -112,7 +112,7 @@ def test_binds_loopback_only(app):
 
 
 def test_index_lists_every_profile_with_status(app):
-    store, entries, base, _ = app
+    store, _, base, _ = app
     status, ctype, body = _get(base + "/")
     html = body.decode()
     assert (status, ctype) == (200, "text/html; charset=utf-8")
@@ -172,7 +172,7 @@ def test_index_shows_why_a_defect_capture_is_left_out(app):
 
 
 def test_audio_requires_reference_ir(app):
-    store, entries, base, _ = app
+    _, entries, base, _ = app
     pid = by_name(entries)["cal-near"].profile_id
     status, _, body = _get(f"{base}/audio/{pid}")
     assert status == 409
@@ -194,7 +194,8 @@ def test_gate0_decision_post(app):
     sha = _configure_audio(store, tmp_path)
     pid = by_name(entries)["cal-near"].profile_id
     status, _, body = _get(base + "/gate0")
-    assert status == 200 and body.decode().count('name="profile_id"') == sum(
+    assert status == 200
+    assert body.decode().count('name="profile_id"') == sum(
         d.verdict == "needs_review"
         for d in pipeline.gate0_judgments(store, pipeline.list_profiles(store)).values()
     )
@@ -291,7 +292,7 @@ def test_audio_with_an_unknown_clip_is_404(app, name):
 
 @pytest.mark.parametrize("page", ["/gate0", "/archetypes"])
 def test_pages_offer_every_clip_and_apply_the_choice_to_every_player(app, page):
-    store, entries, base, tmp_path = app
+    store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)  # 기본 클립 이름 = "di"
     _write_clip(store, "riff")
     profiles = pipeline.list_profiles(store)

@@ -140,7 +140,7 @@ def test_evaluate_batch_judges_every_file_and_skips_cached(tmp_path):
     # 재실행: 같은 hash는 건너뛰고, 실패는 캐시하지 않으므로 다시 시도한다
     again = _by_name(evaluate_batch(sorted(paths.values()), lib_root, store, measure, workers=2))
     second_calls = sorted(p.name.split("-")[0] for p in markers.iterdir())
-    assert second_calls == sorted(first_calls + [records["bad_weights"].file.profile_id])
+    assert second_calls == sorted([*first_calls, records["bad_weights"].file.profile_id])
     assert (again["amp"].cached, again["amp_cab"].cached) == (True, True)
     assert {k: r.admission for k, r in again.items()} == {
         k: r.admission for k, r in records.items()

@@ -53,7 +53,7 @@ def score_gate0(
         amp = sorted(pipeline.amp_split(profiles).calibration.profile_ids)
         pipeline.require_measured(profiles)
 
-        def compute() -> dict:
+        def compute_rehearsal() -> dict:
             neg = [pipeline.gate0_measurement(store, pid) for pid in amp]
             pos = [
                 pipeline.cab_positive(store.load_result(pid)[1][pipeline.S2_ARRAY], h)
@@ -73,7 +73,11 @@ def score_gate0(
         rehearsal_dir.mkdir(parents=True, exist_ok=True)
         set_fp = gate0.fingerprint({"rehearsal_amp": amp, "n_irs": len(real_irs)})
         return gate0.score_once(
-            rehearsal_dir / CONSUMED, set_fp, pipeline.thresholds_fingerprint(th), compute, amp
+            rehearsal_dir / CONSUMED,
+            set_fp,
+            pipeline.thresholds_fingerprint(th),
+            compute_rehearsal,
+            amp,
         )
 
     amp, cab = _scoring_sets(store, profiles)

@@ -23,6 +23,7 @@ from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs, quote, urlsplit
 
 from nam_map import archetypes, listening, pipeline, ranking, render
@@ -668,13 +669,14 @@ def make_server(store: Store, port: int = PORT) -> ThreadingHTTPServer:
 
         def _trusted(self) -> bool:
             """DNS rebinding(Host)과 다른 사이트의 폼 제출(Origin)을 막는다."""
-            own = f"{HOST}:{self.server.server_address[1]}"
+            own = f"{HOST}:{cast(tuple[str, int], self.server.server_address)[1]}"
             origin = self.headers.get("Origin")
             return self.headers.get("Host") == own and origin in (None, f"http://{own}")
 
         def do_GET(self) -> None:
             if not self._trusted():
-                return self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                return
             u = urlsplit(self.path)
             q = parse_qs(u.query)
             if u.path.startswith("/audio/"):
@@ -689,7 +691,8 @@ def make_server(store: Store, port: int = PORT) -> ThreadingHTTPServer:
 
         def do_POST(self) -> None:
             if not self._trusted():
-                return self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                return
             u = urlsplit(self.path)
             if u.path in posts:
                 self._dispatch(lambda: posts[u.path](self._form()), "text/html; charset=utf-8")

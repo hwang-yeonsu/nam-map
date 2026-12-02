@@ -54,7 +54,7 @@ SAG_MIN_LEVEL_DBFS = -12
 ATTACK_LEN = int(0.015 * FS)
 ENV_HOP_S = qtech.ENV_HOP / FS
 DECAY_SPAN_DB = 30.0
-SAG_SEARCH_FRAMES = int(round(0.1 / ENV_HOP_S))  # 최저점은 피크 뒤 100 ms 안에서 찾는다
+SAG_SEARCH_FRAMES = round(0.1 / ENV_HOP_S)  # 최저점은 피크 뒤 100 ms 안에서 찾는다
 SAG_TAIL_FRAMES = 10
 SAG_MIN_DB = 0.5  # 이보다 얕은 처짐은 회복할 것이 없다 → TAU 하한
 TAU_RANGE_S = (1e-3, 10.0)
@@ -208,10 +208,10 @@ def _touch(y: np.ndarray, notes: tuple[st.Note, ...], art: str) -> list[float]:
         )
         p = np.abs(np.fft.rfft(yn)) ** 2
         cen.append(np.log2(max(np.sum(f[m] * p[m]) / max(np.sum(p[m]), _EPS**2), f[m][0])))
-    thd = np.array(thd)
-    coef = np.polyfit(lv, thd, 1)
-    resid = thd - np.polyval(coef, lv)
-    hit = np.flatnonzero(thd > BREAKUP_THD_DB)
+    thd_db = np.array(thd)
+    coef = np.polyfit(lv, thd_db, 1)
+    resid = thd_db - np.polyval(coef, lv)
+    hit = np.flatnonzero(thd_db > BREAKUP_THD_DB)
     return [
         float(coef[0]),
         float(np.polyfit(lv, cen, 1)[0]),

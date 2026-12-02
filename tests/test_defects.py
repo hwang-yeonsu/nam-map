@@ -95,7 +95,7 @@ def test_ring_raises_8_to_12k_energy():
 
 
 def test_ring_on_silence_errors():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="무음 출력"):
         df.ring(np.zeros(FS), -30.0)
 
 
@@ -155,7 +155,7 @@ def test_apply_variant_targets_and_purity():
 
 @pytest.mark.parametrize("bad", [np.array([]), np.array([0.1, np.nan])])
 def test_defects_reject_bad_input(bad):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="alias input: "):
         df.alias(bad, 2.0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="ring input: "):
         df.ring(bad, -30.0)

@@ -117,7 +117,7 @@ def test_recommend_rejects_an_unknown_archetype_and_a_top_below_one(lib, capsys,
 
 
 def test_archetype_commands(lib, capsys, tmp_path):
-    store, entries, root, ir_dir = lib
+    store, _, root, ir_dir = lib
     code, out, _ = _run(capsys, [*root, "archetype", "list"])
     assert code == 0
     assert [a["name"] for a in json.loads(out)] == list(archetypes.SEED_NAMES)
@@ -128,7 +128,8 @@ def test_archetype_commands(lib, capsys, tmp_path):
     code, out, _ = _run(capsys, [*root, "archetype", "signature", "Surf", json.dumps(sig)])
     assert (code, json.loads(out)["signature"]) == (0, sig)
     code, _, err = _run(capsys, [*root, "archetype", "signature", "Surf", "[{"])
-    assert code == 1 and "서명은 JSON 목록이어야 한다" in err
+    assert code == 1
+    assert "서명은 JSON 목록이어야 한다" in err
     ir = ir_dir / pipeline.REFERENCE_TONE / "0.wav"
     assert _run(capsys, [*root, "set-reference-ir", str(ir)])[0] == 0
     pid = _usable(store)[0]
@@ -183,7 +184,7 @@ def test_label_writes_state_and_rejects_bad_label(lib, capsys):
 
 
 def test_gate0_decide_cli(lib, capsys):
-    store, entries, root, ir_dir = lib
+    store, _, root, ir_dir = lib
     _run(capsys, [*root, "set-reference-ir", str(ir_dir / pipeline.REFERENCE_TONE / "0.wav")])
     j = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
     pid = next(p for p, d in j.items() if d.verdict == "needs_review")
