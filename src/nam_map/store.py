@@ -55,7 +55,7 @@ def write_json_atomic(path: Path, data: Any) -> None:
 
 
 def _read_json(path: Path) -> Any | None:
-    return json.loads(path.read_text()) if path.exists() else None
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def _check_pid(profile_id: str) -> None:

@@ -142,7 +142,7 @@ def run_defects(
     saved_path = out_dir / NORMAL_SET
     want = {"half": half, "profile_ids": ids}
     if saved_path.exists():
-        saved = json.loads(saved_path.read_text())
+        saved = json.loads(saved_path.read_text(encoding="utf-8"))
         if saved != want:
             raise ValueError(
                 f"정상 세트가 고정 기록({saved_path})과 다르다 — 결과를 본 뒤 바꿀 수 없다. "
@@ -171,7 +171,7 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
     saved_path = Path(out_dir) / NORMAL_SET
     if not saved_path.exists():
         return None
-    saved = json.loads(saved_path.read_text())
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
     cal = pipeline.qtech_calibration(store)
     results = Store(root=Path(out_dir))
     hits: dict[str, list[bool]] = {k: [] for k in ("alias", "ring", "gate")}

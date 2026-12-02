@@ -26,15 +26,19 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 | 목적 | 명령 |
 |---|---|
 | 라이브러리 평가(증분) | `uv run nam-map evaluate local/t3k/neural-models-t3k` |
-| 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate` |
+| 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate`. 둘 다 사용자가 정한 뒤에만 실행한다(3절) |
+| Gate 0 채점·결정 | `gate0 score`(채점 세트 1회 채점 — 사용자가 정한 뒤에만, 한 번만). `gate0 decide <hash> --decision pass\|cab`(확인 필요 결정 — 화면의 버튼과 같다. 사람이 듣고 정한다) |
+| 라벨·특징 | `label <hash> amp\|amp_cab\|pedal`(gear_type 대신 쓸 사용자 라벨). `features <hash>`(max_value=1.0 특징 JSON) |
 | 결함 회귀(결함 검사의 검증) | `defects run` |
 | 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, why, defects, golden}]`). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(그 아키타입 서명 항목의 후보 내 백분위 평균). 등급은 에이전트가 판정해 넣는다(6절) |
+| 아키타입 관리 | `archetype list` · `archetype add <이름> <설명>`(사용자가 동의한 뒤에만, 1절) · `archetype edit <이름> <설명>`(설명 수정) |
+| 의미 등급 재료·입력 | `captures [--untagged]` → `tags import <file> [--merge]`(6절) |
 | 소리 서명 | `archetype signature <아키타입> '<JSON>'` — `[{"label": 보이는 이름, "descriptor": 기술값, "prefer": "high"|"low"}]`(통째로 바꾼다, `[]`이면 점수 없음). 새 아키타입은 서명을 달아야 소리 점수가 나온다. 시드 여섯 개는 설계서 §4.3 서명을 갖고 시작한다. 기술값은 2-1절. 서명은 사용자에게 보여 주고 동의를 받은 뒤 넣는다 |
 | 프리셋에 넘길 캡처 정보 | `capture <profile_id>`(JSON: `profile_id`·`file`·`gear`·`output_trim_db`). Gate 0 pass가 아니거나 결함 캡처면 오류다. 5절 |
-| 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 서열 줄의 버튼). 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
+| 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 서열 줄의 버튼), 해제는 `archetype ungolden <아키타입> <hash>`. 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
 | 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8766/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report --out <파일.md>`(기본 경로 없음) |
-| TONE3000 | `t3k search --query … --archetype … --candidates <file>` → **사용자가 터미널에서** `t3k approve --candidates <file>`(목록을 보고 '승인' 입력) → `t3k download --candidates <file>` |
+| TONE3000 | **사용자가 터미널에서** `t3k login`(환경 변수 `T3K_CLIENT_ID`에 Publishable key, 브라우저 로그인) → `t3k search --query … --archetype … --candidates <file>` → **사용자가 터미널에서** `t3k approve --candidates <file>`(목록을 보고 '승인' 입력) → `t3k download --candidates <file>` |
 
 ### 2-1. 소리 기술값(서명에 쓸 수 있는 이름)
 
@@ -51,6 +55,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 
 - `recommend`의 `rows`가 비어 있으면 그 아키타입 태그가 붙은 캡처가 라이브러리에 없다. 추천을 지어내지 말고 태그가 필요하다고 그대로 전한다(`tags import`). 골든이 없어도 추천은 나온다.
 - 골든 지정·Gate 0 확인 필요 결정은 **사람이 듣고** 한다. 에이전트가 대신 답하지 않는다.
+- `gate0 calibrate`·`gate0 score`는 사용자가 정한 뒤에만 실행한다. 채점 세트는 한 번만 쓴다.
 - 결함 검사는 엔진이 한다(청취 없음). 측정값이 선 이상인 캡처는 순위와 점수 없이 서열 끝에 나오고 골든으로 지정할 수 없다. 지정이 거부되면 오류에 나온 지표 이름을 그대로 전한다.
 - 다운로드: `t3k approve --candidates <file>`은 사용자가 터미널에서 직접 실행한다. 엔진이 후보 목록을 보여 주고 '승인'을 입력받아야 기록하며, 터미널이 아니면(에이전트·파이프) 거부한다. 에이전트는 명령을 알려 주기만 한다. 승인 없이 `t3k download`를 부르지 않는다(엔진도 막는다). 후보는 아키타입당 최대 20개.
 - 한 화면의 재생은 모두 그 화면에서 고른 DI 클립 하나로 한다.

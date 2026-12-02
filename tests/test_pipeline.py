@@ -150,8 +150,8 @@ def test_list_profiles_reparses_only_the_changed_file(tmp_path, monkeypatch):
     seen = _count_reads(monkeypatch)
     ids = {p.profile_id for p in pipeline.list_profiles(store)}
     assert seen == [target.path.name]
-    assert target.profile_id not in ids
-    assert hashlib.sha256(target.path.read_bytes()).hexdigest() in ids
+    edited = hashlib.sha256(target.path.read_bytes()).hexdigest()
+    assert ids == {e.profile_id for e in entries if e is not target} | {edited}
 
 
 def test_list_profiles_applies_label_changes_without_rereading_other_files(tmp_path, monkeypatch):
@@ -263,7 +263,8 @@ def test_qtech_calibrate_input_is_calibration_half_gate0_pass(tmp_path, monkeypa
         for e in entries
         if e.spec.gear_type == "amp" and e.side == 0 and e.spec.slope not in (CAB_SLOPE, NEAR_SLOPE)
     ]
-    assert names["cal-near"] not in expected and names["cal-cab-like"] not in expected
+    # 캐비넷처럼 보이는 조정용 캡처 둘은 기울기로 빠진다
+    assert [names[n].spec.slope for n in ("cal-near", "cal-cab-like")] == [NEAR_SLOPE, CAB_SLOPE]
     assert sorted(r["asr_db"] for r in seen) == sorted(
         qtech_raw(e.index)["asr_db"] for e in expected
     )
@@ -327,7 +328,7 @@ def test_gate0_judgments_cover_included_labels(tmp_path):
 def test_qtech_scores_recompute_and_only_gate0_pass(tmp_path):
     store, entries = build_library(tmp_path)
     write_gate0_thresholds(store)
-    pipeline.calibrate_qtech(store)
+    written = pipeline.calibrate_qtech(store)
     profiles = pipeline.list_profiles(store)
     s1 = pipeline.qtech_scores(store, profiles)
     j = pipeline.gate0_judgments(store, profiles)
@@ -336,6 +337,7 @@ def test_qtech_scores_recompute_and_only_gate0_pass(tmp_path):
     assert set(s1[first]) == {"0.5", "1.0"}
 
     cal = qtech.load_calibration(store.calibration_dir / "qtech.json")
+    assert cal == written  # 쓴 조정을 그대로 읽는다
     shifted = {k: {"tau": p.tau - 5.0, "s": p.s} for k, p in cal.items()}
     store.write_calibration("qtech", shifted)
     s2 = pipeline.qtech_scores(store, profiles)

@@ -17,7 +17,12 @@ from typing import Any
 
 import numpy as np
 import torch
-from nam.models._from_nam import init_from_nam
+
+# neural-amp-modeler는 0.13.0으로 고정한다(pyproject). `.nam` dict를 모델로 만드는 함수는
+# `nam.models.init_from_nam`뿐인데 Linear·WaveNet·LSTM만 받는다 — A2(SlimmableContainer)는
+# 서브모델마다 WaveNet dict를 따로 넘긴다(`load_submodel`). 이 우회와 출력은 0.13.0에서만
+# 확인했다(로컬 428개 × 서브모델 2개 로드·추론). 버전을 올리면 그 확인부터 다시 한다.
+from nam.models import init_from_nam
 
 from nam_map.models import Admission, AdmissionStatus
 from nam_map.nam_file import NamFile, read_nam

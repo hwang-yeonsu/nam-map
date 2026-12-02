@@ -9,7 +9,7 @@ s_k = 2·ln3 / max(IQR, IQR_FLOOR[k]). 사분위가 대칭이면 σ(p25)=0.75, �
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -115,12 +115,8 @@ def calibrate(rows: Sequence[Mapping[str, float]]) -> Calibration:
     return {k: fit_sigmoid([r[k] for r in rows], IQR_FLOOR[k]) for k in METRICS}
 
 
-def save_calibration(cal: Calibration, path: Path) -> None:
-    Path(path).write_text(json.dumps({k: asdict(cal[k]) for k in METRICS}, indent=2))
-
-
 def load_calibration(path: Path) -> Calibration:
-    data = json.loads(Path(path).read_text())
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
     if set(data) != set(METRICS):
         raise ValueError(f"{path}: 지표 집합 불일치 {sorted(data)}")
     cal = {k: SigmoidParams(float(data[k]["tau"]), float(data[k]["s"])) for k in METRICS}

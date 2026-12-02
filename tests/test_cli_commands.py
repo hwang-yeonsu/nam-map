@@ -5,7 +5,9 @@ import io
 import json
 import re
 import sys
+from unittest.mock import create_autospec
 
+import httpx
 import numpy as np
 import pytest
 import soundfile as sf
@@ -382,3 +384,48 @@ def test_t3k_approve_shows_the_archetype_with_control_characters_escaped(
     monkeypatch.setattr(sys, "stdin", _Terminal("아니\n"))
     _, _, err = _run(capsys, [*root, "t3k", "approve", "--candidates", str(cand)])
     assert json.dumps(archetype, ensure_ascii=False) in err
+
+
+@pytest.mark.parametrize("action", ["login", "search", "download"])
+def test_t3k_network_actions_need_the_client_id(capsys, tmp_path, monkeypatch, action):
+    monkeypatch.delenv(cli.T3K_CLIENT_ENV, raising=False)
+    code, out, err = _run(capsys, ["--root", str(tmp_path / "local"), "t3k", action])
+    assert (code, out, cli.T3K_CLIENT_ENV in err) == (1, "", True)
+
+
+def test_t3k_login_runs_the_browser_login_with_the_client_id(capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    login = create_autospec(t3k.login)
+    monkeypatch.setattr(t3k, "login", login)
+    code, out, _ = _run(capsys, ["--root", str(tmp_path / "local"), "t3k", "login"])
+    http, client_id = login.call_args.args
+    assert (code, type(http), client_id) == (0, httpx.Client, "cid")
+    assert json.loads(out) == {"token": str(t3k.DEFAULT_TOKEN_PATH)}
+
+
+def test_t3k_search_writes_and_prints_the_candidates(capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    search = create_autospec(t3k.search, return_value=[11, 12])
+    monkeypatch.setattr(t3k, "search", search)
+    cand = tmp_path / "new" / "candidates.json"  # 없는 폴더도 만든다
+    argv = ["--root", str(tmp_path / "local"), "t3k", "search", "--query", "plexi"]
+    argv += ["--gear", "amp-cab", "--archetype", "Plexi", "--candidates", str(cand)]
+    code, out, _ = _run(capsys, argv)
+    want = t3k.make_candidates("Plexi", [11, 12], "search")
+    client, query, gear = search.call_args.args
+    assert (code, type(client), query, gear) == (0, t3k.T3kClient, "plexi", "amp-cab")
+    assert t3k.Candidates.model_validate_json(cand.read_text()) == want
+    assert json.loads(out) == want.model_dump(mode="json")
+
+
+def test_t3k_download_reads_the_approvals_in_the_state_dir(capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    download = create_autospec(t3k.download, return_value=[])
+    monkeypatch.setattr(t3k, "download", download)
+    store = Store(tmp_path / "local")
+    cand = tmp_path / "candidates.json"
+    argv = ["--root", str(store.root), "t3k", "download", "--candidates", str(cand)]
+    code, out, _ = _run(capsys, argv)
+    client, cand_arg, approvals = download.call_args.args
+    assert (code, json.loads(out), type(client)) == (0, [], t3k.T3kClient)
+    assert (cand_arg, approvals) == (cand, store.state_dir / "approvals.json")

@@ -110,16 +110,6 @@ def test_calibrate_rejects_missing_metric_and_empty():
         qtech.calibrate([{k: 0.0 for k in qtech.METRICS if k != "asr_db"}])
 
 
-def test_calibration_json_roundtrip(tmp_path):
-    cal = qtech.calibrate([_raw(asr_db=float(i)) for i in range(5)])
-    path = tmp_path / "qtech.json"
-    qtech.save_calibration(cal, path)
-    loaded = json.loads(path.read_text())
-    assert set(loaded) == set(qtech.METRICS)
-    assert loaded["asr_db"] == {"tau": cal["asr_db"].tau, "s": cal["asr_db"].s}
-    assert qtech.load_calibration(path) == cal
-
-
 def test_load_calibration_rejects_bad_file(tmp_path):
     path = tmp_path / "bad.json"
     path.write_text(json.dumps({"asr_db": {"tau": 0.0, "s": 1.0}}))

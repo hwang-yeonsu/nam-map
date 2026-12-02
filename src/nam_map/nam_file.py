@@ -103,7 +103,8 @@ def read_nam(path: Path, root: Path, labels: Mapping[str, str] | None = None) ->
     def done(admission: Admission) -> NamFile:
         return NamFile(path, pid, admission, group_key, fallback, metadata, submodels)
 
-    # 사용자 라벨(labels.json)은 gear_type보다 우선한다(Gate 0 확인 결정도 여기로 들어온다)
+    # 사용자 라벨(labels.json)은 gear_type보다 우선한다. Gate 0 확인 결정은 여기가 아니라
+    # listening state의 gate0_decision 기록으로 들어온다(pipeline.gate0_decisions)
     if pid in labels:
         label, reason = labels[pid], f"사용자 라벨={labels[pid]}"
     elif "gear_type" in metadata:
