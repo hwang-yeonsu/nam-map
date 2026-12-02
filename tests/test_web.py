@@ -126,6 +126,25 @@ def test_index_lists_every_profile_with_status(app):
     )
 
 
+def test_index_shows_cab_judged_captures_as_cab(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    decided = _review_ids(store)[0]
+    assert _post(base + "/gate0/decide", {"profile_id": decided, "decision": "cab"})[0] == 200
+    profiles = pipeline.list_profiles(store)
+    judg = pipeline.gate0_judgments(store, profiles)
+    names = {f"{p.path.parent.name}/{p.path.name}": p.profile_id for p in profiles}
+    rows = re.findall(
+        r'<tr data-status="([^"]*)"><td>([^<]*?) ?(?:<small[^>]*>[^<]*</small>)?</td>'
+        r"<td>([^<]*)</td>",
+        _get(base + "/")[2].decode(),
+    )
+    assert len(rows) == len(profiles)
+    shown = sorted(names[name] for attr, name, cell in rows if (attr, cell) == ("cab", "cab"))
+    assert shown == sorted(pid for pid, d in judg.items() if d.verdict == "cab")
+    assert decided in shown
+
+
 def test_index_shows_why_a_defect_capture_is_left_out(app):
     store, entries, base, _ = app
     bad = _ids(store)[0]
@@ -1294,3 +1313,91 @@ def test_pages_work_with_leftovers_of_the_retired_recommendation_and_leave_them_
         {"kind": "gate0_decision", "profile_id": pid, "decision": "pass", "ir_sha256": sha},
     ]
     assert {path: path.read_bytes() for path in files} == files
+
+
+PEAK_NOTE = r"피크 때문에 ([0-9.]+) dB 작게 들림"
+
+
+def _sparse(model, x):
+    """실제 run과 같은 계약(같은 길이 float32). 띄엄띄엄한 펄스라 −18 LUFS 맞춤에서 넘친다."""
+    y = np.zeros_like(x)
+    y[::24000] = 0.5
+    return y
+
+
+def test_rows_say_how_much_an_already_rendered_sound_was_turned_down(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    paths = {p.profile_id: p.path for p in pipeline.list_profiles(store)}
+    review, usable = _review_ids(store), _ids(store)
+    monkeypatch.setattr(runner, "run", _sparse)
+    turned_down = {
+        pid: render.render(paths[pid], 1.0, store, profile_id=pid).peak_reduction_db
+        for pid in (review[0], usable[0])
+    }
+    monkeypatch.setattr(runner, "run", lambda model, x: x)  # DI 그대로 — 피크가 넘치지 않는다
+    for pid in (review[1], usable[1]):  # 깎이지 않은 렌더에는 표시가 없다
+        assert render.render(paths[pid], 1.0, store, profile_id=pid).peak_reduction_db == 0.0
+    renders = sorted((store.root / render.RENDER_DIR).iterdir())
+    for url, shown in (("/gate0", review), ("/archetypes?all=1", usable)):
+        rows = re.findall(
+            r'<li><span class="desc">(.*?)</span> <audio [^>]*src="/audio/([0-9a-f]{64})',
+            _get(base + url)[2].decode(),
+        )
+        assert sorted(pid for _, pid in rows) == sorted(shown)
+        notes = {pid: m[1] for desc, pid in rows if (m := re.search(PEAK_NOTE, desc))}
+        assert notes == {pid: f"{db:.1f}" for pid, db in turned_down.items() if pid in shown}
+    # 페이지는 렌더하지 않고 재생 기록도 남기지 않는다
+    assert sorted((store.root / render.RENDER_DIR).iterdir()) == renders
+    assert store.read_state("listening") is None
+
+
+def test_reference_players_say_how_much_their_render_was_turned_down(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    paths = _write_refs(store)
+    monkeypatch.setattr(runner, "run", _sparse)
+    db = render.render(
+        paths["amp", "a_plexi.nam"], 1.0, store, extra_ir=paths["cab_ir", "a_cab.wav"]
+    ).peak_reduction_db
+    players = re.findall(
+        r'<span class="play">[^<]*<audio [^>]*src="([^"]*)"></audio>(.*?)</span>',
+        _get(base + "/gate0")[2].decode(),
+    )
+    assert len(players) == 5  # 앰프 전용 2개 × (그대로, 합성) + 풀 리그 1개
+    notes = {
+        html_lib.unescape(src): m[1] for src, after in players if (m := re.search(PEAK_NOTE, after))
+    }
+    clip = render.default_di_name(store)
+    assert notes == {f"/gate0-ref-audio?kind=amp&index=0&cab=1&di={clip}": f"{db:.1f}"}
+
+
+def test_the_peak_mark_follows_the_chosen_clip(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    pid = _ids(store)[0]
+    path = {p.profile_id: p.path for p in pipeline.list_profiles(store)}[pid]
+    monkeypatch.setattr(runner, "run", _sparse)
+    db = render.render(path, 1.0, store, profile_id=pid, clip="riff").peak_reduction_db
+    marks = [
+        re.findall(PEAK_NOTE, _get(f"{base}/archetypes?all=1{q}")[2].decode())
+        for q in ("&di=riff", "")
+    ]
+    assert marks == [[f"{db:.1f}"], []]  # 기본 클립 페이지에는 그 클립의 렌더가 없다
+
+
+@pytest.mark.parametrize("change", ["ir-rewritten", "di-deleted"])
+def test_pages_stay_up_and_say_why_when_a_set_file_changed(app, change):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    if change == "ir-rewritten":
+        sf.write(tmp_path / "ir.wav", np.r_[0.5, np.zeros(99)].astype(np.float32), 48000)
+        why = "sha256 불일치"
+    else:
+        (tmp_path / "di.wav").unlink()
+        why = "di.wav"
+    for url in ("/gate0", "/archetypes?all=1"):
+        status, _, body = _get(base + url)
+        (warn,) = re.findall(r'<p class="note">피크 표시 꺼짐: ([^<]*)</p>', body.decode())
+        assert (status, why in html_lib.unescape(warn)) == (200, True)

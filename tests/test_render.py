@@ -1,5 +1,7 @@
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -15,9 +17,11 @@ from nam_map.render import (
     RENDER_DIR,
     SAMPLE_RATE,
     TARGET_LUFS,
+    cached,
     default_di_name,
     di_clip,
     di_clips,
+    render_inputs,
     set_di,
     set_reference_ir,
 )
@@ -467,3 +471,88 @@ def test_missing_extra_ir_is_an_error(store, ready, profile, tmp_path):
     with pytest.raises(FileNotFoundError):
         render_profile(profile, 1.0, store, extra_ir=tmp_path / "nope.wav")
     assert list((store.root / RENDER_DIR).glob("*.json")) == []
+
+
+class _DiskFull:
+    """임시 파일 쓰기가 앞 절반만 디스크에 닿고 ENOSPC로 끝난다(실제 디스크가 찰 때와 같다)."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+    def write(self, data):
+        self.f.write(bytes(data)[: len(data) // 2])
+        self.f.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_rewrite_cut_off_midway_leaves_the_cached_wav_whole(store, ready, profile, monkeypatch):
+    """같은 키를 다시 렌더하다 쓰기가 끊겨도 최종 경로의 WAV는 온전하다(#3: 동시 렌더 경쟁)."""
+    first = render_profile(profile, 1.0, store)
+    whole = first.path.read_bytes()
+    first.path.with_suffix(".json").unlink()  # 메타가 없으면 캐시 미스 — 동시에 시작한 렌더와 같다
+    real = os.fdopen
+    monkeypatch.setattr(os, "fdopen", lambda fd, mode: _DiskFull(real(fd, mode)))
+    with pytest.raises(OSError, match="No space"):
+        render_profile(profile, 1.0, store)
+    assert first.path.read_bytes() == whole
+    # 임시 파일도 남지 않는다
+    assert [p.name for p in (store.root / RENDER_DIR).iterdir()] == [first.path.name]
+
+
+def test_a_new_render_reaches_the_final_path_only_as_a_whole_file(
+    store, ready, profile, monkeypatch
+):
+    """다시 렌더한 WAV는 다 쓴 임시 파일을 바꿔 넣을 때 한 번에 바뀐다 — 그 전까지는 이전 파일."""
+    first = render_profile(profile, 1.0, store)
+    old = first.path.read_bytes()
+    first.path.with_suffix(".json").unlink()
+    monkeypatch.setattr(runner, "run", lambda model, x: x[::-1].copy())  # 다른 소리, 같은 계약
+    seen, real = [], os.replace
+
+    def spy(src, dst):
+        dst = Path(dst)
+        seen.append((dst, dst.read_bytes() if dst.exists() else None, Path(src).read_bytes()))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    new = render_profile(profile, 1.0, store).path.read_bytes()
+    assert new != old
+    assert [s for s in seen if s[0] == first.path] == [(first.path, old, new)]
+
+
+def test_cached_reads_a_finished_render_without_rendering(store, ready, profile, tmp_path, calls):
+    di, ir = ready
+    cab = _write_wav(tmp_path / "cab.wav", _ir(n=1200, seed=5))
+    pid, di_sha, ir_sha = _sha(profile), _sha(di), _sha(ir)
+    assert cached(store, pid, 1.0, di_sha, ir_sha) is None
+    plain = render_profile(profile, 1.0, store)
+    cabbed = render_profile(profile, 1.0, store, extra_ir=cab)
+    assert calls == {"load_submodel": 2, "run": 2}
+    got = [
+        cached(store, pid, 1.0, di_sha, ir_sha),
+        cached(store, pid, 1, di_sha, ir_sha, _sha(cab)),  # int 1과 1.0은 같은 키
+        cached(store, pid, 0.5, di_sha, ir_sha),
+    ]
+    assert got == [plain, cabbed, None]
+    assert calls == {"load_submodel": 2, "run": 2}
+
+
+def test_render_inputs_are_the_clip_and_ir_sha_or_none_before_both_are_set(store, tmp_path):
+    di = _write_wav(tmp_path / "local" / "di" / "clip.wav", _di())
+    ir = _write_wav(tmp_path / "ir.wav", _ir())
+    riff = _write_wav(tmp_path / "local" / "di" / "riff.wav", 0.5 * _di())
+    assert render_inputs(store, "riff") is None  # 기준 IR 없음
+    set_reference_ir(store, ir)
+    assert render_inputs(store, None) is None  # 기본 클립 없음
+    assert render_inputs(store, "riff") == (_sha(riff), _sha(ir))
+    set_di(store, di)
+    assert render_inputs(store, None) == (_sha(di), _sha(ir))
+    _write_wav(ir, _ir(seed=3))
+    with pytest.raises(ValueError, match="sha256 불일치"):  # 바뀐 파일은 덮지 않는다
+        render_inputs(store, None)

@@ -8,6 +8,7 @@
 """
 
 import hashlib
+import io
 import json
 from math import gcd, isfinite, log10
 from pathlib import Path
@@ -21,7 +22,7 @@ from scipy.signal import fftconvolve, resample_poly
 from nam_map import runner
 from nam_map.models import MaxValue, Sha256
 from nam_map.nam_file import read_nam
-from nam_map.store import Store, write_json_atomic
+from nam_map.store import Store, write_bytes_atomic, write_json_atomic
 
 SAMPLE_RATE = 48000
 TARGET_LUFS = -18.0
@@ -147,6 +148,46 @@ def di_clip(store: Store, name: str | None = None) -> tuple[Path, str]:
     return clips[name], _sha256(clips[name])
 
 
+def _cache_key(
+    profile_id: str, max_value: float, di_sha: str, ir_sha: str, extra_sha: str | None
+) -> str:
+    parts = [profile_id, float(max_value), di_sha, ir_sha]
+    parts += [] if extra_sha is None else [extra_sha]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def _read_record(meta: Path, wav: Path) -> RenderRecord:
+    # 기록된 path는 처음 렌더한 루트 기준(상대 경로일 수 있다) — 지금 루트의 경로로 돌려준다
+    record = RenderRecord.model_validate_json(meta.read_text(encoding="utf-8"))
+    return record.model_copy(update={"path": wav})
+
+
+def render_inputs(store: Store, clip: str | None) -> tuple[str, str] | None:
+    """렌더에 들어갈 (DI sha256, 기준 IR sha256). 기준 IR이나 클립이 아직 없으면 None.
+
+    `clip`이 None이면 기본 클립이다. 설정 뒤 파일이 바뀌었으면 `render`처럼 에러다.
+    """
+    if clip is None and default_di_name(store) is None:
+        return None
+    if _IR_KEY not in (store.read_state("config") or {}):
+        return None
+    return di_clip(store, clip)[1], reference_ir(store)[1]
+
+
+def cached(
+    store: Store,
+    profile_id: str,
+    max_value: float,
+    di_sha: str,
+    ir_sha: str,
+    extra_sha: str | None = None,
+) -> RenderRecord | None:
+    """이미 끝난 렌더의 기록. 없으면 None — 렌더하지 않는다(화면이 피크 축소를 보일 때 쓴다)."""
+    key = _cache_key(profile_id, max_value, di_sha, ir_sha, extra_sha)
+    meta = store.root / RENDER_DIR / f"{key}.json"
+    return _read_record(meta, meta.with_suffix(".wav")) if meta.exists() else None
+
+
 def render(
     profile_path: Path,
     max_value: float,
@@ -168,13 +209,11 @@ def render(
     if profile_id is None:
         nf = read_nam(profile_path, profile_path.parent)
         profile_id = nf.profile_id
-    parts = [profile_id, max_value, di_sha, ir_sha] + ([] if extra_sha is None else [extra_sha])
-    key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+    key = _cache_key(profile_id, max_value, di_sha, ir_sha, extra_sha)
     out_dir = store.root / RENDER_DIR
     wav, meta = out_dir / f"{key}.wav", out_dir / f"{key}.json"
     if meta.exists() and wav.exists():
-        # 기록된 path는 처음 렌더한 루트 기준(상대 경로일 수 있다) — 지금 루트의 경로로 돌려준다
-        return RenderRecord.model_validate_json(meta.read_text()).model_copy(update={"path": wav})
+        return _read_record(meta, wav)
 
     if nf is None:
         nf = read_nam(profile_path, profile_path.parent)
@@ -208,8 +247,10 @@ def render(
         y /= peak
         reduction = 20 * log10(peak)
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    sf.write(wav, y, SAMPLE_RATE, subtype="FLOAT")
+    # 같은 키를 동시에 렌더해도 다른 요청이 반쯤 쓴 WAV를 읽지 않게 통째로 바꾼다
+    buf = io.BytesIO()
+    sf.write(buf, y, SAMPLE_RATE, subtype="FLOAT", format="WAV")
+    write_bytes_atomic(wav, buf.getvalue())
     record = RenderRecord(
         profile_id=nf.profile_id,
         max_value=max_value,
