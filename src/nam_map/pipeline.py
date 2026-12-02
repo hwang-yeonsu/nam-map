@@ -340,7 +340,7 @@ def _signal_judgments(store: Store, profiles: Sequence[Profile]) -> dict[str, ga
     }
 
 
-def gate0_decisions(store: Store) -> dict[str, gate0.Verdict]:
+def gate0_decisions(store: Store) -> dict[str, str]:
     """사용자 청취 결정(마지막 것): profile_id → "pass" | "cab"."""
     return {
         r["profile_id"]: r["decision"]
@@ -371,7 +371,8 @@ def gate0_judgments(store: Store, profiles: Sequence[Profile]) -> dict[str, gate
     j = _signal_judgments(store, profiles)
     for pid, d in gate0_decisions(store).items():
         if pid in j and j[pid].verdict == "needs_review":
-            j[pid] = gate0.Gate0Decision(d, j[pid].measurement)
+            # 검증 없이 listening.json에서 읽은 값: decide_gate0만 pass|cab을 쓴다
+            j[pid] = gate0.Gate0Decision(cast(gate0.Verdict, d), j[pid].measurement)
     return j
 
 

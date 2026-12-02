@@ -75,7 +75,7 @@ def test_harmonics_db_of_known_partials():
 def test_harmonics_db_rejects_silence_and_bad_length():
     with pytest.raises(ValueError, match="H1"):
         features.harmonics_db(np.zeros(FS), st.FEATURE_SINE_HZ)
-    with pytest.raises(ValueError, match="창 길이 47999"):
+    with pytest.raises(ValueError, match=f"창 길이 {FS - 1}"):
         features.harmonics_db(np.ones(FS - 1), st.FEATURE_SINE_HZ)
     with pytest.raises(ValueError, match="harmonics window: 길이 0"):
         features.harmonics_db(np.array([]), st.FEATURE_SINE_HZ)

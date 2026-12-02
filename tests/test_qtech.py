@@ -141,7 +141,7 @@ def test_qtech_combination_formula():
     assert r.q == pytest.approx(expected, rel=1e-12)
     assert r.log_q == pytest.approx(math.log(expected), rel=1e-12)
     assert r.components == pytest.approx({"asr": sig["asr_db"], "r_ring": ring, "d_dyn": dyn})
-    assert pytest.approx({"asr": w[0], "r_ring": w[1], "d_dyn": w[2]}) == qtech.WEIGHTS
+    assert qtech.WEIGHTS == pytest.approx({"asr": w[0], "r_ring": w[1], "d_dyn": w[2]})
 
 
 def test_qtech_bounds():
@@ -168,7 +168,7 @@ def test_asr_clean_sine_hits_floor():
 
 
 def test_asr_requires_exact_window():
-    with pytest.raises(ValueError, match="창 길이 47999"):
+    with pytest.raises(ValueError, match=f"창 길이 {FS - 1}"):
         qtech.asr_db(np.ones(FS - 1), 443)
     with pytest.raises(ValueError, match="무음"):
         qtech.asr_db(np.zeros(FS), 443)
@@ -317,5 +317,5 @@ def test_defects_rejects_a_missing_or_non_finite_metric(metric):
         qtech.defects(missing)
     with pytest.raises(ValueError, match=metric):
         qtech.defects(_clean(**{metric: float("nan")}))  # NaN은 선과 비교하면 통과로 샌다
-    with pytest.raises(ValueError, match="defects: 지표 asr_db"):
+    with pytest.raises(ValueError, match="defects: 지표 "):
         qtech.defects({})

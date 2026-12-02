@@ -66,7 +66,7 @@ def _check_pid(profile_id: str) -> None:
 @dataclass(frozen=True)
 class Store:
     root: Path = Path("local")
-    # None이면 __post_init__이 root/state로 채운다(생성 뒤에는 늘 Path).
+    # None도 받는다(cli --state-dir 기본값). __post_init__이 root/state로 채워 생성 뒤엔 늘 Path
     # M7 스모크는 local/smoke/state/
     state_dir: Path = None  # type: ignore[assignment]
 

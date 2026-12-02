@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 from pipeline_fixtures import build_library, by_name, set_qtech_raw, write_gate0_thresholds
+from pydantic import ValidationError
 
 from nam_map import archetypes, qtech, render
 from nam_map.store import Store
@@ -95,8 +96,9 @@ def test_add_duplicate_and_edit_missing_are_errors(store):
         archetypes.add(store, "Clean_Glassy_Funk", "x")
     with pytest.raises(ValueError, match="없는"):
         archetypes.edit(store, "Nope", "x")
-    with pytest.raises(ValueError, match="at least 1 character"):
+    with pytest.raises(ValidationError) as e:
         archetypes.add(store, "", "x")
+    assert [(x["loc"], x["type"]) for x in e.value.errors()] == [(("name",), "string_too_short")]
 
 
 @pytest.fixture

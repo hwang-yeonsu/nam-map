@@ -27,7 +27,7 @@ STRAY = "f" * 64  # 라이브러리에 없는 프로파일
 
 
 def _mask(lo, hi):
-    return (lo <= CENTERS) & (hi >= CENTERS)
+    return (CENTERS >= lo) & (CENTERS <= hi)
 
 
 def _m80_sound(upmid_db: float, palm: float) -> np.ndarray:

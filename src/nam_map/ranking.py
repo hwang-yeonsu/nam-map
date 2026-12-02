@@ -89,7 +89,7 @@ def _power_db(db: np.ndarray) -> float:
 
 
 def _band(shape: np.ndarray, lo: float, hi: float) -> float:
-    return float(shape[(lo <= _CENTERS) & (hi >= _CENTERS)].mean())
+    return float(shape[(_CENTERS >= lo) & (_CENTERS <= hi)].mean())
 
 
 def descriptors(high_dim: Sequence[float]) -> dict[str, float]:

@@ -41,8 +41,9 @@ extend-exclude = [".amplified", ".deep-research", ".dynamic-review", ".cold-test
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "RUF", "SIM", "C4", "PIE", "PT", "RET"]
-# 한국어 문서·주석의 −·×·∏ 같은 기호는 일부러 쓴 글자다
-ignore = ["RUF001", "RUF002", "RUF003"]
+# 한국어 문서·주석의 −·×·∏ 같은 기호는 일부러 쓴 글자다.
+# SIM300은 대문자 이름(계산한 값)을 상수로 보고 비교를 뒤집는다
+ignore = ["RUF001", "RUF002", "RUF003", "SIM300"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
