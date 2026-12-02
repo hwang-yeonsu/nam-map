@@ -377,7 +377,7 @@ def _lead(core_lead: float | None, n_core: int, n_none: int) -> str:
         return '<div class="lead">핵심 없음</div>'
     if core_lead is None:
         return '<div class="lead">핵심 우위 —</div>'
-    warn = ' class="warn"' if core_lead < 50 else ""
+    warn = ' class="warn"' if round(core_lead) < 50 else ""  # 보이는 수로 정한다
     few = " · 핵심 적음" if n_core < 5 else ""
     title = f"핵심 {n_core}개가 태그 없음 {n_none}개보다 오른쪽에 있을 확률"
     return f'<div class="lead" title="{title}">핵심 우위 <b{warn}>{core_lead:.0f}%</b>{few}</div>'

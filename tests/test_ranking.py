@@ -259,8 +259,16 @@ def test_an_empty_signature_clears_the_sound_score(lib):
 
 def test_rank_gives_each_terms_percentile_and_the_score_is_their_mean(lib):
     store, ids = lib
-    x, y, z, bad = ids[:4]
-    sounds = {x: (1.0, -1.0), y: (3.0, 0.0), z: (2.0, -2.0)}  # 어퍼미드 클수록, palm 작을수록 맞다
+    *pids, bad = ids[:7]
+    # 어퍼미드 클수록, palm 작을수록 맞다. 첫 캡처는 백분위 16.7·50 — 반올림한 값의 평균이면
+    # 33.4, 반올림 전 값의 평균이면 33.3이다
+    sounds = dict(
+        zip(
+            pids,
+            [(1.0, -3.0), (2.0, -1.0), (3.0, -2.0), (4.0, -4.0), (5.0, -5.0), (6.0, -6.0)],
+            strict=True,
+        )
+    )
     for pid, sound in sounds.items():
         set_features(store, pid, _m80_sound(*sound))
     set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
@@ -272,8 +280,9 @@ def test_rank_gives_each_terms_percentile_and_the_score_is_their_mean(lib):
         return {p: 100 * (i + 1) / len(order) for i, p in enumerate(order)}
 
     upmid, palm = pct(lambda p: sounds[p][0]), pct(lambda p: -sounds[p][1])
+    # 항목별 백분위는 반올림하지 않는다(화면이 자릿수를 정한다)
     assert {r.profile_id: r.term_pct for r in out.rows} == {
-        **{p: (round(upmid[p], 1), round(palm[p], 1)) for p in sounds},
+        **{p: pytest.approx((upmid[p], palm[p])) for p in sounds},
         bad: (),  # 결함 캡처는 점수가 없다
     }
     # 점수는 반올림 전 백분위의 평균이다
@@ -281,6 +290,7 @@ def test_rank_gives_each_terms_percentile_and_the_score_is_their_mean(lib):
         **{p: round((upmid[p] + palm[p]) / 2, 1) for p in sounds},
         bad: None,
     }
+    assert (round(upmid[pids[0]], 1), palm[pids[0]]) == (16.7, 50.0)  # 두 평균이 갈리는 캡처
 
 
 def _lead(core, none):

@@ -1140,8 +1140,10 @@ def _strips(html):
 
 
 def _x(values, pid):
-    """띠의 가로 위치: 양 끝 5px을 남기고 최솟값~최댓값을 편다."""
+    """띠의 가로 위치: 양 끝 5px을 남기고 최솟값~최댓값을 편다. 값이 모두 같으면 가운데."""
     lo, hi = min(values.values()), max(values.values())
+    if hi == lo:
+        return STRIP_W / 2
     return round(5 + (STRIP_W - 10) * (values[pid] - lo) / (hi - lo), 1)
 
 
@@ -1156,7 +1158,7 @@ def _want_lead(strip, n_core):
     if strip.core_lead is None:
         return ("핵심 우위 —", False)
     few = " · 핵심 적음" if n_core < 5 else ""
-    return (f"핵심 우위 {strip.core_lead:.0f}%{few}", strip.core_lead < 50)
+    return (f"핵심 우위 {strip.core_lead:.0f}%{few}", round(strip.core_lead) < 50)  # 보이는 수로
 
 
 def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app):
@@ -1214,7 +1216,10 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
         f"약함 {n['약함']}",
         f"태그 없음 {n[None]}",
     ]
-    assert (n["핵심"], ranking.counts(store, _defects(store))[BLUES]) == (6, len(tiers))
+    assert (n["핵심"], ranking.counts(store, _defects(store))[BLUES]) == (
+        tiers.count("핵심") - 1,  # bad
+        len(tiers),
+    )
     strips = _strips(blues)
     assert [(w, h) for w, h, _ in strips] == [(str(STRIP_W), str(STRIP_H))] * len(sp.strips)
     lane = {"핵심": "1", "계열": "2", "약함": "3", None: "0"}
@@ -1250,6 +1255,63 @@ def test_ranking_table_is_left_out_when_every_capture_has_a_defect(app):
     status, _, body = _get(base + BLUES_TAB)
     ((title, blues),) = _group_sections(body.decode())
     assert (status, title, blues.count("<table")) == (200, f"{BLUES} 후보 (1)", 0)
+
+
+@pytest.mark.parametrize(
+    ("lead", "want"),
+    [
+        (49.6, ("핵심 우위 50%", False)),
+        (49.4, ("핵심 우위 49%", True)),
+        (50.0, ("핵심 우위 50%", False)),
+    ],
+)
+def test_core_lead_is_orange_only_when_the_shown_number_is_below_50(lead, want):
+    assert _leads(web._lead(lead, 6, 10)) == [want]
+
+
+def test_ranking_table_with_equal_values_and_no_scored_candidates(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    passed = list(_defects(store))
+    for pid in passed:  # 모든 캡처의 소리가 같다
+        set_features(store, pid, _mid_sound(0.0))
+    bad = passed[0]  # 유일한 후보가 결함 캡처 — 점수 있는 행이 없다
+    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    store.write_state("tags", {bad: {"label": "x", "tags": [_tag(BLUES, "핵심")]}})
+    status, _, body = _get(base + BLUES_TAB)
+    ((_, blues),) = _group_sections(body.decode())
+    sp = ranking.spread(store, BLUES, _defects(store))
+    assert status == 200
+    assert re.findall(r'<tr class="g"><td colspan="\d+">([^<]*)</td></tr>', blues) == [
+        "핵심 0",
+        "계열 0",
+        "약함 0",
+    ]
+    assert re.findall(TABLE_ROW, blues, re.S) == []
+    for _, _, svg in _strips(blues):  # 값이 모두 같으면 점은 모두 가운데, 번호 표시는 없다
+        assert re.findall(r'<circle cx="([\d.]+)"[^>]*class="d(\d)"/>', svg) == [
+            (f"{STRIP_W / 2}", "0")
+        ] * len(sp.tiers)
+        assert svg.count('class="pin') == 0
+    assert _leads(blues) == [("핵심 없음", False)] * len(sp.strips)
+
+
+def test_signature_labels_are_escaped_in_the_ranking_table(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    label = "<b>\"mid\" & 'air'</b>"
+    ranking.set_signature(
+        store, BLUES, [{"label": label, "descriptor": "mid750", "prefer": "high"}]
+    )
+    pid = _ids(store)[0]
+    store.write_state("tags", {pid: {"label": "x", "tags": [_tag(BLUES, "핵심")]}})
+    ((_, blues),) = _group_sections(_get(base + BLUES_TAB)[2].decode())
+    escaped = html_lib.escape(label)
+    assert re.findall(r"<th>([^<]*)<br><small>", blues) == [escaped]
+    n = len(ranking.spread(store, BLUES, _defects(store)).tiers)
+    assert re.findall(r'<svg class="strip"[^>]*aria-label="([^"]*)"', blues) == [
+        f"{escaped}: 캡처 {n}개, 오른쪽이 잘 맞음"
+    ]
 
 
 @pytest.mark.parametrize("case", ["no_core", "few_core_low", "all_core"])
