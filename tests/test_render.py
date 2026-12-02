@@ -1,6 +1,7 @@
+import errno
 import hashlib
-import io
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -472,27 +473,57 @@ def test_missing_extra_ir_is_an_error(store, ready, profile, tmp_path):
     assert list((store.root / RENDER_DIR).glob("*.json")) == []
 
 
+class _DiskFull:
+    """임시 파일 쓰기가 앞 절반만 디스크에 닿고 ENOSPC로 끝난다(실제 디스크가 찰 때와 같다)."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+    def write(self, data):
+        self.f.write(bytes(data)[: len(data) // 2])
+        self.f.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
 def test_a_rewrite_cut_off_midway_leaves_the_cached_wav_whole(store, ready, profile, monkeypatch):
     """같은 키를 다시 렌더하다 쓰기가 끊겨도 최종 경로의 WAV는 온전하다(#3: 동시 렌더 경쟁)."""
     first = render_profile(profile, 1.0, store)
     whole = first.path.read_bytes()
     first.path.with_suffix(".json").unlink()  # 메타가 없으면 캐시 미스 — 동시에 시작한 렌더와 같다
-    real = sf.write
-
-    def cut_off(file, data, *a, **kw):  # 실제 write가 만든 바이트의 앞 절반만 쓰고 디스크가 찬다
-        buf = io.BytesIO()
-        real(buf, data, *a, **{**kw, "format": "WAV"})
-        head = buf.getvalue()[: len(buf.getvalue()) // 2]
-        if isinstance(file, str | Path):
-            Path(file).write_bytes(head)
-        else:
-            file.write(head)
-        raise OSError("No space left on device")
-
-    monkeypatch.setattr(sf, "write", cut_off)
+    real = os.fdopen
+    monkeypatch.setattr(os, "fdopen", lambda fd, mode: _DiskFull(real(fd, mode)))
     with pytest.raises(OSError, match="No space"):
         render_profile(profile, 1.0, store)
     assert first.path.read_bytes() == whole
+    # 임시 파일도 남지 않는다
+    assert [p.name for p in (store.root / RENDER_DIR).iterdir()] == [first.path.name]
+
+
+def test_a_new_render_reaches_the_final_path_only_as_a_whole_file(
+    store, ready, profile, monkeypatch
+):
+    """다시 렌더한 WAV는 다 쓴 임시 파일을 바꿔 넣을 때 한 번에 바뀐다 — 그 전까지는 이전 파일."""
+    first = render_profile(profile, 1.0, store)
+    old = first.path.read_bytes()
+    first.path.with_suffix(".json").unlink()
+    monkeypatch.setattr(runner, "run", lambda model, x: x[::-1].copy())  # 다른 소리, 같은 계약
+    seen, real = [], os.replace
+
+    def spy(src, dst):
+        dst = Path(dst)
+        seen.append((dst, dst.read_bytes() if dst.exists() else None, Path(src).read_bytes()))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    new = render_profile(profile, 1.0, store).path.read_bytes()
+    assert new != old
+    assert [s for s in seen if s[0] == first.path] == [(first.path, old, new)]
 
 
 def test_cached_reads_a_finished_render_without_rendering(store, ready, profile, tmp_path, calls):

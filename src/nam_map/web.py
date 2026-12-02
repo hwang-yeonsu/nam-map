@@ -41,6 +41,7 @@ REF_DIR = "gate0_reference"
 # 하위 폴더 → 재생기 이름
 REF_LABELS = {"amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
 REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
+LISTEN_MV = 1.0  # 화면의 재생과 피크 표시가 같은 서브모델을 본다
 IR_NOTE = (
     '<p class="note">이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다.</p>'
     '<p class="note">‘작게 들림’은 한 번 재생한 소리에만 붙는다(새로고침하면 보인다).</p>'
@@ -238,9 +239,18 @@ def _audio(src: str) -> str:
     return f'<audio controls preload="none" src="{_e(src)}"></audio>'
 
 
+def _render_inputs(store: Store, clip: str | None) -> tuple[tuple[str, str] | None, str]:
+    """(피크 표시용 렌더 입력, 경고 HTML). 설정 뒤 IR·DI 파일이 바뀌거나 없어졌으면 표시를 끄고
+    사유를 보인다 — 서열·골든 화면은 소리 없이도 쓸 수 있고, 재생은 같은 사유로 409를 낸다."""
+    try:
+        return render.render_inputs(store, clip), ""
+    except (ValueError, OSError) as e:
+        return None, f'<p class="note">피크 표시 꺼짐: {_e(str(e))}</p>'
+
+
 def _peak(store: Store, inputs: tuple[str, str] | None, pid: str, extra: str | None = None) -> str:
     """이미 렌더한 소리가 피크 때문에 작아졌으면 그 양(HTML). 렌더하지 않는다."""
-    rec = None if inputs is None else render.cached(store, pid, 1.0, *inputs, extra)
+    rec = None if inputs is None else render.cached(store, pid, LISTEN_MV, *inputs, extra)
     if rec is None or round(rec.peak_reduction_db, 1) == 0:
         return ""
     return f' <small class="why">피크 때문에 {rec.peak_reduction_db:.1f} dB 작게 들림</small>'
@@ -259,7 +269,7 @@ def _ref_player(label: str, kind: str, index: int, cab: int, clip: str | None, n
     return f'<span class="play">{_e(label)} {_audio(src)}{note}</span>'
 
 
-def _ref_section(store: Store, clip: str | None) -> str:
+def _ref_section(store: Store, clip: str | None, inputs: tuple[str, str] | None) -> str:
     """/gate0의 기준 예시 구역. 들을 캡처(`amp/`·`amp_cab/`의 `.nam`)가 없으면 빈 문자열.
 
     파일 이름마다 카드 하나를 그린다(같은 이름 = 같은 앰프): 위 칸은 앰프 전용 캡처, 아래 칸은
@@ -269,7 +279,6 @@ def _ref_section(store: Store, clip: str | None) -> str:
     if not any(files.values()):
         return ""
     index = {kind: {p.name: i for i, p in enumerate(paths)} for kind, paths in files.items()}
-    inputs = render.render_inputs(store, clip)
     cab_sha = None if cab_ir is None else hashlib.sha256(cab_ir.read_bytes()).hexdigest()
 
     def cap(kind: str, name: str) -> str:
@@ -400,7 +409,7 @@ class App:
         clip = self._clip(q)
         profiles = pipeline.list_profiles(self.store)
         judg = pipeline.gate0_judgments(self.store, profiles)
-        inputs = render.render_inputs(self.store, clip)
+        inputs, warn = _render_inputs(self.store, clip)
         items = []
         for p in profiles:
             d = judg.get(p.profile_id)
@@ -419,7 +428,7 @@ class App:
                 '<button name="decision" value="cab">캐비넷 포함(cab)</button></form></li>'
             )
         body = (
-            f"{_picker(self.store, clip, {})}{_ref_section(self.store, clip)}"
+            f"{_picker(self.store, clip, {})}{warn}{_ref_section(self.store, clip, inputs)}"
             f'{REVIEW_HELP}<ul class="rows">{"".join(items)}</ul>'
         )
         return _page("Gate 0 확인 필요", body, clip)
@@ -452,7 +461,7 @@ class App:
         # '전체' 탭에서 지정하면 그 탭으로 돌아온다
         back = '<input type="hidden" name="all" value="1">' if show_all else ""
 
-        inputs = render.render_inputs(self.store, clip)
+        inputs, warn = _render_inputs(self.store, clip)
 
         def row(pid: str, text: str, pick: str, why: str = "") -> str:
             """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
@@ -547,7 +556,7 @@ class App:
                 )
             )
         keep = {"all": "1"} if show_all else {"archetype": name} if name else {}
-        return _page("추천·골든", f"{_picker(self.store, clip, keep)}{head}{section}", clip)
+        return _page("추천·골든", f"{_picker(self.store, clip, keep)}{warn}{head}{section}", clip)
 
     def golden(self, form: dict) -> bytes:
         clip = self._clip(form)  # 저장하기 전에 확인한다
@@ -563,7 +572,7 @@ class App:
         by_id = {p.profile_id: p for p in pipeline.list_profiles(self.store)}
         if pid not in by_id:
             raise HttpError(HTTPStatus.NOT_FOUND, f"없는 프로파일: {pid}")
-        rec = render.render(by_id[pid].path, 1.0, self.store, profile_id=pid, clip=clip)
+        rec = render.render(by_id[pid].path, LISTEN_MV, self.store, profile_id=pid, clip=clip)
         data = rec.path.read_bytes()  # 보낼 수 있는 소리만 재생 기록에 남긴다
         listening.append_listening(
             self.store,
@@ -591,7 +600,7 @@ class App:
             if cab_ir is None:
                 raise ValueError(f"합성용 캐비넷 IR이 없다 — {REF_DIR}/cab_ir/에 WAV를 둘 것")
             extra = cab_ir
-        rec = render.render(path, 1.0, self.store, clip=clip, extra_ir=extra)
+        rec = render.render(path, LISTEN_MV, self.store, clip=clip, extra_ir=extra)
         data = rec.path.read_bytes()  # 보낼 수 있는 소리만 재생 기록에 남긴다
         listening.append_listening(
             self.store,

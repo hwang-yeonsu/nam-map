@@ -1370,3 +1370,34 @@ def test_reference_players_say_how_much_their_render_was_turned_down(app, monkey
     }
     clip = render.default_di_name(store)
     assert notes == {f"/gate0-ref-audio?kind=amp&index=0&cab=1&di={clip}": f"{db:.1f}"}
+
+
+def test_the_peak_mark_follows_the_chosen_clip(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    pid = _ids(store)[0]
+    path = {p.profile_id: p.path for p in pipeline.list_profiles(store)}[pid]
+    monkeypatch.setattr(runner, "run", _sparse)
+    db = render.render(path, 1.0, store, profile_id=pid, clip="riff").peak_reduction_db
+    marks = [
+        re.findall(PEAK_NOTE, _get(f"{base}/archetypes?all=1{q}")[2].decode())
+        for q in ("&di=riff", "")
+    ]
+    assert marks == [[f"{db:.1f}"], []]  # 기본 클립 페이지에는 그 클립의 렌더가 없다
+
+
+@pytest.mark.parametrize("change", ["ir-rewritten", "di-deleted"])
+def test_pages_stay_up_and_say_why_when_a_set_file_changed(app, change):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    if change == "ir-rewritten":
+        sf.write(tmp_path / "ir.wav", np.r_[0.5, np.zeros(99)].astype(np.float32), 48000)
+        why = "sha256 불일치"
+    else:
+        (tmp_path / "di.wav").unlink()
+        why = "di.wav"
+    for url in ("/gate0", "/archetypes?all=1"):
+        status, _, body = _get(base + url)
+        (warn,) = re.findall(r'<p class="note">피크 표시 꺼짐: ([^<]*)</p>', body.decode())
+        assert (status, why in html_lib.unescape(warn)) == (200, True)
