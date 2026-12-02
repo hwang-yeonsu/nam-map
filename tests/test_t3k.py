@@ -142,7 +142,9 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _browser(reply: dict[str, str]) -> tuple[Callable[[str], None], list[dict[str, list[str]]]]:
+def _browser(
+    reply: dict[str, str], send_state: bool = True
+) -> tuple[Callable[[str], None], list[dict[str, list[str]]]]:
     """가짜 브라우저: 인가 주소를 받으면 그 redirect_uri로 돌아온다. 쿼리 = 받은 state + `reply`."""
     seen: list[dict[str, list[str]]] = []
 
@@ -150,7 +152,8 @@ def _browser(reply: dict[str, str]) -> tuple[Callable[[str], None], list[dict[st
         q = parse_qs(urlsplit(url).query)
         seen.append(q)
         cb = urlsplit(q["redirect_uri"][0])
-        path = f"{cb.path}?{urlencode({'state': q['state'][0], **reply})}"
+        state = {"state": q["state"][0]} if send_state else {}
+        path = f"{cb.path}?{urlencode({**state, **reply})}"
 
         def visit() -> None:
             conn = http.client.HTTPConnection(cb.hostname, cb.port)
@@ -163,13 +166,33 @@ def _browser(reply: dict[str, str]) -> tuple[Callable[[str], None], list[dict[st
     return open_browser, seen
 
 
+def _within(fn: Callable[[], t3k.Token], seconds: float = 10.0) -> t3k.Token:
+    """`login`은 콜백을 시간 제한 없이 기다린다 — 테스트가 멈추지 않고 실패하게 따로 돌린다."""
+    out: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            out["value"] = fn()
+        except Exception as e:
+            out["error"] = e
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        pytest.fail(f"login이 {seconds}s 안에 끝나지 않았다")
+    if "error" in out:
+        raise out["error"]  # type: ignore[misc]
+    return out["value"]  # type: ignore[return-value]
+
+
 def test_login_trades_the_callback_code_for_a_saved_token(tmp_path: Path) -> None:
     recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
     http = httpx.Client(transport=httpx.MockTransport(recorder))
     port, path = _free_port(), tmp_path / "secrets" / "t3k_token.json"
     browser, seen = _browser({"code": "the-code"})
 
-    token = t3k.login(http, "cid", path, port=port, open_browser=browser)
+    token = _within(lambda: t3k.login(http, "cid", path, port=port, open_browser=browser))
 
     (auth,) = seen
     redirect = f"http://127.0.0.1:{port}/callback"
@@ -189,20 +212,21 @@ def test_login_trades_the_callback_code_for_a_saved_token(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    ("reply", "message"),
+    ("reply", "send_state", "message"),
     [
-        ({"state": "forged", "code": "the-code"}, "state 불일치"),
-        ({"error": "access_denied"}, "인가 거부: access_denied"),
+        ({"state": "forged", "code": "the-code"}, True, "state 불일치"),
+        ({"code": "the-code"}, False, "state 불일치"),  # state 없는 콜백(로그인 CSRF)
+        ({"error": "access_denied"}, True, "인가 거부: access_denied"),
     ],
-    ids=["forged-state", "denied"],
+    ids=["forged-state", "no-state", "denied"],
 )
-def test_login_refuses_a_forged_or_denied_callback(tmp_path: Path, reply, message) -> None:
+def test_login_refuses_a_forged_or_denied_callback(tmp_path: Path, reply, send_state, message):
     recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
     http = httpx.Client(transport=httpx.MockTransport(recorder))
     path = tmp_path / "secrets" / "t3k_token.json"
-    browser, _ = _browser(reply)
+    browser, _ = _browser(reply, send_state)
     with pytest.raises(t3k.AuthError, match=message):
-        t3k.login(http, "cid", path, port=_free_port(), open_browser=browser)
+        _within(lambda: t3k.login(http, "cid", path, port=_free_port(), open_browser=browser))
     assert (len(recorder.requests), path.exists()) == (0, False)  # 토큰 요청도, 파일도 없다
 
 

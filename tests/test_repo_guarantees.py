@@ -1,6 +1,7 @@
 """저장소가 지키는 약속: 엔진은 TONE3000 밖으로 나가지 않는다(LLM 호출 없음), 스킬이 모든 명령을
 알려 준다, 받은 모델·IR·비밀은 커밋되지 않는다."""
 
+import ast
 import re
 import subprocess
 from argparse import _SubParsersAction
@@ -14,7 +15,8 @@ from nam_map import cli
 ROOT = Path(__file__).resolve().parents[1]
 SRC = Path(nam_map.__file__).parent
 SKILL = ROOT / ".claude" / "skills" / "nam-map" / "SKILL.md"
-NETWORK_MODULES = {"httpx", "requests", "urllib.request", "http.client", "socket", "aiohttp"}
+# 네트워크로 나갈 수 있는 모듈. LLM SDK(anthropic·openai …)는 test_imports의 허용 목록이 막는다
+NETWORK = ("httpx", "requests", "aiohttp", "urllib.request", "http.client", "socket", "ssl")
 
 
 def _sources() -> dict[str, str]:
@@ -26,13 +28,31 @@ def test_the_only_hosts_in_the_engine_are_tone3000_and_loopback():
     assert hosts == {"www.tone3000.com", "127.0.0.1"}
 
 
+def _imports(text: str) -> set[str]:
+    """모듈이 import하는 이름 전부. `from a import b`는 `a`와 `a.b` 둘 다(b가 모듈일 수 있다)."""
+    out = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            out |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            out |= {node.module} | {f"{node.module}.{a.name}" for a in node.names}
+    return out
+
+
+def _is_network(name: str) -> bool:
+    return any(name == m or name.startswith(f"{m}.") for m in NETWORK)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["import httpx", "import os, httpx", "from urllib import request", "from http import client"],
+)
+def test_the_network_import_check_sees_every_spelling(line):
+    assert any(map(_is_network, _imports(line)))
+
+
 def test_only_the_tone3000_client_and_its_command_import_a_network_client():
-    users = {
-        name
-        for name, text in _sources().items()
-        for mod in NETWORK_MODULES
-        if re.search(rf"^\s*(import {re.escape(mod)}\b|from {re.escape(mod)} import)", text, re.M)
-    }
+    users = {name for name, text in _sources().items() if any(map(_is_network, _imports(text)))}
     assert users == {"cli", "t3k"}
 
 
@@ -61,7 +81,9 @@ def test_the_skill_names_the_tone3000_client_id_variable():
 
 
 def _git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+    """저장소의 규칙만 본다 — 사용자 전역 ignore(~/.config/git/ignore)는 끈다."""
+    cmd = ["git", "-C", str(ROOT), "-c", "core.excludesFile=/dev/null", *args]
+    return subprocess.run(cmd, capture_output=True, text=True)
 
 
 @pytest.mark.parametrize(
@@ -80,4 +102,5 @@ def test_models_irs_local_data_and_secrets_are_ignored(path):
 
 
 def test_no_tracked_file_matches_an_ignore_rule():
-    assert _git("ls-files", "--cached", "--ignored", "--exclude-standard").stdout == ""
+    r = _git("ls-files", "--cached", "--ignored", "--exclude-standard")
+    assert (r.returncode, r.stdout) == (0, "")

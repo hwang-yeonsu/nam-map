@@ -26,7 +26,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 | 목적 | 명령 |
 |---|---|
 | 라이브러리 평가(증분) | `uv run nam-map evaluate local/t3k/neural-models-t3k` |
-| 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate`. 둘 다 사용자가 정한 뒤에만 실행한다(3절) |
+| 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate`. `gate0 calibrate`는 사용자가 정한 뒤에만 실행한다(3절) |
 | Gate 0 채점·결정 | `gate0 score`(채점 세트 1회 채점 — 사용자가 정한 뒤에만, 한 번만). `gate0 decide <hash> --decision pass\|cab`(확인 필요 결정 — 화면의 버튼과 같다. 사람이 듣고 정한다) |
 | 라벨·특징 | `label <hash> amp\|amp_cab\|pedal`(gear_type 대신 쓸 사용자 라벨). `features <hash>`(max_value=1.0 특징 JSON) |
 | 결함 회귀(결함 검사의 검증) | `defects run` |
@@ -38,7 +38,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 | 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 서열 줄의 버튼), 해제는 `archetype ungolden <아키타입> <hash>`. 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
 | 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8766/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report --out <파일.md>`(기본 경로 없음) |
-| TONE3000 | **사용자가 터미널에서** `t3k login`(환경 변수 `T3K_CLIENT_ID`에 Publishable key, 브라우저 로그인) → `t3k search --query … --archetype … --candidates <file>` → **사용자가 터미널에서** `t3k approve --candidates <file>`(목록을 보고 '승인' 입력) → `t3k download --candidates <file>` |
+| TONE3000 | `login`·`search`·`download`는 환경 변수 `T3K_CLIENT_ID`(Publishable key)가 필요하다. **사용자가 터미널에서** `t3k login`(브라우저 로그인) → `t3k search --query … --archetype … --candidates <file>` → **사용자가 터미널에서** `t3k approve --candidates <file>`(목록을 보고 '승인' 입력) → `t3k download --candidates <file>` |
 
 ### 2-1. 소리 기술값(서명에 쓸 수 있는 이름)
 
