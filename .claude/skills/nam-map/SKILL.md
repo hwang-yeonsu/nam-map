@@ -30,7 +30,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 | Gate 0 채점·결정 | `gate0 score`(채점 세트 1회 채점 — 사용자가 정한 뒤에만, 한 번만). `gate0 decide <hash> --decision pass\|cab`(확인 필요 결정 — 화면의 버튼과 같다. 사람이 듣고 정한다) |
 | 라벨·특징 | `label <hash> amp\|amp_cab\|pedal`(gear_type 대신 쓸 사용자 라벨). `features <hash>`(max_value=1.0 특징 JSON) |
 | 결함 회귀(결함 검사의 검증) | `defects run` |
-| 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, why, defects, golden}]`). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(그 아키타입 서명 항목의 후보 내 백분위 평균). 등급은 에이전트가 판정해 넣는다(6절) |
+| 추천(요구사항 기준 서열) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, term_pct, why, defects, golden}]`, `term_pct` = `terms` 순서의 항목별 백분위). 화면은 `/archetypes`의 아키타입 탭. 서열 = 의미 등급(핵심 > 계열 > 약함) → 소리 점수(그 아키타입 서명 항목의 후보 내 백분위 평균). 등급은 에이전트가 판정해 넣는다(6절) |
 | 아키타입 관리 | `archetype list` · `archetype add <이름> <설명>`(사용자가 동의한 뒤에만, 1절) · `archetype edit <이름> <설명>`(설명 수정) |
 | 의미 등급 재료·입력 | `captures [--untagged]` → `tags import <file> [--merge]`(6절) |
 | 소리 서명 | `archetype signature <아키타입> '<JSON>'` — `[{"label": 보이는 이름, "descriptor": 기술값, "prefer": "high"|"low"}]`(통째로 바꾼다, `[]`이면 점수 없음). 새 아키타입은 서명을 달아야 소리 점수가 나온다. 시드 여섯 개는 설계서 §4.3 서명을 갖고 시작한다(Funk air·Plexi drive_slope·Djent palm_low는 2026-12-02 실측 방향으로 뒤집었다). 기술값은 2-1절. 서명은 사용자에게 보여 주고 동의를 받은 뒤 넣는다 |

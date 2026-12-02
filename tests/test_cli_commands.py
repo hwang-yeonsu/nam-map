@@ -69,6 +69,7 @@ def test_recommend_prints_the_requirement_ranking_as_json(lib, capsys):
             "label": r.label,
             "tier": r.tier,
             "fit": r.fit,
+            "term_pct": list(r.term_pct),
             "why": r.why,
             "defects": list(r.defects),
             "golden": r.golden,

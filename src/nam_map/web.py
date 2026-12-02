@@ -142,9 +142,11 @@ GUIDE_TERMS = (
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
     ":root{color-scheme:light dark;--bg:#f7f7f8;--fg:#1d1f23;--muted:#5c6470;--line:#d3d7dd;"
-    "--card:#fff;--alt:#eceef2;--accent:#1a5fb4;--on-accent:#fff}"
+    "--card:#fff;--alt:#eceef2;--accent:#1a5fb4;--on-accent:#fff;"
+    "--t1:#1a5fb4;--t2:#26a269;--t3:#9141ac;--warn:#c64600}"
     "@media (prefers-color-scheme:dark){:root{--bg:#17191c;--fg:#e4e6ea;--muted:#a3abb6;"
-    "--line:#3b4047;--card:#1f2226;--alt:#282c32;--accent:#8ab4f8;--on-accent:#111}}"
+    "--line:#3b4047;--card:#1f2226;--alt:#282c32;--accent:#8ab4f8;--on-accent:#111;"
+    "--t1:#8ab4f8;--t2:#57e389;--t3:#dc8add;--warn:#ffa348}}"
     "body{font-family:system-ui,-apple-system,'Segoe UI','Noto Sans KR','Malgun Gothic',"
     "sans-serif;line-height:1.6;max-width:960px;margin:0 auto;padding:16px 20px 48px;"
     "background:var(--bg);color:var(--fg)}"
@@ -190,6 +192,23 @@ _STYLE = (
     "dt{font-weight:600}dd{margin:0}"
     ".steps{padding-left:1.5em}.steps li{margin:14px 0}.status{color:var(--accent)}"
     ".why{color:var(--muted)}"
+    # 서열 표: 전역 줄무늬·줄바꿈 금지를 이 표에서만 푼다(칸 색은 인라인 style)
+    ".rank th{white-space:normal;vertical-align:bottom;font-weight:400;background:none}"
+    ".rank th,.rank td{padding:4px 6px}.rank tr td{background:none}"
+    ".rank td.c{text-align:center;font-variant-numeric:tabular-nums}"
+    ".rank tr.g td{color:var(--muted);font-size:.85rem;padding-top:10px}"
+    ".rank tr[data-pid]{cursor:pointer}.rank tr.on td{font-weight:600}"
+    ".rank button{padding:0 6px;min-width:2.4em}.rank svg.lanes{min-width:90px}"
+    ".rank svg.strip{overflow:visible}"
+    ".rank button[aria-pressed=true]{background:var(--fg);border-color:var(--fg);color:var(--bg)}"
+    ".rank svg text{fill:var(--muted);font-size:10px}"
+    ".rank svg text.pn{fill:var(--bg);font-size:8px;font-weight:700}"
+    ".lane{fill:var(--alt)}.d0{fill:var(--muted);opacity:.4}.d1{fill:var(--t1);opacity:.85}"
+    ".d2{fill:var(--t2);opacity:.85}.d3{fill:var(--t3);opacity:.85}"
+    "g.pin{display:none}g.pin.on{display:inline}.pin rect,.pin circle{fill:var(--fg)}"
+    ".pin rect{opacity:.5}"
+    ".lead{font-size:.8rem;color:var(--muted)}.lead b{color:var(--fg)}"
+    ".lead b.warn{color:var(--warn)}"
 )
 
 
@@ -331,6 +350,128 @@ def _picker(store: Store, clip: str | None, keep: dict[str, str]) -> str:
     )
     form = f'<form method="get"><p>{hidden}{select} <button>클립 적용</button></p></form>'
     return IR_NOTE + form
+
+
+# 서열 표 + 항목마다 띠(2026-12-02 사용자 승인): 등급 → (점 클래스, 줄 위, 줄 아래 px)
+_LANES: dict[str | None, tuple[int, int, int]] = {
+    "핵심": (1, 0, 18),
+    "계열": (2, 18, 36),
+    "약함": (3, 36, 57),
+    None: (0, 57, 87),
+}
+_STRIP_W, _STRIP_H = 150, 87
+_SHOW = {"핵심": 5, "계열": 3, "약함": 3}  # 표에 보일 등급별 위 몇 개
+# 행을 누르면 그 캡처의 번호 표시를 띠마다 켜고 끈다
+_PIN_JS = (
+    "document.querySelector('table.rank').addEventListener('click',e=>{"
+    "const r=e.target.closest('tr[data-pid]');if(!r)return;"
+    "const on=!r.classList.contains('on');r.classList.toggle('on',on);"
+    "r.querySelector('button').setAttribute('aria-pressed',on);"
+    "for(const g of document.querySelectorAll('g.pin'))"
+    "if(g.dataset.pid===r.dataset.pid)g.classList.toggle('on',on)})"
+)
+
+
+def _lead(core_lead: float | None, n_core: int, n_none: int) -> str:
+    if n_core == 0:
+        return '<div class="lead">핵심 없음</div>'
+    if core_lead is None:
+        return '<div class="lead">핵심 우위 —</div>'
+    warn = ' class="warn"' if core_lead < 50 else ""
+    few = " · 핵심 적음" if n_core < 5 else ""
+    title = f"핵심 {n_core}개가 태그 없음 {n_none}개보다 오른쪽에 있을 확률"
+    return f'<div class="lead" title="{title}">핵심 우위 <b{warn}>{core_lead:.0f}%</b>{few}</div>'
+
+
+def _strip(s: ranking.Strip, tiers: dict[str, str | None], shown: list[ranking.Ranked]) -> str:
+    lo, hi = min(s.values.values()), max(s.values.values())
+
+    def x(pid: str) -> float:
+        if hi == lo:
+            return _STRIP_W / 2
+        return round(5 + (_STRIP_W - 10) * (s.values[pid] - lo) / (hi - lo), 1)
+
+    def y(pid: str) -> float:
+        _, top, bottom = _LANES[tiers[pid]]
+        jitter = int(pid[:8], 16) / 0xFFFFFFFF  # 같은 캡처는 늘 같은 높이
+        return round(top + 3 + (bottom - top - 6) * jitter, 1)
+
+    bands = "".join(
+        f'<rect class="lane" x="0" y="{top}" width="{_STRIP_W}" height="{bottom - top}"/>'
+        for k, top, bottom in _LANES.values()
+        if k % 2
+    )
+    # 핵심이 맨 위 겹
+    order = sorted(tiers, key=lambda p: (None, "약함", "계열", "핵심").index(tiers[p]))
+    dots = "".join(
+        f'<circle cx="{x(p)}" cy="{y(p)}" r="{1.3 if tiers[p] is None else 1.7}" '
+        f'class="d{_LANES[tiers[p]][0]}"/>'
+        for p in order
+    )
+    pins = "".join(
+        f'<g class="pin{" on" if i == 0 else ""}" data-pid="{r.profile_id}">'
+        f'<rect x="{x(r.profile_id) - 0.4:.1f}" y="0" width="0.8" height="{_STRIP_H}"/>'
+        f'<circle cx="{x(r.profile_id)}" cy="{y(r.profile_id)}" r="6.5"/>'
+        f'<text class="pn" x="{x(r.profile_id)}" y="{y(r.profile_id) + 2.8:.1f}" '
+        f'text-anchor="middle">{r.rank}</text></g>'
+        for i, r in enumerate(shown)
+    )
+    return (
+        f'<svg class="strip" width="{_STRIP_W}" height="{_STRIP_H}" role="img" '
+        f'aria-label="{_e(s.label)}: 캡처 {len(tiers)}개, 오른쪽이 잘 맞음">'
+        f"{bands}{dots}{pins}</svg>"
+    )
+
+
+def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
+    """서열 표: 등급별 위 몇 개 × 서명 항목 백분위. 열 머리마다 그 항목의 띠."""
+    scored = {t: [r for r in out.rows if r.tier == t and r.fit is not None] for t in _SHOW}
+    shown = [r for t, k in _SHOW.items() for r in scored[t][:k]]
+    n = {t: sum(v == t for v in sp.tiers.values()) for t in _LANES}
+    lanes = "".join(
+        f'<text x="100%" y="{(top + bottom) / 2 + 3:.0f}" text-anchor="end">'
+        f"{t or '태그 없음'} {n[t]}</text>"
+        for t, (_, top, bottom) in _LANES.items()
+    )
+    strips = "".join(
+        f"<th>{_strip(s, sp.tiers, shown)}{_lead(s.core_lead, n['핵심'], n[None])}</th>"
+        for s in sp.strips
+    )
+    names = "".join(f"<th>{_e(s.label)}<br><small>{s.descriptor}</small></th>" for s in sp.strips)
+    head = (
+        f'<tr><th><svg class="lanes" width="100%" height="{_STRIP_H}">{lanes}</svg></th>'
+        f"<th></th>{strips}</tr><tr><th>캡처</th><th>점수</th>{names}</tr>"
+    )
+    body = ""
+    for t, k in _SHOW.items():
+        more = f" · 위 {k}개" if len(scored[t]) > k else ""
+        body += (
+            f'<tr class="g"><td colspan="{2 + len(sp.strips)}">{t} {len(scored[t])}{more}</td></tr>'
+        )
+        for r in scored[t][:k]:
+            first = r is shown[0]
+            on = ' class="on"' if first else ""
+            cells = "".join(
+                f'<td class="c" style="background:color-mix(in srgb,var(--t1) {p * 0.55:.0f}%,'
+                f'transparent)">{p:.0f}</td>'
+                for p in r.term_pct
+            )
+            body += (
+                f'<tr data-pid="{r.profile_id}"{on}><td>'
+                f'<button type="button" aria-pressed="{"true" if first else "false"}" '
+                f'aria-label="{r.rank}번을 띠에 표시">{r.rank}</button> {_e(r.label)}</td>'
+                f"<td>{r.fit:.1f}</td>{cells}</tr>"
+            )
+    legend = (
+        '<div class="note">띠 = 결함 없는 Gate 0 통과 캡처 전부. 오른쪽이 잘 맞는 쪽이다.</div>'
+        '<div class="note">핵심 우위 = 핵심이 태그 없음보다 오른쪽에 있을 확률. '
+        "50%면 못 가른다.</div>"
+        '<div class="note">칸 = 후보 안 백분위. 행을 누르면 띠에 번호로 표시된다.</div>'
+    )
+    return (
+        f'<table class="rank"><thead>{head}</thead><tbody>{body}</tbody></table>{legend}'
+        f"<script>{_PIN_JS}</script>"
+    )
 
 
 class App:
@@ -513,10 +654,14 @@ class App:
                 f"서열에 없는 골든 {unlisted}개(이 아키타입의 태그가 없다)." if unlisted else "",
                 f"라이브러리에서 빠진 태그 {out.stale}개는 건너뛰었다." if out.stale else "",
             ]
+            sp = ranking.spread(self.store, name, defects) if out.terms else None
+            table = (
+                _rank_table(out, sp) if sp and sp.tiers else ""
+            )  # 띠에 놓을 캡처가 없으면 표도 없다
             section = (
                 f"<h2>{_e(name)} 후보 ({len(out.rows)})</h2>"
                 + "".join(f'<p class="note">{_e(n)}</p>' for n in notes if n)
-                + f'<ul class="rows">{rows}</ul>'
+                + f'{table}<ul class="rows">{rows}</ul>'
             )
         else:
             opts = "".join(f"<option>{_e(a.name)}</option>" for a in items)

@@ -253,7 +253,85 @@ def test_an_empty_signature_clears_the_sound_score(lib):
     ranking.set_signature(store, M80, [])
     _write(store, {ids[0]: ("a", [_tag("계열")])})
     out = ranking.rank(store, M80, _defects(store))
-    assert (out.terms, [r.fit for r in out.rows]) == ((), [None])
+    assert (out.terms, [(r.fit, r.term_pct) for r in out.rows]) == ((), [(None, ())])
+    assert ranking.spread(store, M80, _defects(store)).strips == []
+
+
+def test_rank_gives_each_terms_percentile_and_the_score_is_their_mean(lib):
+    store, ids = lib
+    x, y, z, bad = ids[:4]
+    sounds = {x: (1.0, -1.0), y: (3.0, 0.0), z: (2.0, -2.0)}  # 어퍼미드 클수록, palm 작을수록 맞다
+    for pid, sound in sounds.items():
+        set_features(store, pid, _m80_sound(*sound))
+    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    _write(store, {p: (p[:4], [_tag("계열")]) for p in [*sounds, bad]})
+    out = ranking.rank(store, M80, _defects(store))
+
+    def pct(key):
+        order = sorted(sounds, key=key)
+        return {p: 100 * (i + 1) / len(order) for i, p in enumerate(order)}
+
+    upmid, palm = pct(lambda p: sounds[p][0]), pct(lambda p: -sounds[p][1])
+    assert {r.profile_id: r.term_pct for r in out.rows} == {
+        **{p: (round(upmid[p], 1), round(palm[p], 1)) for p in sounds},
+        bad: (),  # 결함 캡처는 점수가 없다
+    }
+    # 점수는 반올림 전 백분위의 평균이다
+    assert {r.profile_id: r.fit for r in out.rows} == {
+        **{p: round((upmid[p] + palm[p]) / 2, 1) for p in sounds},
+        bad: None,
+    }
+
+
+def _lead(core, none):
+    """핵심이 태그 없음보다 클 확률(%) — 같으면 반."""
+    wins = [1.0 if c > u else 0.5 if c == u else 0.0 for c in core for u in none]
+    return 100 * sum(wins) / len(wins)
+
+
+def test_spread_places_every_sound_capture_by_its_tier_on_each_term(lib):
+    store, ids = lib
+    vectors = {p: _m80_sound(float(i % 5), -float(i % 3)) for i, p in enumerate(ids)}
+    for pid, v in vectors.items():
+        set_features(store, pid, v)
+    core, family, weak, other, bad = ids[:5]
+    set_qtech_raw(store, bad, tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
+    _write(
+        store,
+        {
+            core: ("c", [_tag("핵심")]),
+            ids[5]: ("c2", [_tag("핵심")]),
+            family: ("f", [_tag("계열")]),
+            weak: ("w", [_tag("약함")]),
+            other: ("o", [_tag("핵심", archetype="Blues_EoB_Vocal")]),  # 이 아키타입에는 태그 없음
+            bad: ("b", [_tag("핵심")]),  # 결함 캡처는 띠에 없다
+        },
+    )
+    defects = _defects(store)
+    sound = sorted(p for p, d in defects.items() if not d)
+    tier = {core: "핵심", ids[5]: "핵심", family: "계열", weak: "약함"}
+    sp = ranking.spread(store, M80, defects)
+    assert sp.tiers == {p: tier.get(p) for p in sound}
+    assert (bad in sound, other in sound) == (False, True)
+    signature = archetypes.get(store, M80).signature
+    assert [(s.label, s.descriptor) for s in sp.strips] == [
+        (t.label, t.descriptor) for t in signature
+    ]
+    sign = {"high": 1.0, "low": -1.0}  # 띠는 오른쪽이 잘 맞는 쪽이다
+    for s, t in zip(sp.strips, signature, strict=True):
+        want = {p: sign[t.prefer] * ranking.descriptors(vectors[p])[t.descriptor] for p in sound}
+        assert s.values == pytest.approx(want)
+        none = [want[p] for p in sound if p not in tier]
+        assert s.core_lead == pytest.approx(_lead([want[core], want[ids[5]]], none))
+
+
+@pytest.mark.parametrize("everyone", [False, True])
+def test_spread_has_no_core_lead_without_core_or_untagged_captures(lib, everyone):
+    store, ids = lib
+    tagged, tier = (ids, "핵심") if everyone else (ids[:3], "계열")
+    _write(store, {p: (p[:4], [_tag(tier)]) for p in tagged})
+    sp = ranking.spread(store, M80, _defects(store))
+    assert [s.core_lead for s in sp.strips] == [None] * len(archetypes.get(store, M80).signature)
 
 
 @pytest.mark.parametrize(
@@ -279,8 +357,9 @@ def test_rank_rejects_a_stored_signature_naming_an_unknown_descriptor(lib):
     bad = [{"label": "x", "descriptor": "gone", "prefer": "high"}]
     store.write_state("archetypes", [{"name": M80, "description": "d", "signature": bad}])
     _write(store, {ids[0]: ("a", [_tag("계열")])})
-    with pytest.raises(ValueError, match=f"{M80} 서명의 없는 기술값: 'gone'"):
-        ranking.rank(store, M80, _defects(store))
+    for f in (ranking.rank, ranking.spread):
+        with pytest.raises(ValueError, match=f"{M80} 서명의 없는 기술값: 'gone'"):
+            f(store, M80, _defects(store))
 
 
 def test_set_signature_rejects_an_unknown_archetype(lib):
