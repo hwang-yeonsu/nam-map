@@ -73,9 +73,8 @@ class Ranked:
     tier: str
     why: str
     fit: float | None  # 0~100. 결함 캡처와 서명 없는 아키타입은 None
-    term_pct: tuple[
-        float, ...
-    ]  # 서명 항목마다 후보 내 백분위(반올림 전, fit = 평균). 점수 없으면 ()
+    # 서명 항목마다 후보 내 백분위(반올림 전, fit = 평균). 점수 없으면 ()
+    term_pct: tuple[float, ...]
     defects: tuple[str, ...]
     golden: bool
 
@@ -203,9 +202,8 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
         pids = [pid for pid, _, _ in sound]
         fit = {pid: round(float(x), 1) for pid, x in zip(pids, pct.mean(axis=0), strict=True)}
         cols = zip(pids, pct.T, strict=True)
-        term_pct = {
-            pid: tuple(float(x) for x in col) for pid, col in cols
-        }  # 자릿수는 화면이 정한다
+        # 자릿수는 화면이 정한다
+        term_pct = {pid: tuple(float(x) for x in col) for pid, col in cols}
 
     def row(rank_: int | None, pid: str, capture: CaptureTags, tag: Tag) -> Ranked:
         return Ranked(
