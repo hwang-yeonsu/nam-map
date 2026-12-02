@@ -70,7 +70,7 @@ _SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]]
         ("700 Hz~1 kHz 미드", "mid750", "high"),
     ),
     "Vintage_Plexi_Roar": (
-        ("세기에 따른 왜곡 변화 적음", "drive_slope", "low"),
+        ("세게 쳐도 왜곡이 덜 늚", "drive_slope", "low"),
         ("2.5~4 kHz 바이트", "bite", "high"),
     ),
     "80s_HardRock_Crunch": (

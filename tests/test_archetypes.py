@@ -44,7 +44,7 @@ def test_state_from_before_signatures_gets_the_seed_signatures_on_read(store):
     assert got == {**seed, blues: [], "Surf": []}
 
 
-def test_seed_signatures_are_the_design_doc_terms():
+def test_seed_signatures_are_pinned():
     # 설계서 §4.3 서명(2026-11-29 실측으로 잴 수 있는 것만). 바뀌면 서열이 바뀐다.
     # 세 항목은 2026-12-02 기준 캡처가 실제로 가는 방향(톤 단위 95% 구간)으로 뒤집었다
     got = {
@@ -62,7 +62,7 @@ def test_seed_signatures_are_the_design_doc_terms():
             ("700 Hz~1 kHz 미드", "mid750", "high"),
         ],
         "Vintage_Plexi_Roar": [
-            ("세기에 따른 왜곡 변화 적음", "drive_slope", "low"),
+            ("세게 쳐도 왜곡이 덜 늚", "drive_slope", "low"),
             ("2.5~4 kHz 바이트", "bite", "high"),
         ],
         "80s_HardRock_Crunch": [
