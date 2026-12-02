@@ -44,8 +44,9 @@ def test_state_from_before_signatures_gets_the_seed_signatures_on_read(store):
     assert got == {**seed, blues: [], "Surf": []}
 
 
-def test_seed_signatures_are_the_design_doc_terms():
-    # 설계서 §4.3 서명(2026-11-29 실측으로 잴 수 있는 것만). 바뀌면 서열이 바뀐다
+def test_seed_signatures_are_pinned():
+    # 설계서 §4.3 서명(2026-11-29 실측으로 잴 수 있는 것만). 바뀌면 서열이 바뀐다.
+    # 세 항목은 2026-12-02 기준 캡처가 실제로 가는 방향(톤 단위 95% 구간)으로 뒤집었다
     got = {
         a.name: [(t.label, t.descriptor, t.prefer) for t in a.signature] for a in archetypes.seeds()
     }
@@ -53,7 +54,7 @@ def test_seed_signatures_are_the_design_doc_terms():
         "Clean_Glassy_Funk": [
             ("전 구간 저왜율", "thd_max", "low"),
             ("300~600 Hz 딥", "lowmid", "low"),
-            ("열린 초고역", "air", "high"),
+            ("초고역 낮음", "air", "low"),
         ],
         "Blues_EoB_Vocal": [
             ("짝수차 배음 우세", "even_odd_avg", "high"),
@@ -61,7 +62,7 @@ def test_seed_signatures_are_the_design_doc_terms():
             ("700 Hz~1 kHz 미드", "mid750", "high"),
         ],
         "Vintage_Plexi_Roar": [
-            ("약하게 치면 깨끗해짐", "drive_slope", "high"),
+            ("세게 쳐도 왜곡이 덜 늚", "drive_slope", "low"),
             ("2.5~4 kHz 바이트", "bite", "high"),
         ],
         "80s_HardRock_Crunch": [
@@ -76,7 +77,7 @@ def test_seed_signatures_are_the_design_doc_terms():
         "Modern_Djent_Surgical": [
             ("홀수차 배음 우세", "even_odd-10", "low"),
             ("60~150 Hz 타이트", "low", "low"),
-            ("빠른 팜뮤트 감쇠", "palm_low", "low"),
+            ("긴 팜뮤트 저역", "palm_low", "high"),
             ("1.5~3.4 kHz 어택", "upmid", "high"),
         ],
     }

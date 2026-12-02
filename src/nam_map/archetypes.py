@@ -56,11 +56,13 @@ _SEEDS = (
 SEED_NAMES = tuple(name for name, _, _ in _SEEDS)
 # 설계서 §4.3 서명 중 지금 측정값으로 가를 수 있는 것만: (이름, 기술값, 맞는 쪽).
 # 새그·압축·터치 값은 캡처 사이 차이가 거의 없어 쓰지 않는다(2026-11-29 실측).
+# Funk air·Plexi drive_slope·Djent palm_low는 기준 캡처(핵심, 없으면 계열)가 글과 반대쪽에
+# 있어(태그 없음·약함 둘 다와 비교, 톤 단위 95% 구간) 2026-12-02 사용자 결정으로 뒤집었다.
 _SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]] = {
     "Clean_Glassy_Funk": (
         ("전 구간 저왜율", "thd_max", "low"),
         ("300~600 Hz 딥", "lowmid", "low"),
-        ("열린 초고역", "air", "high"),
+        ("초고역 낮음", "air", "low"),
     ),
     "Blues_EoB_Vocal": (
         ("짝수차 배음 우세", "even_odd_avg", "high"),
@@ -68,7 +70,7 @@ _SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]]
         ("700 Hz~1 kHz 미드", "mid750", "high"),
     ),
     "Vintage_Plexi_Roar": (
-        ("약하게 치면 깨끗해짐", "drive_slope", "high"),
+        ("세게 쳐도 왜곡이 덜 늚", "drive_slope", "low"),
         ("2.5~4 kHz 바이트", "bite", "high"),
     ),
     "80s_HardRock_Crunch": (
@@ -83,7 +85,7 @@ _SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]]
     "Modern_Djent_Surgical": (
         ("홀수차 배음 우세", "even_odd-10", "low"),
         ("60~150 Hz 타이트", "low", "low"),
-        ("빠른 팜뮤트 감쇠", "palm_low", "low"),
+        ("긴 팜뮤트 저역", "palm_low", "high"),
         ("1.5~3.4 kHz 어택", "upmid", "high"),
     ),
 }
