@@ -167,7 +167,9 @@ _STYLE = (
     ".rows>li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 14px;"
     "margin:8px 0;border:1px solid var(--line);border-radius:6px;background:var(--card)}"
     ".rows form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}"
-    ".desc{flex:1 1 240px}.gear{color:var(--muted)}td .gear{display:block}"
+    # 긴 캡처 이름(밑줄로 이은 한 낱말)은 줄을 넘길 때만 쪼갠다 — 폭이 되면 낱말을 지킨다
+    ".desc{flex:1 1 240px;max-width:100%;overflow-wrap:break-word}"
+    ".gear{color:var(--muted)}td .gear{display:block}"
     ".play{display:flex;flex-direction:column;font-size:.9rem}"
     "audio{width:280px;max-width:100%;height:36px;vertical-align:middle}"
     "button,select{font:inherit;color:inherit}"
@@ -198,6 +200,9 @@ _STYLE = (
     ".why{color:var(--muted)}"
     # 서열 표: 전역 줄무늬·줄바꿈 금지를 이 표에서만 푼다(칸 색은 인라인 style)
     ".rank th{white-space:normal;vertical-align:bottom;font-weight:400;background:none}"
+    # 띠 머리 줄은 위에 맞춘다 — 띠 아래 글이 두 줄이어도 등급 이름이 띠 줄과 같은 높이에 온다
+    ".rank thead tr:first-child th{vertical-align:top}"
+    ".rank tr[data-pid] td:first-child{min-width:14em}"
     ".rank th,.rank td{padding:4px 6px}.rank tr td{background:none}"
     ".rank td.c{text-align:center;font-variant-numeric:tabular-nums}"
     ".rank tr.g td{color:var(--muted);font-size:.85rem;padding-top:10px}"
@@ -214,7 +219,8 @@ _STYLE = (
     ".lead{font-size:.8rem;color:var(--muted)}.lead b{color:var(--fg)}"
     ".lead b.warn{color:var(--warn)}"
     # 프로파일 탭의 리지라인
-    ".ridges{display:block;margin:8px 0}.ridges text{fill:var(--muted);font-size:11px}"
+    ".ridges{display:block;margin:8px 0;overflow:visible}"  # 끝 눈금 글자가 잘리지 않게
+    ".ridges text{fill:var(--muted);font-size:11px}"
     ".ridges .grid{fill:var(--line)}.ridge-area{fill:var(--accent);fill-opacity:.3;"
     "stroke:var(--accent);stroke-width:1}.tick{fill:var(--accent);opacity:.8}"
     ".ridge-all .ridge-area{fill:var(--muted);stroke:var(--muted)}"
@@ -388,7 +394,7 @@ def _lead(core_lead: float | None, n_core: int, n_none: int) -> str:
     if core_lead is None:
         return '<div class="lead">핵심 우위 —</div>'
     warn = ' class="warn"' if round(core_lead) < 50 else ""  # 보이는 수로 정한다
-    few = " · 핵심 적음" if n_core < 5 else ""
+    few = "<br>핵심 적음" if n_core < 5 else ""  # 띠 폭(_STRIP_W)에 한 줄로 안 들어간다
     title = f"핵심 {n_core}개가 태그 없음 {n_none}개보다 오른쪽에 있을 확률"
     return f'<div class="lead" title="{title}">핵심 우위 <b{warn}>{core_lead:.0f}%</b>{few}</div>'
 
@@ -705,9 +711,14 @@ class App:
                 '<button name="decision" value="pass">앰프 전용(pass)</button>'
                 '<button name="decision" value="cab">캐비넷 포함(cab)</button></form></li>'
             )
+        queue = (
+            f'<ul class="rows">{"".join(items)}</ul>'
+            if items
+            else '<p class="note">확인할 캡처가 없다.</p>'
+        )
         body = (
             f"{_picker(self.store, clip, {})}{warn}{_ref_section(self.store, clip, inputs)}"
-            f'{REVIEW_HELP}<ul class="rows">{"".join(items)}</ul>'
+            f"{REVIEW_HELP}{queue}"
         )
         return _page("Gate 0 확인 필요", body, clip)
 

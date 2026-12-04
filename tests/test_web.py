@@ -617,6 +617,10 @@ def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
         ".rows>li{display:flex;flex-wrap:wrap",  # 좁은 폭에서 줄바꿈되는 행
         "button[value=pass]{",
         "button[value=cab]{",
+        ".desc{flex:1 1 240px;max-width:100%;overflow-wrap:break-word}",  # 줄 폭 안에서만 쪼갠다
+        ".rank thead tr:first-child th{vertical-align:top}",  # 등급 이름과 띠의 줄을 맞춘다
+        ".rank tr[data-pid] td:first-child{min-width:14em}",  # 좁은 화면에서도 이름 칸 폭
+        ".ridges{display:block;margin:8px 0;overflow:visible}",  # 끝 눈금 글자가 잘리지 않게
     ):
         assert css.count(rule) == 1, rule
     assert re.findall(r"<link|<script|@import|url\(|https?://", html) == []  # 외부 자원 없음
@@ -791,6 +795,19 @@ def _expected_render(nam_path, di_path, *ir_paths):
         y = fftconvolve(y, sf.read(path, dtype="float64")[0])
     y *= 10 ** ((render.TARGET_LUFS - pyln.Meter(48000).integrated_loudness(y)) / 20)
     return (y / max(1.0, np.abs(y).max())).astype(np.float32)
+
+
+def test_gate0_says_so_when_nothing_needs_review(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    review = _review_ids(store)
+    assert len(review) >= 1  # 픽스처에 확인할 캡처가 있어야 비우는 의미가 있다
+    for pid in review:
+        assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
+    html = _get(base + "/gate0")[2].decode()
+    after = html.split("<h2>확인 필요</h2>")[1]
+    assert (_texts(after, "p"), _srcs(after)) == ([*REVIEW_HELP, "확인할 캡처가 없다."], [])
+    assert re.findall(r"<(ul|ol)[ >]", after) == []  # 빈 목록 대신 위 한 줄
 
 
 @pytest.mark.parametrize(
@@ -1345,7 +1362,7 @@ def _want_lead(strip, n_core):
         return ("핵심 없음", False)
     if strip.core_lead is None:
         return ("핵심 우위 —", False)
-    few = " · 핵심 적음" if n_core < 5 else ""
+    few = " 핵심 적음" if n_core < 5 else ""  # 띠 폭에서 낱말이 끊기지 않게 줄을 바꾼다
     return (f"핵심 우위 {strip.core_lead:.0f}%{few}", round(strip.core_lead) < 50)  # 보이는 수로
 
 
@@ -1370,6 +1387,9 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
     scored = {t: [r for r in want.rows if r.tier == t and r.fit is not None] for t in SHOW}
     shown = [r for t, k in SHOW.items() for r in scored[t][:k]]
     cols = 2 + len(sp.strips)
+    # 머리 첫 줄 = 등급 이름과 띠(위 맞춤 규칙이 가리키는 줄), 둘째 줄 = 항목 이름
+    head = re.findall(r"<thead>(.*?)</thead>", blues, re.S)[0]
+    assert re.findall(r"<tr><th>(<svg class=.lanes.|캡처)", head) == ['<svg class="lanes"', "캡처"]
     # 등급마다 머리 줄과 위 몇 개(핵심 5, 계열·약함 3)
     assert re.findall(r'<tr class="g"><td colspan="(\d+)">([^<]*)</td></tr>', blues) == [
         (str(cols), f"{t} {len(scored[t])} · 위 {k}개") for t, k in SHOW.items()
@@ -1522,7 +1542,9 @@ def test_core_lead_says_when_it_cannot_tell(app, case):
     assert _leads(blues) == [_want_lead(s, n_core) for s in sp.strips]
     if case == "few_core_low":
         mid = next(i for i, s in enumerate(sp.strips) if s.descriptor == "mid750")
-        assert _leads(blues)[mid] == ("핵심 우위 0% · 핵심 적음", True)
+        assert _leads(blues)[mid] == ("핵심 우위 0% 핵심 적음", True)
+        lead = re.findall(r'<div class="lead"[^>]*>(.*?)</div>', blues)[mid]
+        assert lead == '핵심 우위 <b class="warn">0%</b><br>핵심 적음'
 
 
 # ---- 안내(/guide): 전체 흐름과 용어 ----
