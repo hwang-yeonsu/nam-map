@@ -241,12 +241,13 @@ def login(
             pass
 
     url = authorization_url(client_id, redirect_uri, challenge, state)
-    # 브라우저가 열리지 않아도(WSL 등) 주소를 복사해 열 수 있게 먼저, 한 줄로 찍는다
-    print(f"브라우저에서 이 주소를 열어 로그인하세요:\n{url}", file=sys.stderr, flush=True)
     deadline = time.monotonic() + timeout_s
     # shortcut: 연결만 열고 보내지 않는 요청은 deadline을 넘겨 붙잡는다,
     # 브라우저가 그렇게 막히는 일이 보이면 Callback.timeout을 둘 것
     with HTTPServer(("127.0.0.1", port), Callback) as server:
+        # 포트를 잡은 뒤에 찍는다(먼저 찍으면 콜백이 그 포트의 다른 프로세스로 갈 수 있다).
+        # 브라우저가 열리지 않아도(WSL 등) 복사해 열 수 있게 한 줄로
+        print(f"브라우저에서 이 주소를 열어 로그인하세요:\n{url}", file=sys.stderr, flush=True)
         open_browser(url)
         while not received:
             left = deadline - time.monotonic()
@@ -520,14 +521,18 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
         return ItemResult(tone_id=tone_id, status="failed", reason=str(exc))
     # 전부 받은 뒤에만 쓴다: 실패한 톤은 파일을 남기지 않는다
     tone_dir.mkdir(parents=True, exist_ok=True)
+    # 모델은 .part로 쓰고 마지막에 이름을 바꾼다 — 쓰다 끊긴 톤에 .nam이 남으면 위 검사에 걸려
+    # 다시 받을 수 없다(.part는 라이브러리 목록 `*.nam`에도 잡히지 않는다)
     for model_id, content in models.items():
-        (tone_dir / f"{model_id}.nam").write_bytes(content)
+        (tone_dir / f"{model_id}.nam.part").write_bytes(content)
     tone_json = json.dumps(_strip_urls(resp.json()), ensure_ascii=False, indent=2)
     (tone_dir / "tone.json").write_text(tone_json, encoding="utf-8")
     # 의미 등급의 판정 재료(`nam-map captures`): 채널·세팅·앞단 페달이 모델 이름에 있다
     names_json = json.dumps(names, ensure_ascii=False, indent=2)
     (tone_dir / "models.json").write_text(names_json, encoding="utf-8")
     (tone_dir / "license.txt").write_text(meta.license, encoding="utf-8")
+    for model_id in models:
+        (tone_dir / f"{model_id}.nam.part").replace(tone_dir / f"{model_id}.nam")
     return ItemResult(tone_id=tone_id, status="downloaded")
 
 

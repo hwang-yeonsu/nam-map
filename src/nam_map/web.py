@@ -1083,13 +1083,17 @@ def make_server(store: Store, port: int = PORT) -> ThreadingHTTPServer:
     }
 
     class Handler(BaseHTTPRequestHandler):
+        def end_headers(self) -> None:
+            # 표준 라이브러리가 직접 만드는 오류 응답(501·400 등)도 여기를 지난다
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")  # 남의 페이지가 틀에 넣지 못하게
+            super().end_headers()
+
         def _send(self, status: int, ctype: str, body: bytes) -> None:
             with suppress(BrokenPipeError, ConnectionResetError):  # 클라이언트가 끊었다
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("X-Frame-Options", "DENY")  # 남의 페이지가 틀에 넣지 못하게
                 self.end_headers()
                 self.wfile.write(body)
 

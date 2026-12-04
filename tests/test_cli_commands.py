@@ -500,6 +500,11 @@ def test_t3k_token_candidates_and_download_root_follow_the_root(
     _run(capsys, [*argv, "t3k", "search"])  # 작업 폴더(fixture의 tmp_path) 기준
     written = t3k.Candidates.model_validate_json(paths["candidates"].read_text(encoding="utf-8"))
     assert written == t3k.make_candidates("", [11], "search")
+    monkeypatch.setattr(sys, "stdin", _Terminal("승인\n"))
+    _run(capsys, [*argv, "t3k", "approve"])  # 기본 후보 파일을 승인한다
+    approvals = json.loads(paths["approvals"].read_text(encoding="utf-8"))["approvals"]
+    digest = hashlib.sha256(paths["candidates"].read_bytes()).hexdigest()
+    assert [r["candidates_sha256"] for r in approvals] == [digest]
     _run(capsys, [*argv, "t3k", "download"])
     download.assert_called_once_with(
         make.return_value, paths["candidates"], paths["approvals"], root=paths["root"]

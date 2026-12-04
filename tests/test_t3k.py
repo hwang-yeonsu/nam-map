@@ -1,6 +1,7 @@
 """TONE3000 클라이언트 테스트. 네트워크 없이 httpx.MockTransport만 쓴다."""
 
 import base64
+import errno
 import hashlib
 import http.client
 import json
@@ -238,6 +239,23 @@ def test_login_prints_the_authorization_url_for_when_no_browser_opens(
 
     assert token == t3k.Token.model_validate(token_response(1))
     assert json.loads(path.read_text()) == token_response(1)
+
+
+def test_login_prints_no_address_when_the_callback_port_is_taken(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
+    http = httpx.Client(transport=httpx.MockTransport(recorder))
+    opened: list[str] = []
+    with socket.socket() as taken:  # 다른 프로세스가 콜백 포트를 듣고 있다
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        with pytest.raises(OSError, match="in use") as e:
+            t3k.login(http, "cid", tmp_path / "t.json", port=port, open_browser=opened.append)
+    # 찍힌 주소를 열면 콜백이 그 다른 프로세스로 간다 — 포트를 잡기 전에는 주소를 내보내지 않는다
+    assert (e.value.errno, capsys.readouterr().err, opened) == (errno.EADDRINUSE, "", [])
+    assert recorder.requests == []
 
 
 def test_login_ignores_callbacks_without_its_state_and_keeps_waiting(tmp_path: Path) -> None:
@@ -1213,3 +1231,35 @@ def test_download_leaves_a_tone_already_on_disk_alone_without_a_request(
     assert files_under(tmp_path / "t3k") == expected_files([101, 103]) | {
         "neural-models-t3k/102/old.nam"
     }
+
+
+def test_download_cut_off_while_writing_leaves_no_model_so_a_rerun_completes(
+    tmp_path: Path,
+    token_path: Path,
+    approved: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cand_path, approvals_path = approved
+    root = tmp_path / "t3k"
+    write_bytes = Path.write_bytes
+    written: list[str] = []
+
+    def disk_full_on_second_file(self: Path, data: bytes) -> int:
+        written.append(self.name)
+        if len(written) == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", disk_full_on_second_file)
+    client, _ = make_client(FakeApi(TONES), token_path, FakeClock())
+    with pytest.raises(OSError, match="No space left"):
+        t3k.download(client, cand_path, approvals_path, root=root, tone_ids=[101])
+    # 반쪽 톤에 .nam이 남으면 '이미 받은 톤'으로 보여 다시 받을 수 없다
+    tone_dir = root / "neural-models-t3k" / "101"
+    assert sorted(p.name for p in tone_dir.iterdir()) == ["1011.nam.part"]
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+
+    results = t3k.download(client, cand_path, approvals_path, root=root, tone_ids=[101])
+
+    assert results == [t3k.ItemResult(tone_id=101, status="downloaded")]
+    assert files_under(root) == expected_files([101])

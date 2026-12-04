@@ -525,6 +525,7 @@ def test_every_response_carries_the_security_headers(app):
         urllib.request.Request(base + "/nope"),
         urllib.request.Request(base + "/", headers={"Host": f"evil.example:{port}"}),
         urllib.request.Request(f"{base}/audio/{by_name(entries)['cal-near'].profile_id}"),
+        urllib.request.Request(base + "/", method="PUT"),  # 표준 라이브러리가 직접 답한다
     ]
     got = []
     for req in requests:
@@ -534,8 +535,8 @@ def test_every_response_carries_the_security_headers(app):
         except urllib.error.HTTPError as e:
             status, headers = e.code, e.headers
         got.append((status, headers["X-Content-Type-Options"], headers["X-Frame-Options"]))
-    # 200 페이지, 404, 403(남의 Host), 409(기준 IR 없음)
-    assert got == [(s, "nosniff", "DENY") for s in (200, 404, 403, 409)]
+    # 200 페이지, 404, 403(남의 Host), 409(기준 IR 없음), 501(없는 메서드)
+    assert got == [(s, "nosniff", "DENY") for s in (200, 404, 403, 409, 501)]
 
 
 def test_an_unexpected_error_is_500_with_the_traceback_only_in_the_server_log(
