@@ -1,4 +1,4 @@
-"""로컬 파일 저장소(계획 3.1). 원시 측정값만 캐시한다 — 판정·점수는 저장하지 않는다."""
+"""로컬 파일 저장소. 원시 측정값만 캐시한다 — 판정·점수는 저장하지 않는다."""
 
 import hashlib
 import json
@@ -99,7 +99,7 @@ def _check_pid(profile_id: str) -> None:
 class Store:
     root: Path = Path("local")
     # None도 받는다(cli --state-dir 기본값). __post_init__이 root/state로 채워 생성 뒤엔 늘 Path
-    # M7 스모크는 local/smoke/state/
+    # 전 명령 스모크 실행은 local/smoke/state/
     state_dir: Path = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:

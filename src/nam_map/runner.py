@@ -1,4 +1,4 @@
-"""서브모델 로드·추론과 배치 평가(계획 3.1)."""
+"""서브모델 로드·추론과 배치 평가."""
 
 import multiprocessing
 import time

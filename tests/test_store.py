@@ -235,7 +235,7 @@ def test_load_scalars_rejects_other_engine_version(tmp_path, monkeypatch):
 
 
 def test_atomic_write_puts_the_whole_file_on_disk_before_replacing(tmp_path, monkeypatch):
-    """정전 뒤에 바뀐 이름이 빈 파일을 가리키지 않게 한다(이슈 #3): 비운 뒤 fsync, 그다음 교체."""
+    """정전 뒤에 바뀐 이름이 빈 파일을 가리키지 않게 한다: 비운 뒤 fsync, 그다음 교체."""
     events = []
     real_fsync, real_replace = os.fsync, os.replace
 
