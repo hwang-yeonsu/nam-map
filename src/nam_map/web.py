@@ -39,7 +39,7 @@ PORT = 8766  # anagram-tone-maker의 `cli.py studio` 기본 포트(8765)와 겹�
 NAV = (
     ("/guide", "안내"),
     ("/", "프로파일"),
-    ("/gate0", "Gate 0 확인"),
+    ("/gate0", "캐비넷 확인"),
     ("/archetypes", "추천·골든"),
 )
 REF_DIR = "gate0_reference"
@@ -58,9 +58,10 @@ REF_NOTES = (
 REVIEW_HELP = (
     "<h2>확인 필요</h2>"
     "<p>엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 듣고 누르면 바로 저장된다.</p>"
-    "<dl><dt>앰프 전용(pass)</dt><dd>캐비넷 없음. 점수·추천 대상에 넣는다.</dd>"
-    "<dt>캐비넷 포함(cab)</dt><dd>캐비넷 있음. 대상에서 뺀다.</dd></dl>"
-    '<p class="note">기울기가 가파를수록(더 큰 음수), 켑스트럼이 클수록 캐비넷일 가능성이 크다.</p>'
+    "<dl><dt>앰프 전용</dt><dd>캐비넷 없음. 점수·추천 대상에 넣는다.</dd>"
+    "<dt>캐비넷 포함</dt><dd>캐비넷 있음. 대상에서 뺀다.</dd></dl>"
+    '<p class="note">고역이 가파르게 떨어질수록(고역 기울기가 더 큰 음수), '
+    "캐비넷 울림 흔적이 클수록 캐비넷일 가능성이 크다.</p>"
 )
 # 안내(/guide)의 흐름: (이름, 누가, 무엇을 하는지, 왜 하는지, 그 단계의 화면). 명령어는 싣지 않는다.
 # 수치는 엔진 상수에서 가져온다
@@ -86,11 +87,11 @@ GUIDE_STEPS = (
         "엔진이 라이브러리 전체를 보고 두 가지 기준을 정한다: "
         "캐비넷이 섞였다고 볼 경계, 그리고 보통 품질.",
         "판정과 점수는 이 기준에 견줘 매긴다. "
-        "보통 품질은 캡처가 늘거나 Gate 0 확인이 끝나면 다시 잰다.",
+        "보통 품질은 캡처가 늘거나 캐비넷 확인이 끝나면 다시 잰다.",
         None,
     ),
     (
-        "Gate 0 확인",
+        "캐비넷 확인",
         "사람",
         "엔진이 캐비넷이 들었는지 가르지 못한 캡처를 직접 듣고 정한다.",
         "캐비넷이 이미 든 캡처를 쓰면 캐비넷이 두 번 걸려 먹먹해지므로, 추천에서 빼야 한다.",
@@ -130,19 +131,114 @@ GUIDE_STEPS = (
 GUIDE_TERMS = (
     ("프로파일", "장비(앰프·페달 등) 소리를 본뜬 파일 하나. 캡처라고도 한다."),
     (REF_LABELS["amp"], "캐비넷 없이 앰프만 본뜬 것. 점수·추천은 이것만 쓴다."),
-    (REF_LABELS["amp_cab"], "캐비넷까지 함께 본뜬 것. Gate 0에서 걸러 낸다."),
+    (REF_LABELS["amp_cab"], "캐비넷까지 함께 본뜬 것. 캐비넷 확인에서 걸러 낸다."),
     ("기준 IR", "듣는 화면의 모든 재생에 한 번 거는 캐비넷 하나."),
     ("DI 클립", "재생에 쓰는 기타 연주 녹음. 화면마다 고를 수 있다."),
-    ("Gate 0", "캡처에 캐비넷이 들었는지 가르는 판정."),
+    ("캐비넷 확인", "캡처에 캐비넷이 들었는지 가르는 판정."),
     (
-        "Q_tech",
+        "기술 품질",
         "캡처의 기술 결함을 잰 값. 심하게 나쁜 캡처는 추천에서 빠진다. "
         "0~100 점수는 참고로만 보여 준다.",
     ),
     ("아키타입", "목표로 삼는 톤의 이름표(예: 80년대 하드록 크런치)."),
-    ("등급", "캡처가 아키타입의 기준 회로와 얼마나 가까운지: 핵심 > 계열 > 약함."),
+    ("등급", "캡처가 아키타입의 기준 앰프와 얼마나 가까운지: 기준 앰프 > 같은 계열 > 일부만 맞음."),
+    (
+        "소리 특징",
+        "아키타입다운 소리를 측정값으로 적은 항목. "
+        "표 머리에 마우스를 올리면 들어 보는 법이 나온다.",
+    ),
     ("골든", "추천에서 듣고 고른 캡처의 표시(즐겨찾기). 추천 계산에는 쓰지 않는다."),
 )
+# 화면 용어(2026-12-05 사용자 결정): 저장 값·명령·주소는 그대로 두고 보이는 이름만 바꾼다
+_TIER_NAMES = {"핵심": "기준 앰프", "계열": "같은 계열", "약함": "일부만 맞음"}
+_STATUS_NAMES = {  # 프로파일 표의 상태(포함 여부·캐비넷 판정)
+    "included": "포함",
+    "excluded": "제외",
+    "failed": "실패",
+    "pass": "앰프 전용",
+    "needs_review": "확인 필요",
+    "cab": "캐비넷 포함",
+}
+_DEFECT_NAMES = {  # 결함 검사 선(qtech.FAIL_LINE)이 있는 지표만 걸린다
+    "asr_db": "앨리어싱(거친 고음 잡음)",
+    "ring_peak_db": "링잉(초고역에서 삐 하는 소리)",
+    "tail_dropout_ratio": "꼬리 끊김(소리 끝이 뚝 끊김)",
+}
+_EVEN_ODD = (
+    "배음 중 짝수 쪽이 많은지 홀수 쪽이 많은지. 높으면 둥글고 따뜻하며, 낮으면 거칠고 날이 선다. "
+    "길게 울리는 음의 소리 결을 들어 본다."
+)
+# 측정값 → (이름, 마우스를 올리면 나오는 설명: 높고 낮음이 어떻게 들리는지와 클립에서 무엇을 들을지)
+DESCRIPTOR_INFO = {
+    "thd-30": (
+        "아주 약하게 칠 때 왜곡",
+        "아주 살살 쳤을 때 소리가 지글거리는 정도. 높으면 살살 쳐도 크런치가 남고, "
+        "낮으면 깨끗하다. 가장 여리게 친 음이 깨끗한지 들어 본다.",
+    ),
+    "thd-20": (
+        "약하게 칠 때 왜곡",
+        "가볍게 쳤을 때 소리가 지글거리는 정도. 높을수록 일그러진다. "
+        "가볍게 친 음이 지글거리는지 들어 본다.",
+    ),
+    "even_odd-20": ("짝수·홀수 배음(약하게)", _EVEN_ODD),
+    "thd-10": (
+        "세게 칠 때 왜곡",
+        "힘주어 쳤을 때 소리가 지글거리는 정도. 높을수록 일그러진다. "
+        "세게 친 코드가 일그러지는지 들어 본다.",
+    ),
+    "even_odd-10": ("짝수·홀수 배음(세게)", _EVEN_ODD),
+    "thd-3": (
+        "아주 세게 칠 때 왜곡",
+        "있는 힘껏 쳤을 때 소리가 지글거리는 정도. 높을수록 일그러진다. "
+        "가장 세게 친 음이 얼마나 깨지는지 들어 본다.",
+    ),
+    "thd_max": (
+        "가장 센 왜곡",
+        "살살부터 세게까지 칠 때 가장 많이 일그러진 정도. 낮을수록 세게 쳐도 깨끗하다. "
+        "세게 친 코드가 깨지는지 들어 본다.",
+    ),
+    "drive_slope": (
+        "세기에 따른 왜곡 변화",
+        "살살 칠 때와 세게 칠 때의 왜곡 차이. 크면 피킹 세기로 클린과 크런치를 오가고, "
+        "작으면 세기와 상관없이 소리가 비슷하다. 약하게 친 곳과 세게 친 곳의 차이를 들어 본다.",
+    ),
+    "even_odd_avg": ("짝수·홀수 배음(평균)", _EVEN_ODD),
+    "palm_low": (
+        "팜뮤트 저음 길이",
+        "팜뮤트로 저음 줄을 쳤을 때 저음이 남는 시간. 짧으면 리프가 또렷하게 끊기고, "
+        "길면 묵직하게 울린다. 빠른 팜뮤트 리프에서 음이 뭉개지는지 들어 본다.",
+    ),
+    "low": (
+        "저음 60~150 Hz",
+        "저음 줄의 무게감. 높으면 두툼하지만 지나치면 웅웅거리고, 낮으면 단단하고 가볍다. "
+        "낮은 음이 웅웅거리는지 가벼운지 들어 본다.",
+    ),
+    "lowmid": (
+        "저중음 300~630 Hz",
+        "소리의 몸통이 생기는 대역. 낮으면(딥) 맑고 트이고, 높으면 두껍지만 먹먹해진다. "
+        "코드가 탁하게 뭉치는지 들어 본다.",
+    ),
+    "mid750": (
+        "중음 620~1000 Hz",
+        "소리가 앞으로 나오는 대역. 높으면 노래하듯 또렷하고, 낮으면(스쿱) 가운데가 파인 "
+        "메탈 소리가 된다. 리드 단음이 앞으로 나오는지 들어 본다.",
+    ),
+    "upmid": (
+        "고중음 1.5~3.4 kHz",
+        "피킹 순간의 또렷함(어택)이 나오는 대역. 높으면 음이 하나하나 튀어나오지만 지나치면 "
+        "귀가 따갑고, 낮으면 부드럽다. 빠른 단음이 하나하나 들리는지 들어 본다.",
+    ),
+    "bite": (
+        "바이트 2.5~4.3 kHz",
+        "코드에 붙는 까칠하게 무는 느낌. 높으면 공격적으로 뚫고 나오고, 낮으면 순하다. "
+        "코드를 친 순간 까칠하게 무는지 들어 본다.",
+    ),
+    "air": (
+        "초고역 6~11.5 kHz",
+        "반짝임과 공기감. 높으면 밝지만 쉭쉭거림도 커지고, 낮으면 차분하고 따뜻하다. "
+        "클린 코드의 반짝임이나 디스토션의 치찰음을 들어 본다.",
+    ),
+}
 # 속성 선택자 값에는 따옴표를 쓰지 않는다 — 이 글자들도 페이지 HTML의 일부다
 _STYLE = (
     ":root{color-scheme:light dark;--bg:#f7f7f8;--fg:#1d1f23;--muted:#5c6470;--line:#d3d7dd;"
@@ -221,6 +317,7 @@ _STYLE = (
     ".lead{font-size:.8rem;color:var(--muted)}.lead b{color:var(--fg)}"
     ".lead b.warn{color:var(--warn)}"
     # 프로파일 탭의 리지라인
+    ".tip{cursor:help;text-decoration:underline dotted}"  # 마우스를 올리면 설명이 나오는 말
     ".ridges{display:block;margin:8px 0;overflow:visible}"  # 끝 눈금 글자가 잘리지 않게
     ".ridges text{fill:var(--muted);font-size:11px}"
     ".ridges .grid{fill:var(--line)}.ridge-area{fill:var(--accent);fill-opacity:.3;"
@@ -270,7 +367,7 @@ def _gear(meta: dict) -> str:
 
 def _defect_note(metrics: tuple[str, ...]) -> str:
     """결함 검사에 걸린 지표 표시. 걸린 것이 없으면 빈 문자열."""
-    return f"결함: {', '.join(metrics)}" if metrics else ""
+    return f"결함: {', '.join(_DEFECT_NAMES[m] for m in metrics)}" if metrics else ""
 
 
 def _audio(src: str) -> str:
@@ -373,9 +470,9 @@ def _picker(store: Store, clip: str | None, keep: dict[str, str]) -> str:
 # 서열 표 + 항목마다 띠(2026-12-02 사용자 승인): 줄 이름 → (점 클래스, 줄 위, 줄 아래 px).
 # 태그 없음은 다른 아키타입에 있는지로 두 줄(2026-12-05 사용자 결정)
 _LANES: dict[str, tuple[int, int, int]] = {
-    "핵심": (1, 0, 18),
-    "계열": (2, 18, 36),
-    "약함": (3, 36, 57),
+    "기준 앰프": (1, 0, 18),
+    "같은 계열": (2, 18, 36),
+    "일부만 맞음": (3, 36, 57),
     "다른 아키타입": (0, 57, 87),
     "어느 아키타입에도 없음": (4, 87, 102),
 }
@@ -394,13 +491,15 @@ _PIN_JS = (
 
 def _lead(core_lead: float | None, n_core: int, n_none: int) -> str:
     if n_core == 0:
-        return '<div class="lead">핵심 없음</div>'
+        return '<div class="lead">기준 앰프 없음</div>'
     if core_lead is None:
-        return '<div class="lead">핵심 우위 —</div>'
+        return '<div class="lead">기준 앰프 우위 —</div>'
     warn = ' class="warn"' if round(core_lead) < 50 else ""  # 보이는 수로 정한다
-    few = "<br>핵심 적음" if n_core < 5 else ""  # 띠 폭(_STRIP_W)에 한 줄로 안 들어간다
-    title = f"핵심 {n_core}개가 아래 두 줄 {n_none}개보다 오른쪽에 있을 확률"
-    return f'<div class="lead" title="{title}">핵심 우위 <b{warn}>{core_lead:.0f}%</b>{few}</div>'
+    few = "<br>기준 앰프 적음" if n_core < 5 else ""  # 띠 폭(_STRIP_W)에 한 줄로 안 들어간다
+    title = f"기준 앰프 {n_core}개가 아래 두 줄 {n_none}개보다 오른쪽에 있을 확률"
+    return (
+        f'<div class="lead" title="{title}">기준 앰프 우위 <b{warn}>{core_lead:.0f}%</b>{few}</div>'
+    )
 
 
 def _strip(s: ranking.Strip, lanes: dict[str, str], shown: list[ranking.Ranked]) -> str:
@@ -455,7 +554,11 @@ def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
     scored = {t: [r for r in out.rows if r.tier == t and r.fit is not None] for t in _SHOW}
     shown = [r for t, k in _SHOW.items() for r in scored[t][:k]]
     lane = {
-        pid: t or ("어느 아키타입에도 없음" if pid in sp.nowhere else "다른 아키타입")
+        pid: _TIER_NAMES[t]
+        if t
+        else "어느 아키타입에도 없음"
+        if pid in sp.nowhere
+        else "다른 아키타입"
         for pid, t in sp.tiers.items()
     }
     n = {k: list(lane.values()).count(k) for k in _LANES}
@@ -465,10 +568,14 @@ def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
     )
     n_none = n["다른 아키타입"] + n["어느 아키타입에도 없음"]
     strips = "".join(
-        f"<th>{_strip(s, lane, shown)}{_lead(s.core_lead, n['핵심'], n_none)}</th>"
+        f"<th>{_strip(s, lane, shown)}{_lead(s.core_lead, n['기준 앰프'], n_none)}</th>"
         for s in sp.strips
     )
-    names = "".join(f"<th>{_e(s.label)}<br><small>{s.descriptor}</small></th>" for s in sp.strips)
+    names = "".join(
+        f'<th><span class="tip" title="{_e(DESCRIPTOR_INFO[s.descriptor][1])}">{_e(s.label)}</span>'
+        f"<br><small>{_e(DESCRIPTOR_INFO[s.descriptor][0])}</small></th>"
+        for s in sp.strips
+    )
     head = (
         f'<tr><th><svg class="lanes" width="100%" height="{_STRIP_H}">{lanes}</svg></th>'
         f"<th></th>{strips}</tr><tr><th>캡처</th><th>점수</th>{names}</tr>"
@@ -477,7 +584,8 @@ def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
     for t, k in _SHOW.items():
         more = f" · 위 {k}개" if len(scored[t]) > k else ""
         body += (
-            f'<tr class="g"><td colspan="{2 + len(sp.strips)}">{t} {len(scored[t])}{more}</td></tr>'
+            f'<tr class="g"><td colspan="{2 + len(sp.strips)}">'
+            f"{_TIER_NAMES[t]} {len(scored[t])}{more}</td></tr>"
         )
         for r in scored[t][:k]:
             first = r is shown[0]
@@ -494,11 +602,12 @@ def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
                 f"<td>{r.fit:.1f}</td>{cells}</tr>"
             )
     legend = (
-        '<div class="note">띠 = 결함 없는 Gate 0 통과 캡처 전부. 오른쪽이 잘 맞는 쪽이다.</div>'
+        '<div class="note">띠 = 결함 없는 앰프 전용 캡처 전부. 오른쪽이 잘 맞는 쪽이다.</div>'
         '<div class="note">가로는 값의 1~99% 구간이다. 빈 고리 = 그 밖의 값(가장자리에 둔다).</div>'
-        '<div class="note">핵심 우위 = 핵심이 아래 두 줄보다 오른쪽에 있을 확률. '
+        '<div class="note">기준 앰프 우위 = 기준 앰프가 아래 두 줄보다 오른쪽에 있을 확률. '
         "50%면 못 가른다.</div>"
-        '<div class="note">칸 = 후보 안 백분위. 행을 누르면 띠에 번호로 표시된다.</div>'
+        '<div class="note">칸 = 후보 중 위치(%). 클수록 이 항목에 잘 맞는다. '
+        "행을 누르면 띠에 번호로 표시된다.</div>"
     )
     return (
         f'<table class="rank"><thead>{head}</thead><tbody>{body}</tbody></table>{legend}'
@@ -509,7 +618,7 @@ def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
 # 프로파일 탭의 리지라인(2026-12-02 사용자 확정): 가로 범위·줄 높이·곡선 높이(viewBox 단위)
 _RIDGE_X0, _RIDGE_X1, _RIDGE_RH, _RIDGE_TOP, _RIDGE_PEAK = 190, 690, 32, 26, 38
 _RIDGE_MIN = 15  # 이보다 적은 줄은 곡선 없이 눈금만
-_RIDGE_TIERS = {"1": "핵심", "2": "핵심+계열", "3": "핵심+계열+약함"}  # 값 = 앞에서 몇 등급
+_RIDGE_TIERS = {"1": "기준 앰프만", "2": "같은 계열까지", "3": "일부만 맞음까지"}  # 앞에서 몇 등급
 
 
 def _fit_label(name: str, room: int = 24) -> str:
@@ -525,7 +634,7 @@ def _fit_label(name: str, room: int = 24) -> str:
     return out + "…"
 
 
-def _ridgeline(r: ranking.Ridges, descriptor: str) -> str:
+def _ridgeline(r: ranking.Ridges, axis_name: str) -> str:
     """줄마다 곡선(높이를 줄마다 맞춘 커널 밀도)과 캡처 하나당 눈금 하나."""
     everyone = np.asarray(r.everyone)
     lo, hi = float(everyone.min()), float(everyone.max())
@@ -543,7 +652,7 @@ def _ridgeline(r: ranking.Ridges, descriptor: str) -> str:
     n_grid = math.ceil(min(2000, max(121, 4 * (hi - lo) / bw))) if bw and hi > lo else 0
     grid = np.linspace(lo, hi, n_grid)
     rows = [
-        ("전체 · Gate 0 통과", r.everyone),
+        ("전체 · 앰프 전용", r.everyone),
         *r.rows.items(),
         ("어느 아키타입에도 없음", r.untagged),
     ]
@@ -584,11 +693,11 @@ def _ridgeline(r: ranking.Ridges, descriptor: str) -> str:
     )
     title = (
         f'<text class="axis-title" x="{(_RIDGE_X0 + _RIDGE_X1) / 2}" y="{axis_y + 16}" '
-        f'text-anchor="middle">{descriptor}</text>'
+        f'text-anchor="middle">{_e(axis_name)}</text>'
     )
     return (
         f'<svg class="ridges" width="100%" viewBox="0 0 700 {axis_y + 24}" role="img" '
-        f'aria-label="{descriptor} 분포: 전체·아키타입별·태그 없음">'
+        f'aria-label="{_e(axis_name)} 분포: 전체·아키타입별·태그 없음">'
         f"{axis}{''.join(out)}{title}</svg>"
     )
 
@@ -622,7 +731,7 @@ class App:
             bad = pipeline.qtech_defects(self.store, profiles)
             defects = f"결함 {sum(map(bool, bad.values()))}개"
         status = {
-            "Gate 0 확인": review,
+            "캐비넷 확인": review,
             "결함 검사": defects,
             "태그": f"캡처 {len(ranking.load_tags(self.store))}개",
             "골든 표시": f"골든 {sum(len(a.goldens) for a in archetypes.load(self.store))}개",
@@ -656,21 +765,22 @@ class App:
             row = (
                 f'<tr data-status="{status}"><td>{_e(p.path.parent.name)}/{_e(p.path.name)}'
                 f"{_gear(p.metadata)}</td>"
-                f"<td>{_e(status)}</td><td>{_e(reason)}</td>"
-                f"<td>{_e(p.label or '')}</td><td>{_e(verdict)}</td>"
+                f"<td>{_STATUS_NAMES[status]}</td><td>{_e(reason)}</td>"
+                f"<td>{REF_LABELS[p.label] if p.label else ''}</td>"
+                f"<td>{_STATUS_NAMES[verdict] if verdict else ''}</td>"
                 f"<td>{'' if qt is None else f'{qt.q:.1f}'}</td></tr>"
             )
             rows.append((-1.0 if qt is None else qt.q, row))
         rows.sort(key=lambda r: r[0], reverse=True)  # Q_tech 높은 순, 점수 없는 것은 뒤
-        head = "<tr><th>파일</th><th>상태</th><th>사유</th><th>라벨</th><th>Gate 0</th>"
+        head = "<tr><th>파일</th><th>상태</th><th>사유</th><th>라벨</th><th>캐비넷 확인</th>"
         body = "".join(r for _, r in rows)
-        table = f"<h2>파일 ({len(profiles)})</h2><table>{head}<th>Q_tech</th></tr>{body}</table>"
+        table = f"<h2>파일 ({len(profiles)})</h2><table>{head}<th>기술 품질</th></tr>{body}</table>"
         return _page("프로파일", self._ridge_section(q, clip, defects) + table, clip)
 
     def _ridge_section(self, q: dict, clip: str | None, defects: dict) -> str:
         descriptor = (q.get("d") or ["drive_slope"])[0]
         if descriptor not in ranking.DESCRIPTORS:
-            raise HttpError(HTTPStatus.BAD_REQUEST, f"없는 기술값: {descriptor!r}")
+            raise HttpError(HTTPStatus.BAD_REQUEST, f"없는 측정값: {descriptor!r}")
         t = (q.get("t") or ["2"])[0]
         if t not in _RIDGE_TIERS:
             raise HttpError(HTTPStatus.BAD_REQUEST, f"t는 {', '.join(_RIDGE_TIERS)} 중 하나: {t!r}")
@@ -688,20 +798,24 @@ class App:
 
         pick = (
             '<form method="get"><p>'
-            + select("d", "기술값", {d: d for d in ranking.DESCRIPTORS}, descriptor)
+            + select(
+                "d", "측정값", {d: DESCRIPTOR_INFO[d][0] for d in ranking.DESCRIPTORS}, descriptor
+            )
             + " "
             + select("t", "등급", _RIDGE_TIERS, t)
             + f" {_hidden_di(clip)}<button>보기</button></p></form>"
+            + '<p class="note">{}: {}</p>'.format(*map(_e, DESCRIPTOR_INFO[descriptor]))
         )
         if not r.everyone:
-            n = '<p class="note">그릴 캡처가 없다(Gate 0 통과·결함 없음 0개).</p>'
+            n = '<p class="note">그릴 캡처가 없다(결함 없는 앰프 전용 캡처 0개).</p>'
             return f"<h2>아키타입별 분포</h2>{pick}{n}"
         notes = (
-            "Gate 0 통과·결함 없는 캡처만. 열 때마다 지금 state로 다시 그린다. 서열과 무관하다.",
+            "결함 없는 앰프 전용 캡처만. 열 때마다 지금 데이터로 다시 그린다. 순위와 무관하다.",
             "곡선은 줄마다 높이를 맞췄다. 눈금 하나가 캡처 하나.",
             f"{_RIDGE_MIN}개 미만인 줄은 눈금만 그린다.",
         )
-        return f"<h2>아키타입별 분포</h2>{pick}{_ridgeline(r, descriptor)}" + "".join(
+        svg = _ridgeline(r, DESCRIPTOR_INFO[descriptor][0])
+        return f"<h2>아키타입별 분포</h2>{pick}{svg}" + "".join(
             f'<p class="note">{n}</p>' for n in notes
         )
 
@@ -718,14 +832,16 @@ class App:
             m = d.measurement
             src = _with_di("/audio/" + p.profile_id, clip)
             items.append(
-                f'<li><span class="desc">{_e(p.path.name)}{_gear(p.metadata)} 라벨 {_e(p.label)}'
-                f" · 기울기 {m.slope_db_per_oct:.1f} dB/oct"
-                f" · 켑스트럼 {m.cep_peak_db:.1f} dB{_peak(self.store, inputs, p.profile_id)}"
+                f'<li><span class="desc">{_e(p.path.name)}{_gear(p.metadata)} '
+                f"라벨 {REF_LABELS[p.label] if p.label else ''}"
+                f" · 고역 기울기 {m.slope_db_per_oct:.1f} dB/oct"
+                f" · 캐비넷 울림 흔적 {m.cep_peak_db:.1f} dB"
+                f"{_peak(self.store, inputs, p.profile_id)}"
                 f"</span> {_audio(src)}"
                 '<form method="post" action="/gate0/decide">'
                 f'<input type="hidden" name="profile_id" value="{p.profile_id}">{_hidden_di(clip)}'
-                '<button name="decision" value="pass">앰프 전용(pass)</button>'
-                '<button name="decision" value="cab">캐비넷 포함(cab)</button></form></li>'
+                '<button name="decision" value="pass">앰프 전용</button>'
+                '<button name="decision" value="cab">캐비넷 포함</button></form></li>'
             )
         queue = (
             f'<ul class="rows">{"".join(items)}</ul>'
@@ -736,7 +852,7 @@ class App:
             f"{_picker(self.store, clip, {})}{warn}{_ref_section(self.store, clip, inputs)}"
             f"{REVIEW_HELP}{queue}"
         )
-        return _page("Gate 0 확인 필요", body, clip)
+        return _page("캐비넷 확인", body, clip)
 
     def gate0_decide(self, form: dict) -> bytes:
         decision = _one(form, "decision")
@@ -770,7 +886,9 @@ class App:
 
         def row(pid: str, text: str, pick: str, why: str = "") -> str:
             """후보 한 줄. `text`·`pick`(아키타입을 정하는 칸이나 상태 글)은 이미 HTML이다."""
-            note = f"Q_tech {usable[pid]:.1f}" if pid in usable else _e(_defect_note(defects[pid]))
+            note = (
+                f"기술 품질 {usable[pid]:.1f}" if pid in usable else _e(_defect_note(defects[pid]))
+            )
             reason = f' <small class="why">{_e(why)}</small>' if why else ""
             peak = _peak(self.store, inputs, pid)
             return (
@@ -792,7 +910,8 @@ class App:
                 row(
                     r.profile_id,
                     _e(
-                        f"{'순위 없음' if r.rank is None else r.rank}. {r.label} — {r.tier}"
+                        f"{'순위 없음' if r.rank is None else r.rank}. {r.label}"
+                        f" — {_TIER_NAMES[r.tier]}"
                         + ("" if r.fit is None else f" · {r.fit:.1f}점")  # 정렬에 쓴 자릿수
                     ),
                     " 골든으로 지정됨"
@@ -809,12 +928,14 @@ class App:
             unlisted = len(a.goldens) - sum(r.golden for r in out.rows)  # '전체' 탭에서 지정한 것
             notes = [
                 f"{a.description} · 골든 {len(a.goldens)}개",
-                f"순서는 등급({' > '.join(ranking.TIERS)})이 먼저, 그다음 점수다.",
-                f"점수는 {' · '.join(out.terms)}의 후보 내 백분위 평균이다. 귀로 확인하지 않았다."
+                f"순서는 등급({' > '.join(_TIER_NAMES[t] for t in ranking.TIERS)})이 먼저, "
+                "그다음 점수다.",
+                f"점수는 {' · '.join(out.terms)}에서 후보 중 위치(%)의 평균이다. "
+                "귀로 확인하지 않았다."
                 if out.terms
                 else "이 아키타입은 소리 점수가 없다.",
                 f"골든의 순위: {', '.join(ranks)}" if ranks else "",
-                f"서열에 없는 골든 {unlisted}개(이 아키타입의 태그가 없다)." if unlisted else "",
+                f"순위에 없는 골든 {unlisted}개(이 아키타입의 태그가 없다)." if unlisted else "",
                 f"라이브러리에서 빠진 태그 {out.stale}개는 건너뛰었다." if out.stale else "",
             ]
             sp = ranking.spread(self.store, name, defects) if out.terms else None

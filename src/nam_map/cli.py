@@ -128,7 +128,7 @@ def cmd_archetype(a, store: Store) -> None:
             try:
                 data = json.loads(a.value)
             except (TypeError, json.JSONDecodeError) as e:
-                raise ValueError(f"서명은 JSON 목록이어야 한다: {e}") from e
+                raise ValueError(f"소리 특징은 JSON 목록이어야 한다: {e}") from e
             ranking.set_signature(store, a.name, data)
     _print(archetypes.get(store, a.name).model_dump(mode="json"))
 
@@ -250,7 +250,7 @@ def build_parser() -> argparse.ArgumentParser:
     workers(s)
     s.set_defaults(func=cmd_evaluate)
 
-    s = sub.add_parser("gate0", help="Gate 0 조정·1회 채점·확인 필요 결정")
+    s = sub.add_parser("gate0", help="캐비넷 확인(Gate 0) 조정·1회 채점·확인 필요 결정")
     s.add_argument("action", choices=["calibrate", "score", "decide"])
     s.add_argument("profile_id", nargs="?")
     s.add_argument("--decision", choices=["pass", "cab"])
@@ -258,7 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     ir_dir(s)
     s.set_defaults(func=cmd_gate0)
 
-    s = sub.add_parser("qtech", help="Q_tech 시그모이드 조정")
+    s = sub.add_parser("qtech", help="기술 품질(Q_tech) 조정")
     s.add_argument("action", choices=["calibrate"])
     s.set_defaults(func=cmd_qtech)
 
@@ -278,13 +278,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("profile_id")
     s.set_defaults(func=cmd_capture)
 
-    s = sub.add_parser("archetype", help="아키타입 목록·추가·수정·골든·소리 서명")
+    s = sub.add_parser("archetype", help="아키타입 목록·추가·수정·골든·소리 특징")
     s.add_argument("action", choices=["list", "add", "edit", "golden", "ungolden", "signature"])
     s.add_argument("name", nargs="?")
     s.add_argument(
         "value",
         nargs="?",
-        help="설명(add/edit), profile hash(golden/ungolden) 또는 서명 JSON(signature): "
+        help="설명(add/edit), profile hash(golden/ungolden) 또는 소리 특징 JSON(signature): "
         '[{"label", "descriptor", "prefer": "high"|"low"}]',
     )
     s.set_defaults(func=cmd_archetype)

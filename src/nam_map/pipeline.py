@@ -323,7 +323,7 @@ def calibrate_gate0(
 def gate0_thresholds(store: Store) -> gate0.Gate0Thresholds:
     data = store.read_calibration("gate0")
     if data is None:
-        raise ValueError("Gate 0 조정 없음 — `nam-map gate0 calibrate`를 먼저 실행해야 한다")
+        raise ValueError("캐비넷 확인 조정 없음 — `nam-map gate0 calibrate`를 먼저 실행해야 한다")
     return gate0.Gate0Thresholds(**data["thresholds"])
 
 
@@ -355,7 +355,7 @@ def decide_gate0(store: Store, profile_id: str, decision: str, ir_sha256: str) -
         raise ValueError(f"결정은 pass|cab: {decision!r}")
     j = _signal_judgments(store, list_profiles(store)).get(profile_id)
     if j is None or j.verdict != "needs_review":
-        raise ValueError(f"Gate 0 needs_review 항목이 아니다: {profile_id}")
+        raise ValueError(f"캐비넷 확인 필요 항목이 아니다: {profile_id}")
     listening.append_listening(
         store,
         "gate0_decision",
@@ -411,10 +411,10 @@ def qtech_calibration(store: Store) -> qtech.Calibration:
     """현재 Q_tech 조정. Gate 0를 다시 조정한 뒤라면 모집단이 달라졌으므로 에러."""
     meta = store.read_calibration("qtech_meta")
     if meta is None:
-        raise ValueError("Q_tech 조정 없음 — `nam-map qtech calibrate`를 먼저 실행해야 한다")
+        raise ValueError("기술 품질 조정 없음 — `nam-map qtech calibrate`를 먼저 실행해야 한다")
     if meta["gate0_fingerprint"] != thresholds_fingerprint(gate0_thresholds(store)):
         raise ValueError(
-            "Gate 0 임계값이 바뀌었다 — `nam-map qtech calibrate`를 다시 실행해야 한다"
+            "캐비넷 확인 임계값이 바뀌었다 — `nam-map qtech calibrate`를 다시 실행해야 한다"
         )
     return qtech.load_calibration(store.calibration_dir / "qtech.json")
 

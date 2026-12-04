@@ -60,7 +60,7 @@ SEED_NAMES = tuple(name for name, _, _ in _SEEDS)
 # 있어(태그 없음·약함 둘 다와 비교, 톤 단위 95% 구간) 2026-12-02 사용자 결정으로 뒤집었다.
 _SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]] = {
     "Clean_Glassy_Funk": (
-        ("전 구간 저왜율", "thd_max", "low"),
+        ("세게 쳐도 왜곡 적음", "thd_max", "low"),
         ("300~600 Hz 딥", "lowmid", "low"),
         ("초고역 낮음", "air", "low"),
     ),
@@ -79,7 +79,7 @@ _SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]]
     ),
     "90s_Prog_Thrash_Tight": (
         ("홀수차 배음 우세", "even_odd-10", "low"),
-        ("빠른 팜뮤트 감쇠", "palm_low", "low"),
+        ("팜뮤트 저음이 빨리 끊김", "palm_low", "low"),
         ("750 Hz 스쿱", "mid750", "low"),
     ),
     "Modern_Djent_Surgical": (
@@ -96,7 +96,7 @@ def seeds() -> list[Archetype]:
     return [
         Archetype(
             name=n,
-            description=f"{who} — 앵커: {anchor}",
+            description=f"{who} — 기준 앰프: {anchor}",
             signature=[Term(label=lb, descriptor=d, prefer=p) for lb, d, p in _SEED_SIGNATURES[n]],
         )
         for n, who, anchor in _SEEDS
@@ -162,7 +162,7 @@ def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0)
     j = pipeline.gate0_judgments(store, profiles).get(profile_id)
     if j is None or j.verdict != "pass":
         raise ValueError(
-            f"골든은 포함·측정된 앰프 전용 Gate 0 pass 프로파일이어야 한다: {profile_id} "
+            f"골든은 캐비넷 확인에서 앰프 전용으로 판정된 캡처여야 한다: {profile_id} "
             f"(현재 {'측정 없음·제외' if j is None else j.verdict})"
         )
     bad = pipeline.qtech_defects(store, profiles)[profile_id]
