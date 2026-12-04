@@ -246,7 +246,7 @@ def put_file(hid_fd: int, serial_path: str | Path, path: Path) -> tuple[str, boo
             send_file(fd, data, ACK_TIMEOUT_S)
         finally:
             os.close(fd)
-    except OSError as e:
+    except (OSError, termios.error) as e:  # termios.error는 OSError가 아니다
         raise AnagramError(
             f"전송이 중간에 멈췄다({e}). 페달을 껐다 켜고, neural-models에 반쯤 받은 항목이 "
             "남았으면 지운 뒤 다시 한다"

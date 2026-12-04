@@ -322,7 +322,11 @@ def _pedal(version="1.19.0", success=1, files=(), register=True, clamp=False, la
     처음부터 읽은 뒤에야 나온다(덩어리마다 ok를 먼저 보내고 쓰는 libfios 수신기처럼)."""
     store, pending = list(files), []
 
+    calls = []
+
     def page(req):
+        calls.append(1)
+        assert len(calls) < 100, "목록 읽기가 끝나지 않는다"  # 멈추지 않는 루프를 실패로 바꾼다
         if pending and req["payload"]["pageNum"] == 1:
             if pending[0] == 0:
                 store.append(pending.pop())
