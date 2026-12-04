@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from nam_map import t3k
 
 API = t3k.API_BASE
+API_HOST_RE = re.escape(t3k.API_HOST)
 
 
 class FakeClock:
@@ -144,31 +145,38 @@ def _free_port() -> int:
 
 
 def _browser(
-    reply: dict[str, str], send_state: bool = True
-) -> tuple[Callable[[str], None], list[dict[str, list[str]]]]:
-    """가짜 브라우저: 인가 주소를 받으면 그 redirect_uri로 돌아온다. 쿼리 = 받은 state + `reply`."""
+    *replies: dict[str, str | None],
+) -> tuple[Callable[[str], None], list[dict[str, list[str]]], list[int]]:
+    """가짜 브라우저: 인가 주소를 받으면 그 redirect_uri로 `replies`를 차례로 보낸다.
+
+    쿼리 = 받은 state + reply(reply 값이 덮고, 값이 None인 키는 뺀다). 콜백 응답의 상태를 모은다.
+    """
     seen: list[dict[str, list[str]]] = []
+    statuses: list[int] = []
 
     def open_browser(url: str) -> None:
         q = parse_qs(urlsplit(url).query)
         seen.append(q)
         cb = urlsplit(q["redirect_uri"][0])
-        state = {"state": q["state"][0]} if send_state else {}
-        path = f"{cb.path}?{urlencode({**state, **reply})}"
+        queries = [{"state": q["state"][0], **reply} for reply in replies]
+        paths = [
+            f"{cb.path}?{urlencode({k: v for k, v in x.items() if v is not None})}" for x in queries
+        ]
 
         def visit() -> None:
-            conn = http.client.HTTPConnection(cb.hostname, cb.port)
-            conn.request("GET", path)
-            conn.getresponse().read()
-            conn.close()
+            for path in paths:
+                conn = http.client.HTTPConnection(cb.hostname, cb.port)
+                conn.request("GET", path)
+                statuses.append(conn.getresponse().status)
+                conn.close()
 
         threading.Thread(target=visit, daemon=True).start()
 
-    return open_browser, seen
+    return open_browser, seen, statuses
 
 
 def _within(fn: Callable[[], t3k.Token], seconds: float = 10.0) -> t3k.Token:
-    """`login`은 콜백을 시간 제한 없이 기다린다 — 테스트가 멈추지 않고 실패하게 따로 돌린다."""
+    """`login`의 기본 시간 제한은 사람 기준이라 길다 — 테스트가 멈추지 않고 실패하게 따로 돌린다."""
     out: dict[str, object] = {}
 
     def run() -> None:
@@ -191,7 +199,7 @@ def test_login_trades_the_callback_code_for_a_saved_token(tmp_path: Path) -> Non
     recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
     http = httpx.Client(transport=httpx.MockTransport(recorder))
     port, path = _free_port(), tmp_path / "secrets" / "t3k_token.json"
-    browser, seen = _browser({"code": "the-code"})
+    browser, seen, _ = _browser({"code": "the-code"})
 
     token = _within(lambda: t3k.login(http, "cid", path, port=port, open_browser=browser))
 
@@ -212,22 +220,65 @@ def test_login_trades_the_callback_code_for_a_saved_token(tmp_path: Path) -> Non
     assert json.loads(path.read_text()) == token_response(1)
 
 
-@pytest.mark.parametrize(
-    ("reply", "send_state", "message"),
-    [
-        ({"state": "forged", "code": "the-code"}, True, "state 불일치"),
-        ({"code": "the-code"}, False, "state 불일치"),  # state 없는 콜백(로그인 CSRF)
-        ({"error": "access_denied"}, True, "인가 거부: access_denied"),
-    ],
-    ids=["forged-state", "no-state", "denied"],
-)
-def test_login_refuses_a_forged_or_denied_callback(tmp_path: Path, reply, send_state, message):
+def test_login_prints_the_authorization_url_for_when_no_browser_opens(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
     http = httpx.Client(transport=httpx.MockTransport(recorder))
     path = tmp_path / "secrets" / "t3k_token.json"
-    browser, _ = _browser(reply, send_state)
+    user, _, _ = _browser({"code": "the-code"})
+
+    def no_browser(url: str) -> bool:
+        # WSL처럼 열 브라우저가 없다. 사용자는 터미널에 찍힌 주소(마지막 줄)를 복사해 연다
+        user(capsys.readouterr().err.splitlines()[-1])
+        return False  # webbrowser.open은 실패를 False로 알린다
+
+    port = _free_port()
+    token = _within(lambda: t3k.login(http, "cid", path, port=port, open_browser=no_browser))
+
+    assert token == t3k.Token.model_validate(token_response(1))
+    assert json.loads(path.read_text()) == token_response(1)
+
+
+def test_login_ignores_callbacks_without_its_state_and_keeps_waiting(tmp_path: Path) -> None:
+    recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
+    http = httpx.Client(transport=httpx.MockTransport(recorder))
+    path = tmp_path / "secrets" / "t3k_token.json"
+    browser, _, statuses = _browser(
+        {"state": "forged", "code": "stolen"},
+        {"state": None, "code": "stolen"},  # state 없는 콜백(로그인 CSRF)
+        {"state": "forged", "error": "access_denied"},  # 남의 요청으로 대기를 끝내지 못한다
+        {"code": "the-code"},
+    )
+
+    token = _within(lambda: t3k.login(http, "cid", path, port=_free_port(), open_browser=browser))
+
+    assert statuses[:3] == [400, 400, 400]  # 마지막(진짜) 응답은 로그인이 끝난 뒤에 읽힐 수 있다
+    assert [parse_qs(r.content.decode())["code"] for r in recorder.requests] == [["the-code"]]
+    assert token == t3k.Token.model_validate(token_response(1))
+
+
+@pytest.mark.parametrize(
+    ("replies", "timeout_s", "message"),
+    [
+        ([{"error": "access_denied"}], 10.0, "인가 거부: access_denied"),
+        ([], 0.2, "로그인 콜백을 0.2초 안에 받지 못했다"),  # 브라우저에서 돌아오지 않았다
+    ],
+    ids=["denied", "timed-out"],
+)
+def test_login_fails_on_a_denied_callback_or_after_the_time_limit(
+    tmp_path: Path, replies, timeout_s, message
+) -> None:
+    recorder = Recorder(lambda r: httpx.Response(200, json=token_response(1)), FakeClock())
+    http = httpx.Client(transport=httpx.MockTransport(recorder))
+    path = tmp_path / "secrets" / "t3k_token.json"
+    browser, _, _ = _browser(*replies)
     with pytest.raises(t3k.AuthError, match=message):
-        _within(lambda: t3k.login(http, "cid", path, port=_free_port(), open_browser=browser))
+        _within(
+            lambda: t3k.login(
+                http, "cid", path, port=_free_port(), open_browser=browser, timeout_s=timeout_s
+            )
+        )
     assert (len(recorder.requests), path.exists()) == (0, False)  # 토큰 요청도, 파일도 없다
 
 
@@ -682,7 +733,8 @@ def test_429_waits_retry_after_then_succeeds(
 ) -> None:
     cand_path, approvals_path = approved
     api = FakeApi(TONES)
-    retry_after = ["5", "2"]
+    assert t3k.MAX_RETRY_AFTER_S == 120
+    retry_after = [str(t3k.MAX_RETRY_AFTER_S), "2"]  # 상한까지는 기다린다
     api.overrides[dl_path(1021)] = [
         httpx.Response(429, headers={"Retry-After": s}) for s in retry_after
     ]
@@ -881,6 +933,11 @@ def test_model_list_failure_fails_only_that_item(
         (
             httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
             "429 응답의 Retry-After 해석 불가: 'Wed, 21 Oct 2026 07:28:00 GMT'",
+        ),
+        (
+            httpx.Response(429, headers={"Retry-After": str(t3k.MAX_RETRY_AFTER_S + 1)}),
+            f"429 응답의 Retry-After {t3k.MAX_RETRY_AFTER_S + 1}초가 상한 "
+            f"{t3k.MAX_RETRY_AFTER_S}초를 넘는다",
         ),
     ],
 )
@@ -1083,22 +1140,76 @@ def test_download_empty_tone_ids_raises_with_zero_requests(
     assert rec.requests == []
 
 
-def test_bearer_not_sent_to_foreign_model_host(
-    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        (
+            "https://cdn.example.test/m/1021?sig=x",
+            f"model_url이 https://{t3k.API_HOST}이 아니다: https://cdn.example.test",
+        ),
+        (
+            f"http://{t3k.API_HOST}{dl_path(1021)}",
+            f"model_url이 https://{t3k.API_HOST}이 아니다: http://{t3k.API_HOST}",
+        ),
+        (f"https://{t3k.API_HOST}:abc{dl_path(1021)}", "model_url을 해석할 수 없다"),
+    ],
+    ids=["foreign-host", "plain-http", "unparseable"],
+)
+def test_model_url_off_the_api_https_host_fails_the_item_without_a_request_to_it(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path], url: str, reason: str
 ) -> None:
     cand_path, approvals_path = approved
     api = FakeApi(TONES)
-    foreign = "https://cdn.example.test/m/1021?sig=x"
+    api.models_overrides[102] = [httpx.Response(200, json=models_page(102, {1021: url}))]
+    client, rec = make_client(api, token_path, FakeClock())
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/models":
-            return httpx.Response(200, json=models_page(102, {1021: foreign}))
-        if request.url.host == "cdn.example.test":
-            return httpx.Response(200, content=api.model_bytes(1021))
-        return api(request)
+    results = t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k", tone_ids=[102])
 
-    client, rec = make_client(handler, token_path, FakeClock())
-    t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k", tone_ids=[102])
+    assert results == [t3k.ItemResult(tone_id=102, status="failed", reason=reason)]
+    assert rec.paths == ["/api/v1/tones/102", "/api/v1/models"]  # 그 주소로는 토큰도 요청도 안 간다
 
-    cdn = [r for r in rec.requests if r.url.host == "cdn.example.test"]
-    assert [r.headers.get("Authorization") for r in cdn] == [None]
+
+def test_client_refuses_a_plain_http_url_before_sending_anything(token_path: Path) -> None:
+    client, rec = make_client(lambda r: httpx.Response(200), token_path, FakeClock())
+    with pytest.raises(
+        ValueError, match=f"https가 아닌 주소에는 보내지 않는다: http://{API_HOST_RE}$"
+    ):
+        client.get(f"http://{t3k.API_HOST}{t3k.SEARCH_PATH}")
+    assert rec.requests == []
+
+
+def test_download_leaves_a_tone_already_on_disk_alone_without_a_request(
+    tmp_path: Path, token_path: Path, approved: tuple[Path, Path]
+) -> None:
+    cand_path, approvals_path = approved
+    base = tmp_path / "t3k" / "neural-models-t3k"
+    (base / "102").mkdir(parents=True)
+    # 같은 경로의 .nam이 바뀌면 프로파일 ID(sha256)가 바뀌어 결과·태그·결정이 고아가 된다
+    (base / "102" / "old.nam").write_bytes(b"kept")
+    (base / "103").mkdir()
+    (base / "103" / "tone.json").write_text("{}", encoding="utf-8")  # 모델 없는 폴더는 받는다
+    client, rec = make_client(FakeApi(TONES), token_path, FakeClock())
+
+    results = t3k.download(client, cand_path, approvals_path, root=tmp_path / "t3k")
+
+    assert results == [
+        t3k.ItemResult(tone_id=101, status="downloaded"),
+        t3k.ItemResult(tone_id=102, status="failed", reason="이미 받은 톤 — 덮어쓰지 않는다"),
+        t3k.ItemResult(tone_id=103, status="downloaded"),
+    ]
+    assert rec.paths == [
+        "/api/v1/tones/101",
+        "/api/v1/models",
+        dl_path(1011),
+        "/f1011.nam",
+        dl_path(1012),
+        "/f1012.nam",
+        "/api/v1/tones/103",
+        "/api/v1/models",
+        dl_path(1031),
+        "/f1031.nam",
+    ]
+    assert (base / "102" / "old.nam").read_bytes() == b"kept"
+    assert files_under(tmp_path / "t3k") == expected_files([101, 103]) | {
+        "neural-models-t3k/102/old.nam"
+    }
