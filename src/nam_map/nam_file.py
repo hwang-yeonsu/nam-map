@@ -1,4 +1,4 @@
-"""`.nam` 파싱·입력 판정(계획 3.2). 내용 문제는 예외 대신 `Admission`으로 돌려준다."""
+"""`.nam` 파싱·입력 판정. 내용 문제는 예외 대신 `Admission`으로 돌려준다."""
 
 import hashlib
 import json
