@@ -20,8 +20,10 @@
 import hashlib
 import html
 import math
+import traceback
 import unicodedata
 from collections.abc import Callable
+from contextlib import suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -36,6 +38,7 @@ from nam_map.store import Store
 
 HOST = "127.0.0.1"
 PORT = 8766  # anagram-tone-maker의 `cli.py studio` 기본 포트(8765)와 겹치지 않게
+MAX_FORM_BYTES = 64 * 1024  # 이 화면의 폼은 ID·이름 몇 개뿐이다
 NAV = (
     ("/guide", "안내"),
     ("/", "프로파일"),
@@ -1054,7 +1057,7 @@ def _one(d: dict, key: str) -> str:
 
 def _int(d: dict, key: str) -> int:
     v = _one(d, key)
-    if not v.isdigit():
+    if not (v.isascii() and v.isdigit()):  # isdigit()만으로는 '²'도 참이다
         raise HttpError(HTTPStatus.BAD_REQUEST, f"{key}는 0 이상 정수: {v!r}")
     return int(v)
 
@@ -1081,20 +1084,29 @@ def make_server(store: Store, port: int = PORT) -> ThreadingHTTPServer:
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, ctype: str, body: bytes) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            with suppress(BrokenPipeError, ConnectionResetError):  # 클라이언트가 끊었다
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")  # 남의 페이지가 틀에 넣지 못하게
+                self.end_headers()
+                self.wfile.write(body)
 
         def _dispatch(self, fn: Callable[[], bytes], ctype: str) -> None:
+            # 응답을 다 만든 뒤 한 번만 보낸다 — 보내다 끊긴 연결에 다시 보내지 않는다
+            status, text = 200, "text/plain; charset=utf-8"
             try:
-                self._send(200, ctype, fn())
+                body = fn()
             except HttpError as e:
-                self._send(e.status, "text/plain; charset=utf-8", str(e).encode())
+                status, ctype, body = e.status, text, str(e).encode()
             except (ValueError, OSError) as e:
                 # 설정 누락(기준 IR·DI 없음)·읽을 수 없는 파일은 409, 입력 오류도 사유를 남긴다
-                self._send(409, "text/plain; charset=utf-8", str(e).encode())
+                status, ctype, body = 409, text, str(e).encode()
+            except Exception:
+                traceback.print_exc()  # 사유는 서버 로그에만 — 응답에 경로·traceback을 싣지 않는다
+                status, ctype, body = 500, text, b"internal server error"
+            self._send(status, ctype, body)
 
         def _trusted(self) -> bool:
             """DNS rebinding(Host)과 다른 사이트의 폼 제출(Origin)을 막는다."""
@@ -1130,8 +1142,11 @@ def make_server(store: Store, port: int = PORT) -> ThreadingHTTPServer:
 
         def _form(self) -> dict:
             length = self.headers.get("Content-Length", "0")
-            if not length.isdigit():
+            if not (length.isascii() and length.isdigit()):
                 raise HttpError(HTTPStatus.BAD_REQUEST, f"Content-Length는 0 이상 정수: {length!r}")
+            if int(length) > MAX_FORM_BYTES:  # 읽기 전에 거절한다
+                too_large = HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+                raise HttpError(too_large, f"본문은 {MAX_FORM_BYTES}바이트까지: {length}")
             return parse_qs(self.rfile.read(int(length)).decode())
 
         def log_message(self, *args) -> None:

@@ -488,14 +488,96 @@ def test_cross_origin_post_and_foreign_host_are_rejected(app):
     assert pipeline.gate0_decisions(store) == {pid: "pass"}
 
 
-def test_malformed_content_length_is_400(app):
+@pytest.mark.parametrize("length", ["abc", "²"])  # '²'는 isdigit()이 참이지만 int()가 못 읽는다
+def test_malformed_content_length_is_400(app, length):
     conn = http.client.HTTPConnection("127.0.0.1", int(app[2].rsplit(":", 1)[1]))
     conn.putrequest("POST", "/golden")
-    conn.putheader("Content-Length", "abc")
+    conn.putheader("Content-Length", length)
     conn.endheaders()
     resp = conn.getresponse()
     assert (resp.status, "Content-Length" in resp.read().decode()) == (400, True)
     conn.close()
+
+
+def test_a_post_body_over_the_cap_is_413_before_it_is_read(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    pid = by_name(entries)["cal-near"].profile_id
+    form = {"profile_id": pid, "decision": "pass"}
+    fill = web.MAX_FORM_BYTES - len(urllib.parse.urlencode({**form, "pad": ""}))
+    status, _ = _post(base + "/gate0/decide", {**form, "pad": "x" * fill})  # 상한까지는 받는다
+    assert (status, pipeline.gate0_decisions(store)) == (200, {pid: "pass"})
+    # 본문은 보내지 않는다 — 서버가 읽으려 들면 시간 초과로 실패한다
+    conn = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=5)
+    conn.putrequest("POST", "/gate0/decide")
+    conn.putheader("Content-Length", str(web.MAX_FORM_BYTES + 1))
+    conn.endheaders()
+    resp = conn.getresponse()
+    assert (resp.status, str(web.MAX_FORM_BYTES) in resp.read().decode()) == (413, True)
+    conn.close()
+
+
+def test_every_response_carries_the_security_headers(app):
+    _, entries, base, _ = app
+    port = base.rsplit(":", 1)[1]
+    requests = [
+        urllib.request.Request(base + "/"),
+        urllib.request.Request(base + "/nope"),
+        urllib.request.Request(base + "/", headers={"Host": f"evil.example:{port}"}),
+        urllib.request.Request(f"{base}/audio/{by_name(entries)['cal-near'].profile_id}"),
+    ]
+    got = []
+    for req in requests:
+        try:
+            with urllib.request.urlopen(req) as r:
+                status, headers = r.status, r.headers
+        except urllib.error.HTTPError as e:
+            status, headers = e.code, e.headers
+        got.append((status, headers["X-Content-Type-Options"], headers["X-Frame-Options"]))
+    # 200 페이지, 404, 403(남의 Host), 409(기준 IR 없음)
+    assert got == [(s, "nosniff", "DENY") for s in (200, 404, 403, 409)]
+
+
+def test_an_unexpected_error_is_500_with_the_traceback_only_in_the_server_log(
+    app, monkeypatch, capsys
+):
+    _, _, base, tmp_path = app
+    secret = str(tmp_path / "internal" / "path")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(pipeline, "list_profiles", broken)
+    got = _get(base + "/")
+    assert got == (500, "text/plain; charset=utf-8", b"internal server error")
+    err = capsys.readouterr().err
+    assert ("Traceback" in err, f"RuntimeError: {secret}" in err) == (True, True)
+
+
+class _HungUpSocket:
+    """클라이언트가 끊은 연결: 보낸 요청은 읽히고, 응답을 쓰면 실제 소켓처럼 `error`가 난다."""
+
+    def __init__(self, request: bytes, error: OSError) -> None:
+        self.request, self.error, self.writes = request, error, 0
+
+    def makefile(self, mode: str, *args) -> io.BytesIO:
+        return io.BytesIO(self.request)
+
+    def sendall(self, data) -> None:
+        self.writes += 1
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError, ConnectionResetError])
+def test_a_client_that_hung_up_gets_no_second_response(tmp_path, error):
+    server = web.make_server(Store(root=tmp_path), port=0)
+    host = f"127.0.0.1:{server.server_address[1]}"
+    sock = _HungUpSocket(f"GET /guide HTTP/1.0\r\nHost: {host}\r\n\r\n".encode(), error())
+    try:
+        server.RequestHandlerClass(sock, ("127.0.0.1", 0), server)  # 예외 없이 끝난다
+    finally:
+        server.server_close()
+    assert sock.writes == 1
 
 
 def test_archetype_names_are_escaped_in_the_list_and_url_encoded_in_tab_links(app):
@@ -1047,6 +1129,7 @@ def test_gate0_reference_audio_plays_plain_and_through_the_extra_cab(app):
         ("kind=amp&index=2&cab=0", 400, "범위 밖 인덱스 2 (0~1)"),
         ("kind=amp_cab&index=1&cab=0", 400, "범위 밖 인덱스 1 (0~0)"),
         ("kind=amp&index=-1&cab=0", 400, "index는 0 이상 정수: '-1'"),
+        ("kind=amp&index=%C2%B2&cab=0", 400, "index는 0 이상 정수: '²'"),  # isdigit()만 참
         ("kind=amp&cab=0", 400, "index 필요"),
         ("kind=amp&index=0", 400, "cab 필요"),
         ("kind=amp&index=0&cab=2", 400, "cab은 0|1: '2'"),
