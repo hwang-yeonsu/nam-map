@@ -226,6 +226,28 @@ DEFECT_SHOWN = {  # 결함 검사 지표 → 화면 이름
 }
 
 
+def _qtech_stale_notes(base):
+    """Q_tech 값을 보이는 두 화면(/, /archetypes)의 (상태, 낡음 줄 수)."""
+    got = [_get(base + page) for page in ("/", "/archetypes")]
+    return [(status, body.decode().count(pipeline.QTECH_STALE)) for status, _, body in got]
+
+
+def test_qtech_pages_say_so_after_a_gate0_decision_moved_the_calibration_set(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    assert _qtech_stale_notes(base) == [(200, 0), (200, 0)]
+    pid = by_name(entries)["cal-near"].profile_id  # 조정용 절반의 확인 필요 캡처
+    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
+    assert _qtech_stale_notes(base) == [(200, 1), (200, 1)]
+
+
+def test_qtech_pages_stay_up_while_a_calibration_capture_is_not_measured(app):
+    store, entries, base, _ = app
+    e = next(e for e in entries if e.spec.gear_type == "amp" and e.side == 0)
+    (store.results_dir / f"{e.profile_id}.json").unlink()  # 라이브러리에 넣고 아직 안 잰 상태
+    assert _qtech_stale_notes(base) == [(200, 1), (200, 1)]
+
+
 # ---- 프로파일 탭의 리지라인(2026-12-02 사용자 확정 설계) ----
 
 RIDGE_X0, RIDGE_X1, RIDGE_TOP, RIDGE_RH, RIDGE_PEAK = 190, 690, 26, 32, 38

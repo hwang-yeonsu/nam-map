@@ -373,6 +373,12 @@ def _defect_note(metrics: tuple[str, ...]) -> str:
     return f"결함: {', '.join(_DEFECT_NAMES[m] for m in metrics)}" if metrics else ""
 
 
+def _qtech_stale_note(store: Store, profiles) -> str:
+    """Q_tech 값을 보이는 화면의 한 줄: 조정 뒤 캡처 구성이 바뀌었으면 알린다."""
+    stale = pipeline.qtech_stale(store, profiles)
+    return f'<p class="note">{_e(pipeline.QTECH_STALE)}</p>' if stale else ""
+
+
 def _audio(src: str) -> str:
     return f'<audio controls preload="none" src="{_e(src)}"></audio>'
 
@@ -777,7 +783,10 @@ class App:
         rows.sort(key=lambda r: r[0], reverse=True)  # Q_tech 높은 순, 점수 없는 것은 뒤
         head = "<tr><th>파일</th><th>상태</th><th>사유</th><th>라벨</th><th>캐비넷 확인</th>"
         body = "".join(r for _, r in rows)
-        table = f"<h2>파일 ({len(profiles)})</h2><table>{head}<th>기술 품질</th></tr>{body}</table>"
+        table = (
+            f"<h2>파일 ({len(profiles)})</h2>{_qtech_stale_note(self.store, profiles)}"
+            f"<table>{head}<th>기술 품질</th></tr>{body}</table>"
+        )
         return _page("프로파일", self._ridge_section(q, clip, defects) + table, clip)
 
     def _ridge_section(self, q: dict, clip: str | None, defects: dict) -> str:
@@ -989,7 +998,9 @@ class App:
                 )
             )
         keep = {"all": "1"} if show_all else {"archetype": name} if name else {}
-        return _page("추천·골든", f"{_picker(self.store, clip, keep)}{warn}{head}{section}", clip)
+        stale = _qtech_stale_note(self.store, profiles)
+        body = f"{_picker(self.store, clip, keep)}{warn}{stale}{head}{section}"
+        return _page("추천·골든", body, clip)
 
     def golden(self, form: dict) -> bytes:
         clip = self._clip(form)  # 저장하기 전에 확인한다

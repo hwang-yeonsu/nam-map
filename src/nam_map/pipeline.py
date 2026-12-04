@@ -410,6 +410,27 @@ def calibrate_qtech(store: Store) -> qtech.Calibration:
     return cal
 
 
+QTECH_STALE = "기술 품질 조정이 낡았다 — 조정 뒤 캡처 구성이 바뀜"
+
+
+def qtech_stale(store: Store, profiles: Sequence[Profile]) -> bool:
+    """Q_tech 조정 뒤 그 모집단(조정용 앰프 전용 중 Gate 0 pass)이 바뀌었는가.
+
+    Gate 0 결정 하나로도 바뀐다. 예외 대신 화면·리포트가 한 줄로 알린다 — Q_tech는 서열에 쓰지
+    않는 참고값이다. 측정 안 된 캡처는 모집단 밖으로 센다. 조정이 없으면 낡을 것도 없다.
+    """
+    meta = store.read_calibration("qtech_meta")
+    if meta is None:
+        return False
+    try:
+        side = amp_split(profiles).calibration.profile_ids
+    except ValueError:  # 조정용 앰프 전용이 모자라 지금은 조정 모집단을 만들 수 없다
+        return True
+    j = gate0_judgments(store, profiles)
+    ids = sorted(pid for pid in side if pid in j and j[pid].verdict == "pass")
+    return meta["input_fingerprint"] != gate0.fingerprint(ids)
+
+
 def qtech_calibration(store: Store) -> qtech.Calibration:
     """현재 Q_tech 조정. Gate 0를 다시 조정한 뒤라면 모집단이 달라졌으므로 에러."""
     meta = store.read_calibration("qtech_meta")

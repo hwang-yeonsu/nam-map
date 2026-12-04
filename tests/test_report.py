@@ -122,6 +122,25 @@ def test_markdown_has_no_profile_ids_or_file_names(built):
     assert [e.spec.tone for e in entries if f"{e.spec.tone}/" in md] == []
 
 
+def test_qtech_line_gets_a_note_once_the_calibration_set_moved(tmp_path):
+    store, entries = build_library(tmp_path)
+    irs = gate0.synth_cab_responses(4)
+    pipeline.calibrate_gate0(store, irs[:2], irs[2:])
+    pipeline.calibrate_qtech(store)
+
+    def after_the_qtech_line() -> tuple[str, int]:
+        md = report.render(report.collect(store, tmp_path / "defects"))
+        lines = md.splitlines()
+        i = next(i for i, x in enumerate(lines) if x.startswith("- Q_tech 조정: "))
+        return lines[i + 1], md.count(pipeline.QTECH_STALE)
+
+    assert after_the_qtech_line()[1] == 0
+    assert after_the_qtech_line()[0].startswith("- validation_esr 보유: ")
+    used = pipeline.qtech_calibration_ids(store, pipeline.list_profiles(store))[0]
+    next(e for e in entries if e.profile_id == used).path.unlink()  # 조정에 쓴 캡처가 빠졌다
+    assert after_the_qtech_line() == (f"- {pipeline.QTECH_STALE}", 1)
+
+
 @pytest.mark.parametrize(("overall", "want"), [(0.95, "통과"), (0.94, "미통과"), (None, "미통과")])
 def test_row1_status_follows_defect_regression(built, monkeypatch, overall, want):
     store, _, tmp = built

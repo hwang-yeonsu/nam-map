@@ -125,6 +125,7 @@ def collect(store: Store, defects_dir: Path) -> dict:
         "qtech": {
             "calibration_profiles": qmeta.get("calibration_profiles"),
             "calibration_tones": qmeta.get("calibration_tones"),
+            "stale": pipeline.qtech_stale(store, profiles),
             "scored_profiles": len(scores),
             "quantiles": {
                 mv: _quantiles([s[mv].q for s in scores.values() if mv in s])
@@ -413,6 +414,7 @@ def render(d: dict) -> str:
         f"- Gate 0 판정(라벨/판정): {d['gate0_verdicts']}",
         f"- Q_tech 조정: {q['calibration_profiles']}개·{q['calibration_tones']}톤, 점수 대상 "
         f"{q['scored_profiles']}개, 사분위(0.5 / 1.0 서브모델): {q['quantiles']}",
+        *([f"- {pipeline.QTECH_STALE}"] if q["stale"] else []),
         f"- validation_esr 보유: {d['inputs']['esr_files']}/{d['inputs']['files']}개(U5: 표시만)",
         "",
         "## 행별 증거",

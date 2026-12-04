@@ -386,6 +386,41 @@ def test_qtech_scores_reject_stale_calibration_after_gate0_change(tmp_path):
         pipeline.qtech_scores(store, pipeline.list_profiles(store))
 
 
+def test_qtech_staleness_follows_the_calibration_population(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    names, ir = by_name(entries), "c" * 64
+
+    def stale() -> bool:
+        return pipeline.qtech_stale(store, pipeline.list_profiles(store))
+
+    assert stale() is False  # 조정 전: 낡을 조정이 없다
+    pipeline.calibrate_qtech(store)
+    assert stale() is False
+    pipeline.decide_gate0(store, names["score-cab-like"].profile_id, "pass", ir)  # 채점용 절반
+    assert stale() is False
+    pipeline.decide_gate0(store, names["cal-near"].profile_id, "pass", ir)  # 조정용 절반에 하나 더
+    assert stale() is True
+    # 낡아도 예외 없이 옛 조정으로 점수를 낸다 — 방금 pass가 된 캡처도 받는다
+    scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
+    assert names["cal-near"].profile_id in scores
+    pipeline.calibrate_qtech(store)
+    assert stale() is False
+
+
+def test_qtech_staleness_counts_an_unmeasured_capture_out_and_survives_a_too_small_split(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    cal = [e for e in entries if e.spec.gear_type == "amp" and e.side == 0]
+    passing = next(e for e in cal if e.spec.slope not in (CAB_SLOPE, NEAR_SLOPE))
+    (store.results_dir / f"{passing.profile_id}.json").unlink()  # 아직 안 잰 캡처
+    assert pipeline.qtech_stale(store, pipeline.list_profiles(store)) is True
+    for e in cal:  # 조정용 앰프 전용이 20개 아래: 지금은 조정 모집단을 만들 수 없다
+        e.path.unlink()
+    assert pipeline.qtech_stale(store, pipeline.list_profiles(store)) is True
+
+
 def test_qtech_defects_cover_gate0_pass_and_read_the_rank_submodel(tmp_path):
     store, entries = build_library(tmp_path)
     write_gate0_thresholds(store)  # Q_tech 조정 없이도 된다(선은 상수다)
