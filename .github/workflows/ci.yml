@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_FROZEN: "1" # uv run도 uv.lock을 다시 풀거나 고쳐 쓰지 않는다
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv는 v8부터 주 버전 태그(@v10)를 내지 않는다 — 바뀌지 않는 릴리스 태그로 고정
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run mypy
+      - run: uv run pytest
