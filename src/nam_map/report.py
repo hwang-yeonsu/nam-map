@@ -276,7 +276,10 @@ def _row3(d: dict) -> list[str]:
 
 
 def _last_run(inp: dict, run: dict | None) -> str:
-    head = f"포함 {inp['included']}개 측정(현재 엔진 버전 결과), 추론 실패 {inp['failed']}"
+    head = (
+        f"포함 {inp['included']}개 측정(현재 엔진 버전·자극·기준 IR 결과), "
+        f"추론 실패 {inp['failed']}"
+    )
     if run is None:
         return f"{head}; 측정 실행 시간 기록 없음(기록 도입 전 측정)"
     return (

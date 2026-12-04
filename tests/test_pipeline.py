@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 import pytest
+from fixtures import a2_dict, write_nam
 from pipeline_fixtures import (
     CAB_SLOPE,
     NEAR_SLOPE,
@@ -18,6 +19,7 @@ from pipeline_fixtures import (
 
 from nam_map import gate0, pipeline, qtech
 from nam_map.models import Admission, AdmissionStatus
+from nam_map.store import REFERENCE_IRS, irs_sha256
 
 
 @pytest.fixture(scope="module")
@@ -61,6 +63,35 @@ def test_unmeasured_included_profile_is_error_not_dropped(tmp_path):
         pipeline.require_measured(profiles)
 
 
+def test_results_made_with_other_reference_irs_count_as_unmeasured(tmp_path):
+    store, entries = build_library(tmp_path)
+    # 다른 기준 IR로 evaluate를 다시 시작한 직후: config의 지문이 저장된 결과와 다르다
+    store.write_state("config", {**store.read_state("config"), REFERENCE_IRS: "a" * 64})
+    profiles = pipeline.list_profiles(store)
+    n = sum(e.spec.gear_type in ("amp", "amp_cab") for e in entries)
+    assert [p.measured for p in pipeline.included(profiles)] == [False] * n
+    with pytest.raises(ValueError, match=f"측정 안 된 포함 프로파일 {n}개"):
+        pipeline.require_measured(profiles)
+
+
+def test_evaluate_measures_again_when_the_reference_irs_change(tmp_path):
+    lib = tmp_path / "lib"
+    amp = write_nam(lib, a2_dict(metadata={"gear_type": "amp", "gear_make": "A"}), "t1", "a.nam")
+    store = pipeline.Store(root=tmp_path / "local")
+    ir_dir = tmp_path / "irs"
+    first, second = gate0.synth_cab_responses(2)
+    _write_wav(ir_dir / pipeline.REFERENCE_TONE / "a.wav", first)
+    pipeline.evaluate(lib, store, ir_dir, workers=1)
+    _write_wav(ir_dir / pipeline.REFERENCE_TONE / "a.wav", second)  # 같은 이름, 다른 내용
+    pipeline.evaluate(lib, store, ir_dir, workers=1)
+    assert pipeline.read_eval_log(store)["measured"] == 1  # 캐시로 건너뛰지 않았다
+    want = irs_sha256(pipeline.reference_irs(ir_dir))
+    pid = hashlib.sha256(amp.read_bytes()).hexdigest()
+    saved = json.loads((store.results_dir / f"{pid}.json").read_text())
+    assert (store.read_state("config")[REFERENCE_IRS], saved[REFERENCE_IRS]) == (want, want)
+    assert [p.measured for p in pipeline.list_profiles(store)] == [True]
+
+
 def test_inference_failure_from_evaluate_log_is_failed(tmp_path):
     store, entries = build_library(tmp_path)
     pid = entries[0].profile_id
@@ -82,8 +113,6 @@ def test_user_label_applies_at_read_time(tmp_path):
 
 
 def test_esr_flag_reads_training_metadata(tmp_path):
-    from fixtures import a2_dict, write_nam
-
     store, _ = build_library(tmp_path, specs=[], measure=False)
     lib_dir = tmp_path / "lib"
     meta = {"gear_type": "amp", "gear_make": "A", "gear_model": "B"}

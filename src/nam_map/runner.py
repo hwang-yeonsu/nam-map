@@ -66,7 +66,7 @@ def run_stimuli(model: torch.nn.Module, stimuli: Mapping[str, np.ndarray]) -> di
 class BatchRecord:
     file: NamFile  # submodels는 비운다(메모리)
     admission: Admission  # 측정 중 예외가 나면 failed("추론 실패: …")
-    cached: bool  # 같은 hash·엔진 버전 결과가 있어 측정을 건너뜀
+    cached: bool  # 같은 hash·측정 입력(엔진 버전·자극·기준 IR)의 결과가 있어 측정을 건너뜀
 
 
 def _init_worker() -> None:

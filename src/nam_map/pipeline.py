@@ -26,7 +26,7 @@ from nam_map import stimuli as st
 from nam_map.models import Admission, AdmissionStatus
 from nam_map.nam_file import NamFile, read_nam, validate_labels
 from nam_map.split import Split, split_profiles
-from nam_map.store import Store, write_json_atomic
+from nam_map.store import REFERENCE_IRS, Store, irs_sha256, write_json_atomic
 
 RANK_MV = "1.0"  # 순위·조정 기준 서브모델 키(U2)
 S2_ARRAY = "s2_out_1.0"  # Gate 0 합성 양성용 S2 원출력 전체(max_value=1.0)
@@ -90,6 +90,9 @@ def evaluate(
     if not paths:
         raise FileNotFoundError(f".nam 파일 없음: {library_dir}")
     irs = tuple(reference_irs(ir_dir))
+    # 이번에 저장하는 결과가 이 지문을 단다. 읽는 쪽도 이 값과 비교하므로 측정 전에 적는다
+    config = store.read_state("config") or {}
+    store.write_state("config", {**config, REFERENCE_IRS: irs_sha256(irs)})
     labels = store.read_state("labels") or {}
     start = time.monotonic()
     records = runner.evaluate_batch(

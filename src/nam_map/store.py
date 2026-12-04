@@ -1,18 +1,27 @@
 """로컬 파일 저장소(계획 3.1). 원시 측정값만 캐시한다 — 판정·점수는 저장하지 않는다."""
 
+import hashlib
 import json
 import os
 import re
 import tempfile
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-# 측정 코드가 바뀌면 올린다. 저장된 결과의 버전이 다르면 다시 측정한다.
+from nam_map import stimuli as st
+
+# 측정 코드가 바뀌면 올린다(tests/test_store.py가 측정 출력을 고정값으로 묶어 둔다).
+# 자극·기준 IR은 내용 지문으로 따로 비교한다. 결과를 만든 입력 하나라도 지금과 다르면 다시 측정한다.
 ENGINE_VERSION = "1"
+# 기준 IR 지문: evaluate가 측정 전에 config에 적고, 결과 메타에 같은 이름으로 남는다
+REFERENCE_IRS = "reference_irs_sha256"
+_INPUT_NAMES = {"engine_version": "엔진 버전", "stimuli_sha256": "자극", REFERENCE_IRS: "기준 IR"}
 STATE_NAMES = frozenset(
     {
         "config",
@@ -60,6 +69,27 @@ def _read_json(path: Path) -> Any | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
+@cache
+def stimuli_sha256() -> str:
+    """측정 자극 전체(이름·분석 구간·신호 바이트)의 지문.
+
+    프로세스당 한 번 계산한다 — 요청마다 결과 수백 개와 비교한다."""
+    h = hashlib.sha256()
+    for s in st.build_stimuli().values():
+        h.update(repr((s.name, s.segments, s.notes, s.f0_hz)).encode())
+        h.update(s.signal.tobytes())
+    return h.hexdigest()
+
+
+def irs_sha256(irs: Sequence[np.ndarray]) -> str:
+    """기준 IR 배열(측정에 넘기는 그대로)의 지문."""
+    h = hashlib.sha256()
+    for a in irs:
+        h.update(f"{a.dtype.str}{a.shape}".encode())
+        h.update(np.ascontiguousarray(a).tobytes())
+    return h.hexdigest()
+
+
 def _check_pid(profile_id: str) -> None:
     if not _SHA256.match(profile_id):
         raise ValueError(f"profile_id는 소문자 sha256 hex여야 한다: {profile_id!r}")
@@ -84,12 +114,26 @@ class Store:
     def calibration_dir(self) -> Path:
         return self.root / "calibration"
 
-    # 원시 측정값: results/<sha256>.npz(배열) 먼저, .json(스칼라 + 엔진 버전)을 마지막에 쓴다.
+    def result_inputs(self) -> dict[str, str | None]:
+        """결과가 맞아야 할 측정 입력. 엔진 버전·자극은 지금 코드, 기준 IR은 마지막 evaluate가
+        config에 적은 지문이다(없으면 None: 결함 결과처럼 기준 IR을 적지 않는 저장소)."""
+        return {
+            "engine_version": ENGINE_VERSION,
+            "stimuli_sha256": stimuli_sha256(),
+            REFERENCE_IRS: (self.read_state("config") or {}).get(REFERENCE_IRS),
+        }
+
+    def _stale_inputs(self, meta: dict[str, Any]) -> list[str]:
+        """저장 때와 지금이 다른 입력의 이름. 필드가 없는 옛 결과는 다르다고 본다(fail closed)."""
+        now = self.result_inputs()
+        return [_INPUT_NAMES[k] for k, v in now.items() if k not in meta or meta[k] != v]
+
+    # 원시 측정값: results/<sha256>.npz(배열) 먼저, .json(스칼라 + 측정 입력)을 마지막에 쓴다.
     # .json이 커밋 표시다.
     def has_result(self, profile_id: str) -> bool:
         _check_pid(profile_id)
         meta = _read_json(self.results_dir / f"{profile_id}.json")
-        return meta is not None and meta["engine_version"] == ENGINE_VERSION
+        return meta is not None and not self._stale_inputs(meta)
 
     def save_result(
         self, profile_id: str, scalars: dict[str, Any], arrays: dict[str, np.ndarray]
@@ -102,7 +146,7 @@ class Store:
         )
         write_json_atomic(
             self.results_dir / f"{profile_id}.json",
-            {"engine_version": ENGINE_VERSION, "scalars": scalars},
+            {**self.result_inputs(), "scalars": scalars},
         )
 
     def load_scalars(self, profile_id: str) -> dict[str, Any]:
@@ -112,9 +156,9 @@ class Store:
         meta = _read_json(json_path)
         if meta is None:
             raise FileNotFoundError(json_path)
-        if meta["engine_version"] != ENGINE_VERSION:
+        if stale := self._stale_inputs(meta):
             raise ValueError(
-                f"엔진 버전 불일치: 저장 {meta['engine_version']} ≠ 현재 {ENGINE_VERSION}"
+                f"측정 입력이 저장 때와 다르다({', '.join(stale)}) — 다시 측정해야 한다"
             )
         return meta["scalars"]
 
