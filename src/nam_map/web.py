@@ -167,8 +167,8 @@ _STYLE = (
     ".rows>li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 14px;"
     "margin:8px 0;border:1px solid var(--line);border-radius:6px;background:var(--card)}"
     ".rows form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}"
-    # 긴 캡처 이름(밑줄로 이은 한 낱말)도 좁은 화면 안에서 접힌다
-    ".desc{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}"
+    # 긴 캡처 이름(밑줄로 이은 한 낱말)은 줄을 넘길 때만 쪼갠다 — 폭이 되면 낱말을 지킨다
+    ".desc{flex:1 1 240px;max-width:100%;overflow-wrap:break-word}"
     ".gear{color:var(--muted)}td .gear{display:block}"
     ".play{display:flex;flex-direction:column;font-size:.9rem}"
     "audio{width:280px;max-width:100%;height:36px;vertical-align:middle}"
@@ -394,7 +394,7 @@ def _lead(core_lead: float | None, n_core: int, n_none: int) -> str:
     if core_lead is None:
         return '<div class="lead">핵심 우위 —</div>'
     warn = ' class="warn"' if round(core_lead) < 50 else ""  # 보이는 수로 정한다
-    few = "<br>핵심 적음" if n_core < 5 else ""  # 띠 폭(150px)에 한 줄로 안 들어간다
+    few = "<br>핵심 적음" if n_core < 5 else ""  # 띠 폭(_STRIP_W)에 한 줄로 안 들어간다
     title = f"핵심 {n_core}개가 태그 없음 {n_none}개보다 오른쪽에 있을 확률"
     return f'<div class="lead" title="{title}">핵심 우위 <b{warn}>{core_lead:.0f}%</b>{few}</div>'
 

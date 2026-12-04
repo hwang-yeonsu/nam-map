@@ -617,7 +617,7 @@ def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
         ".rows>li{display:flex;flex-wrap:wrap",  # 좁은 폭에서 줄바꿈되는 행
         "button[value=pass]{",
         "button[value=cab]{",
-        ".desc{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}",  # 긴 이름도 화면 안에서 접힌다
+        ".desc{flex:1 1 240px;max-width:100%;overflow-wrap:break-word}",  # 긴 이름도 화면 안에서
         ".rank thead tr:first-child th{vertical-align:top}",  # 등급 이름과 띠의 줄을 맞춘다
         ".rank tr[data-pid] td:first-child{min-width:14em}",  # 좁은 화면에서도 이름 칸 폭
         ".ridges{display:block;margin:8px 0;overflow:visible}",  # 끝 눈금 글자가 잘리지 않게
@@ -807,6 +807,7 @@ def test_gate0_says_so_when_nothing_needs_review(app):
     html = _get(base + "/gate0")[2].decode()
     after = html.split("<h2>확인 필요</h2>")[1]
     assert (_texts(after, "p"), _srcs(after)) == ([*REVIEW_HELP, "확인할 캡처가 없다."], [])
+    assert re.findall(r"<(ul|ol)[ >]", after) == []  # 빈 목록 대신 위 한 줄
 
 
 @pytest.mark.parametrize(
@@ -1386,6 +1387,9 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
     scored = {t: [r for r in want.rows if r.tier == t and r.fit is not None] for t in SHOW}
     shown = [r for t, k in SHOW.items() for r in scored[t][:k]]
     cols = 2 + len(sp.strips)
+    # 머리 첫 줄 = 등급 이름과 띠(위 맞춤 규칙이 가리키는 줄), 둘째 줄 = 항목 이름
+    head = re.findall(r"<thead>(.*?)</thead>", blues, re.S)[0]
+    assert re.findall(r"<tr><th>(<svg class=.lanes.|캡처)", head) == ['<svg class="lanes"', "캡처"]
     # 등급마다 머리 줄과 위 몇 개(핵심 5, 계열·약함 3)
     assert re.findall(r'<tr class="g"><td colspan="(\d+)">([^<]*)</td></tr>', blues) == [
         (str(cols), f"{t} {len(scored[t])} · 위 {k}개") for t, k in SHOW.items()
