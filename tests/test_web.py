@@ -617,7 +617,7 @@ def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
         ".rows>li{display:flex;flex-wrap:wrap",  # 좁은 폭에서 줄바꿈되는 행
         "button[value=pass]{",
         "button[value=cab]{",
-        ".desc{flex:1 1 240px;max-width:100%;overflow-wrap:break-word}",  # 긴 이름도 화면 안에서
+        ".desc{flex:1 1 240px;max-width:100%;overflow-wrap:break-word}",  # 줄 폭 안에서만 쪼갠다
         ".rank thead tr:first-child th{vertical-align:top}",  # 등급 이름과 띠의 줄을 맞춘다
         ".rank tr[data-pid] td:first-child{min-width:14em}",  # 좁은 화면에서도 이름 칸 폭
         ".ridges{display:block;margin:8px 0;overflow:visible}",  # 끝 눈금 글자가 잘리지 않게
