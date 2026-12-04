@@ -162,7 +162,7 @@ def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0)
     j = pipeline.gate0_judgments(store, profiles).get(profile_id)
     if j is None or j.verdict != "pass":
         raise ValueError(
-            f"골든은 포함·측정된 앰프 전용 Gate 0 pass 프로파일이어야 한다: {profile_id} "
+            f"골든은 캐비넷 확인에서 앰프 전용으로 판정된 캡처여야 한다: {profile_id} "
             f"(현재 {'측정 없음·제외' if j is None else j.verdict})"
         )
     bad = pipeline.qtech_defects(store, profiles)[profile_id]

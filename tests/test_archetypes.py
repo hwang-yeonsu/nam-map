@@ -130,7 +130,9 @@ def test_set_golden_requires_reference_ir_and_library_profile(lib, tmp_path):
         archetypes.set_golden(store, "Blues_EoB_Vocal", e.profile_id)
     _with_ir(store, tmp_path)
     for bad in ("b" * 64, names["cal-near"].profile_id, names["cab-hit"].profile_id):
-        with pytest.raises(ValueError, match="Gate 0 pass"):  # 미측정·needs_review·amp_cab
+        with pytest.raises(
+            ValueError, match="캐비넷 확인에서 앰프 전용으로 판정된"
+        ):  # 미측정·needs_review·amp_cab
             archetypes.set_golden(store, "Blues_EoB_Vocal", bad)
     with pytest.raises(ValueError, match="없는"):
         archetypes.set_golden(store, "Nope", e.profile_id)

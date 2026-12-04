@@ -130,6 +130,24 @@ def test_index_lists_every_profile_with_status(app):
         len(profiles),
         [STATUS_SHOWN[attr] for attr, _ in rows],
     )
+    # 라벨·캐비넷 확인 칸도 일반어로 보인다
+    by_name = {f"{p.path.parent.name}/{p.path.name}": p for p in profiles}
+    cells = re.findall(
+        r'<tr data-status="[^"]*"><td>([^<]*?) ?(?:<small[^>]*>[^<]*</small>)?</td>'
+        r"<td>[^<]*</td><td>[^<]*</td><td>([^<]*)</td><td>([^<]*)</td>",
+        html,
+    )
+    verdict = {pid: d.verdict for pid, d in judg.items()}
+    assert cells == [
+        (
+            name,
+            LABEL_SHOWN[by_name[name].label],
+            VERDICT_SHOWN[verdict.get(by_name[name].profile_id, "")],
+        )
+        for name, _, _ in cells
+    ]
+    assert len(cells) == len(profiles)
+    assert {v for _, _, v in cells} == {VERDICT_SHOWN[v] for v in [*verdict.values(), ""]}
     assert re.findall(r"<th>([^<]*)</th>", html.split("<h2>파일")[1]) == [
         "파일",
         "상태",
@@ -140,6 +158,8 @@ def test_index_lists_every_profile_with_status(app):
     ]
 
 
+LABEL_SHOWN = {None: "", "amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
+VERDICT_SHOWN = {"": "", "pass": "앰프 전용", "needs_review": "확인 필요", "cab": "캐비넷 포함"}
 STATUS_SHOWN = {
     "included": "포함",
     "excluded": "제외",
@@ -201,7 +221,7 @@ def test_index_shows_why_a_defect_capture_is_left_out(app):
 
 DEFECT_SHOWN = {  # 결함 검사 지표 → 화면 이름
     "asr_db": "앨리어싱(거친 고음 잡음)",
-    "ring_peak_db": "링잉(한 음이 계속 울림)",
+    "ring_peak_db": "링잉(초고역에서 삐 하는 소리)",
     "tail_dropout_ratio": "꼬리 끊김(소리 끝이 뚝 끊김)",
 }
 
@@ -1529,10 +1549,10 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
     for _, _, svg in strips:
         found = re.findall(r'<rect class="lane" x="0" y="(\d+)" width="\d+" height="(\d+)"/>', svg)
         assert [(int(y), int(h)) for y, h in found] == shaded
-    # 핵심 우위 툴팁은 아래 두 줄을 합쳐 센다
+    # 기준 앰프 우위 툴팁은 아래 두 줄을 합쳐 센다
     n_none = n["다른 아키타입"] + n["어느 아키타입에도 없음"]
     assert set(re.findall(r'<div class="lead" title="([^"]*)">', blues)) == {
-        f"핵심 {n['핵심']}개가 아래 두 줄 {n_none}개보다 오른쪽에 있을 확률"
+        f"기준 앰프 {n['기준 앰프']}개가 아래 두 줄 {n_none}개보다 오른쪽에 있을 확률"
     }
     y_of = {k: (top, bottom) for k, (_, top, bottom) in LANES.items()}
     for (_, _, svg), s in zip(strips, sp.strips, strict=True):
@@ -1568,7 +1588,7 @@ STRIP_LEGEND = [
     "띠 = 결함 없는 앰프 전용 캡처 전부. 오른쪽이 잘 맞는 쪽이다.",
     "가로는 값의 1~99% 구간이다. 빈 고리 = 그 밖의 값(가장자리에 둔다).",
     "기준 앰프 우위 = 기준 앰프가 아래 두 줄보다 오른쪽에 있을 확률. 50%면 못 가른다.",
-    "칸 = 후보 중 위치(%). 행을 누르면 띠에 번호로 표시된다.",
+    "칸 = 후보 중 위치(%). 클수록 이 항목에 잘 맞는다. 행을 누르면 띠에 번호로 표시된다.",
 ]
 
 
@@ -2011,8 +2031,11 @@ def test_every_screen_speaks_plain_words(app):
     set_qtech_raw(store, ids[0], tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
     pages = ["/", "/gate0", BLUES_TAB, ALL_TAB, "/guide"]
     html = {url: _get(base + url)[2].decode() for url in pages}
-    # 각 화면에 실제로 보일 것이 있어야 이 검사가 뜻이 있다
-    assert ["확인 필요" in html["/gate0"], "<table" in html[BLUES_TAB]] == [True, True]
+    # 각 화면에 실제로 보일 것이 있어야 이 검사가 뜻이 있다: 확인 필요 버튼, 결함 행
+    assert [
+        '<button name="decision" value="pass">' in html["/gate0"],
+        f"결함: {DEFECT_SHOWN['tail_dropout_ratio']}" in html[BLUES_TAB],
+    ] == [True, True]
     found = {url: [w for w in RETIRED if w in _shown_text(h)] for url, h in html.items()}
     assert found == {url: [] for url in pages}
 
@@ -2021,11 +2044,15 @@ def test_every_descriptor_has_a_plain_name_and_a_listening_tip():
     assert list(web.DESCRIPTOR_INFO) == list(ranking.DESCRIPTORS)
     names = [name for name, _ in web.DESCRIPTOR_INFO.values()]
     assert len(set(names)) == len(names)  # 고르는 칸에서 이름으로 가를 수 있다
-    # 설명은 한두 문장: 높고 낮음이 어떻게 들리는지와 무엇을 쳐 보면 되는지
+    # 설명은 세 문장 이내: 값이 크고 작을 때 어떻게 들리는지, 클립에서 무엇을 들을지
     assert [
-        tip.count(". ") + 1 in (1, 2, 3) and tip.endswith(".")
+        (
+            tip.count(". ") + 1 in (1, 2, 3),
+            re.search(r"(높|낮|크|작|짧|길)(으면|을수록|면)", tip) is not None,
+            tip.endswith("들어 본다."),
+        )
         for _, tip in web.DESCRIPTOR_INFO.values()
-    ] == [True] * len(names)
+    ] == [(True, True, True)] * len(names)
 
 
 def test_defect_names_cover_every_metric_that_can_flag_a_capture():
