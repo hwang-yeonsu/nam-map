@@ -4,11 +4,13 @@ Suite(설치 번들)가 모델을 가져올 때와 같은 순서다:
 1. HID 제어 인터페이스로 `open_file_receiver`(파일 정보 + `dirName`)를 보낸다.
 2. 같은 기기의 USB 시리얼(CDC ACM)로 libfios 순서에 맞춰 파일을 보낸다 — 13바이트 명령
    `s 0x<크기>` → (`w 0x<n>` + 최대 0x2000바이트 → 기기 `ok`) 반복 → `q`.
+앞뒤로 HID `find_user_files`로 페달 목록을 읽어 이미 있는지와 페달이 붙인 이름을 본다.
 
 HID 프레이밍은 anagram-tone-maker(basster6, MIT) `tools/anagram.py`의 `call()`과 바이트까지 같다
 — 기기에서 확인된 유일한 기준이다. 그 저장소는 import하지 않는다(CLAUDE.md).
 """
 
+import itertools
 import json
 import os
 import re
@@ -82,14 +84,24 @@ def parse_reply(text: bytes) -> dict | None:
     if start == -1 or stop <= start:
         return None
     try:
-        return json.loads(text[start + len(START) : stop]).get("payload", {})
+        reply = json.loads(text[start + len(START) : stop])
     except json.JSONDecodeError as e:
         raise AnagramError(f"페달 답이 JSON이 아니다({e}): {text!r}") from e
+    payload = reply.get("payload", {}) if isinstance(reply, dict) else None
+    if not isinstance(payload, dict):
+        raise AnagramError(f"페달 답의 payload가 객체가 아니다: {text!r}")
+    return payload
+
+
+def _read_report(fd: int) -> bytes:
+    if not (report := os.read(fd, REPORT)):
+        raise AnagramError("페달 HID 연결이 끊겼다")
+    return report
 
 
 def hid_call(fd: int, action: str, payload: dict, timeout: float) -> dict:
     while select.select([fd], [], [], 0.001)[0]:  # 지난 교환에서 남은 답을 버린다
-        os.read(fd, REPORT)
+        _read_report(fd)
     for report in hid_reports(action, payload):
         write_all(fd, report)
         time.sleep(0.01)
@@ -97,7 +109,7 @@ def hid_call(fd: int, action: str, payload: dict, timeout: float) -> dict:
     deadline = time.monotonic() + timeout
     while (left := deadline - time.monotonic()) > 0:
         if select.select([fd], [], [], min(left, 0.2))[0]:
-            acc.extend(b for b in os.read(fd, REPORT) if b not in (0x00, TAG))
+            acc.extend(b for b in _read_report(fd) if b not in (0x00, TAG))
             if (reply := parse_reply(bytes(acc))) is not None:
                 return reply
     raise TimeoutError(
@@ -173,10 +185,36 @@ def _check_firmware(reply: dict) -> None:
         raise AnagramError(f"펌웨어 {version}: 파일 넣기는 1.13 이상에서만 한다")
 
 
-def put_file(hid_fd: int, serial_path: str | Path, path: Path) -> str:
-    """파일 하나를 페달의 neural-models에 넣고 페달 쪽 경로를 돌려준다."""
+def list_files(hid_fd: int) -> list[dict]:
+    """페달 neural-models 목록. 새 항목이 없는 쪽에서 멈춘다(빈 쪽이든 마지막 쪽을 되풀이하든)."""
+    seen: dict = {}
+    for page in itertools.count(1):
+        query = {"pageNum": page, "selectedDir": DIR_NAME}
+        reply = hid_call(hid_fd, "find_user_files", query, HID_TIMEOUT_S)
+        files = reply.get("data")
+        if not isinstance(files, list) or not all(
+            isinstance(f, dict) and {"id", "file_name", "original_file_name"} <= f.keys()
+            for f in files
+        ):
+            raise AnagramError(f"페달 파일 목록 모양이 다르다: {reply!r}")
+        if not (new := {f["id"]: f for f in files if f["id"] not in seen}):
+            break
+        seen |= new
+    return list(seen.values())
+
+
+def put_file(hid_fd: int, serial_path: str | Path, path: Path) -> tuple[str, bool]:
+    """파일 하나를 페달의 neural-models에 넣는다. (페달 쪽 경로, 이번에 넣었는지).
+
+    페달은 받은 파일을 자기 이름(`C<n>.nam`)으로 두고 원래 이름은 `original_file_name`에 적는다
+    (Suite 번들의 모의 목록, 페달에서 읽은 프리셋의 `/data/user-files/neural-models/C56.nam`).
+    같은 원래 이름이 이미 있으면 넣지 않는다 — 다시 넣으면 페달에 같은 모델이 둘 생긴다.
+    """
     data = path.read_bytes()
     _check_firmware(hid_call(hid_fd, "fetch_firmware_version", {}, HID_TIMEOUT_S))
+    before = list_files(hid_fd)
+    if there := [f for f in before if f["original_file_name"] == path.name]:
+        return f"{DEVICE_DIR}/{there[0]['file_name']}", False
     now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     # Suite가 파일을 가져올 때 보내는 값 그대로 — 기기가 각 값을 어떻게 쓰는지는 모른다
     info = {
@@ -196,12 +234,24 @@ def put_file(hid_fd: int, serial_path: str | Path, path: Path) -> str:
     reply = hid_call(hid_fd, "open_file_receiver", info, RECEIVER_TIMEOUT_S)
     if reply.get("success") != 1:
         raise AnagramError(f"페달이 받을 준비를 못 했다(open_file_receiver): {reply!r}")
-    fd = open_serial(serial_path)
     try:
-        send_file(fd, data, ACK_TIMEOUT_S)
-    finally:
-        os.close(fd)
-    return f"{DEVICE_DIR}/{path.name}"
+        fd = open_serial(serial_path)
+        try:
+            send_file(fd, data, ACK_TIMEOUT_S)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise AnagramError(
+            f"전송이 중간에 멈췄다({e}). 페달을 껐다 켜고 다시 한다 "
+            "— neural-models에 반쯤 받은 파일이 남았을 수 있다"
+        ) from e
+    old = {f["id"] for f in before}
+    new = [
+        f for f in list_files(hid_fd) if f["original_file_name"] == path.name and f["id"] not in old
+    ]
+    if not new:
+        raise AnagramError(f"{path.name}을 보냈는데 페달 목록에 새 항목이 없다")
+    return f"{DEVICE_DIR}/{max(new, key=lambda f: f['id'])['file_name']}", True
 
 
 # ---- 기기 찾기(sysfs) ----
@@ -246,7 +296,9 @@ def find_serial(sys_root: Path, dev_root: Path) -> Path:
     raise AnagramError(NOT_FOUND)
 
 
-def upload(path: Path, sys_root: Path = Path("/sys"), dev_root: Path = Path("/dev")) -> str:
+def upload(
+    path: Path, sys_root: Path = Path("/sys"), dev_root: Path = Path("/dev")
+) -> tuple[str, bool]:
     hid_path, serial_path = find_hidraw(sys_root, dev_root), find_serial(sys_root, dev_root)
     # 받을 준비를 시킨 뒤에 시리얼이 안 열리면 페달이 기다린 채 남는다 — 먼저 본다
     if not os.access(serial_path, os.R_OK | os.W_OK):

@@ -21,7 +21,12 @@ uv run nam-map serve
 
 ## Anagram에 모델 넣기(WSL)
 
-`uv run nam-map upload <profile_id>`는 `capture`가 넘기는 캡처 파일을 페달의 `neural-models`에 넣고 페달 쪽 경로(`device_path`)를 출력한다. Darkglass Suite가 쓰는 순서(HID `open_file_receiver` → USB 시리얼 전송)를 따랐고, 페달에서는 아직 돌려 보지 않았다(미검증). 첫 실행은 버려도 되는 캡처로 한다.
+`uv run nam-map upload <profile_id>`는 `capture`가 넘기는 캡처 파일을 페달의 `neural-models`에 넣는다. Darkglass Suite가 쓰는 순서(HID `open_file_receiver` → USB 시리얼 전송)를 따랐고, 페달에서는 아직 돌려 보지 않았다(미검증). 첫 실행은 버려도 되는 캡처로 한다.
+
+- 출력 `device_path`는 페달이 붙인 이름이다(`/data/user-files/neural-models/C56.nam` 꼴). 프리셋은 이 경로를 가리킨다.
+- 같은 원래 파일 이름이 페달에 이미 있으면 다시 넣지 않고 그 경로를 준다(`uploaded: false`).
+- 전송이 중간에 멈추면 페달을 껐다 켠 뒤 다시 한다. 반쯤 받은 파일이 남았을 수 있다.
+- anagram-tone-maker(MCP 포함)와 동시에 쓰지 않는다 — 같은 HID 노드를 쓴다.
 
 처음 한 번:
 1. Windows 관리자 PowerShell: `winget install usbipd` → `usbipd list`에서 Anagram(`2fa6:2500`)의 BUSID 확인 → `usbipd bind --busid <BUSID>`
@@ -34,4 +39,4 @@ uv run nam-map serve
 넣을 때마다:
 1. Darkglass Suite를 끈다(트레이까지). 페달을 붙잡고 있으면 HID가 열리지 않는다.
 2. Windows: `usbipd attach --wsl --busid <BUSID>`. 붙어 있는 동안 Windows(Suite)에서는 페달이 보이지 않는다. 뗄 때는 `usbipd detach --busid <BUSID>`.
-3. WSL: `ls /dev/hidraw* /dev/ttyACM*`로 노드를 확인하고(없으면 `sudo modprobe usbhid cdc_acm`) `uv run nam-map upload <profile_id>`.
+3. WSL: `ls /dev/hidraw* /dev/ttyACM*`로 노드를 확인하고(없으면 `sudo modprobe -a usbhid hid_generic cdc_acm`) `uv run nam-map upload <profile_id>`.

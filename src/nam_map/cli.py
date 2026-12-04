@@ -111,7 +111,8 @@ def cmd_capture(a, store: Store) -> None:
 
 def cmd_upload(a, store: Store) -> None:
     path = pipeline.library_dir(store) / pipeline.capture_info(store, a.profile_id)["file"]
-    _print({"profile_id": a.profile_id, "device_path": device.upload(path)})
+    device_path, uploaded = device.upload(path)
+    _print({"profile_id": a.profile_id, "device_path": device_path, "uploaded": uploaded})
 
 
 # ---- 아키타입·추천 ----

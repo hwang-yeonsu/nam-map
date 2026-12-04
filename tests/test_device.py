@@ -2,7 +2,8 @@
 
 - HID: SOCK_SEQPACKET 소켓 쌍 — hidraw처럼 쓰기 한 번이 보고서 하나다.
 - 시리얼: 의사 터미널(pty) — 실제 tty라 termios 설정이 그대로 걸린다.
-- 받는 쪽: libfios `_fios_receive_thread`(Suite 번들에 든 C 소스)의 순서를 그대로 따른다.
+- 받는 쪽: libfios `_fios_receive_thread`(Suite 번들에 든 C 소스)의 순서를 따른다.
+- 페달 파일 목록: Suite 번들 모의 목록의 항목 모양(`file_name`·`original_file_name`).
 """
 
 import json
@@ -106,7 +107,10 @@ def pty():
 
 
 class FiosReceiver:
-    """libfios `_fios_receive_thread`: `s` 크기 → (`w` n + 데이터 → 답) 반복. 끝의 `q`도 읽는다."""
+    """libfios `_fios_receive_thread`: `s` 크기 → (`w` n + 데이터 → 답) 반복.
+
+    진짜 수신기는 다 받으면 멈추지만, 보내는 쪽이 `q`로 끝냈는지 보려고 그것까지 읽는다.
+    """
 
     def __init__(self, fd: int, reply: bytes | None = b"ok"):
         self.fd, self.reply = fd, reply
@@ -127,14 +131,15 @@ class FiosReceiver:
                 if self.reply is None:
                     return  # 답하지 않는 기기
                 os.write(self.fd, self.reply.ljust(FIOS_CMD, b"\0"))
-            if self.reply == b"ok":  # 거절당한 보내는 쪽은 `q`를 보내지 않는다
-                self.cmds.append(_read(self.fd, FIOS_CMD))
+                if self.reply != b"ok":
+                    return  # 거절당한 보내는 쪽은 거기서 멈춘다
+            self.cmds.append(_read(self.fd, FIOS_CMD))
         except BaseException as e:  # 스레드 밖에서 단언한다
             self.error = e
 
     def join(self) -> None:
         self._thread.join(10)
-        assert self.error is None
+        assert (self._thread.is_alive(), self.error) == (False, None)
 
 
 def _expected_cmds(size: int) -> list[bytes]:
@@ -179,6 +184,22 @@ def test_a_frame_that_fills_whole_reports_still_gets_one_flush_report():
 )
 def test_parse_reply_returns_the_payload_once_the_frame_is_whole(raw, want):
     assert device.parse_reply(raw) == want
+
+
+@pytest.mark.parametrize("raw", [b'DSTART{"payload": null}DEND', b"DSTART[1]DEND"])
+def test_parse_reply_rejects_a_reply_that_is_not_an_object(raw):
+    with pytest.raises(device.AnagramError, match="payload"):
+        device.parse_reply(raw)
+
+
+def test_hid_call_fails_instead_of_spinning_when_the_pedal_hangs_up():
+    r, w = os.pipe()
+    os.close(w)  # 읽을 수 있다고 나오는데 읽으면 빈 바이트다
+    try:
+        with pytest.raises(device.AnagramError, match="끊겼다"):
+            device.hid_call(r, "x", {}, timeout=0.3)
+    finally:
+        os.close(r)
 
 
 def test_parse_reply_rejects_a_broken_frame_with_what_arrived():
@@ -276,12 +297,51 @@ def test_send_file_times_out_when_the_pedal_goes_quiet(pty):
 
 # ---- 한 파일 넣기 ----
 
+PAGE = 2  # 가짜 페달의 목록 쪽 크기(진짜 크기는 모른다 — 여러 쪽을 넘기게 작게 둔다)
 
-def _pedal(version="1.19.0", success=1):
+
+def _entry(i: int, original: str) -> dict:
+    """Suite 번들 모의 목록의 항목 모양. 페달은 받은 파일 이름을 `C<n>`으로 바꾼다."""
     return {
-        "fetch_firmware_version": lambda req: {"data": {"version": version}},
-        "open_file_receiver": lambda req: {"success": success},
+        "id": i,
+        "name": Path(original).stem,
+        "category": "Amps",
+        "file_name": f"C{i}.nam",
+        "dir_name": "neural-models",
+        "file_size": 10000,
+        "tags": [],
+        "uris": [],
+        "gain": 0,
+        "original_file_name": original,
     }
+
+
+def _pedal(version="1.19.0", success=1, files=(), register=True, clamp=False):
+    """(handlers, 페달 목록). register=False면 받고도 목록에 올리지 않는다. clamp=True면
+    끝을 넘는 쪽에 빈 목록 대신 마지막 쪽을 다시 준다."""
+    store = list(files)
+
+    def page(req):
+        n, last = req["payload"]["pageNum"], max(1, math.ceil(len(store) / PAGE))
+        n = min(n, last) if clamp else n
+        return {"data": store[(n - 1) * PAGE : n * PAGE]}
+
+    def receive(req):
+        if success == 1 and register:
+            store.append(_entry(len(store) + 1, req["payload"]["fileName"]))
+        return {"success": success}
+
+    handlers = {
+        "fetch_firmware_version": lambda req: {"data": {"version": version}},
+        "find_user_files": page,
+        "open_file_receiver": receive,
+    }
+    return handlers, store
+
+
+def _listing(n: int) -> list[str]:
+    """n개가 든 목록을 빈 쪽이 나올 때까지 읽는 요청들."""
+    return ["find_user_files"] * (math.ceil(n / PAGE) + 1)
 
 
 @pytest.fixture
@@ -292,16 +352,28 @@ def model(tmp_path) -> Path:
     return path
 
 
-def test_put_file_opens_a_receiver_then_sends_the_file(hid_factory, pty, model):
+OTHERS = [_entry(i, f"other{i}.nam") for i in (1, 2, 3)]
+
+
+def test_put_file_opens_a_receiver_sends_the_file_and_returns_the_pedals_name(
+    hid_factory, pty, model
+):
     master, path = pty
-    hid = hid_factory(_pedal())
+    handlers, store = _pedal(files=OTHERS)
+    hid = hid_factory(handlers)
     receiver = FiosReceiver(master)
     got = device.put_file(hid.host.fileno(), path, model)
     receiver.join()
-    assert got == f"/data/user-files/neural-models/{model.name}"
+    (new,) = [f for f in store if f["original_file_name"] == model.name]
+    assert got == (f"/data/user-files/neural-models/{new['file_name']}", True)
     assert receiver.data == model.read_bytes()
-    assert [r["action"] for r in hid.requests] == ["fetch_firmware_version", "open_file_receiver"]
-    sent = hid.requests[1]["payload"]
+    assert [r["action"] for r in hid.requests] == [
+        "fetch_firmware_version",
+        *_listing(len(OTHERS)),
+        "open_file_receiver",
+        *_listing(len(OTHERS) + 1),
+    ]
+    sent = next(r["payload"] for r in hid.requests if r["action"] == "open_file_receiver")
     # Suite가 파일을 가져올 때 보내는 값 그대로(설치 번들의 가져오기 처리)
     assert {k: v for k, v in sent.items() if k not in ("createdAt", "updatedAt")} == {
         "fileName": model.name,
@@ -318,11 +390,68 @@ def test_put_file_opens_a_receiver_then_sends_the_file(hid_factory, pty, model):
     assert sent["createdAt"] == sent["updatedAt"]
     assert sent["createdAt"].endswith("Z")
     assert datetime.fromisoformat(sent["createdAt"]).utcoffset().total_seconds() == 0
+    assert {"pageNum": 1, "selectedDir": "neural-models"} in [r["payload"] for r in hid.requests]
+
+
+def test_put_file_leaves_a_model_already_on_the_pedal_alone(hid_factory, pty, model):
+    master, path = pty
+    there = _entry(7, model.name)
+    handlers, store = _pedal(files=[*OTHERS, there])
+    hid = hid_factory(handlers)
+    got = device.put_file(hid.host.fileno(), path, model)
+    assert got == (f"/data/user-files/neural-models/{there['file_name']}", False)
+    assert [r["action"] for r in hid.requests] == [
+        "fetch_firmware_version",
+        *_listing(len(store)),
+    ]
+    assert select.select([master], [], [], 0.2)[0] == []  # 시리얼로 아무것도 오지 않았다
+
+
+def test_put_file_stops_listing_when_the_pedal_repeats_its_last_page(hid_factory, pty, model):
+    master, path = pty
+    handlers, store = _pedal(files=OTHERS, clamp=True)
+    hid = hid_factory(handlers)
+    receiver = FiosReceiver(master)
+    got = device.put_file(hid.host.fileno(), path, model)
+    receiver.join()
+    assert got == (f"/data/user-files/neural-models/{store[-1]['file_name']}", True)
+
+
+def test_put_file_fails_when_the_sent_file_does_not_show_up(hid_factory, pty, model):
+    master, path = pty
+    handlers, _ = _pedal(files=OTHERS, register=False)
+    hid = hid_factory(handlers)
+    receiver = FiosReceiver(master)
+    with pytest.raises(device.AnagramError, match=f"{model.name}.*목록"):
+        device.put_file(hid.host.fileno(), path, model)
+    receiver.join()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [{"data": "x"}, {}, {"data": [{"id": 1}]}, {"data": [7]}],
+)
+def test_put_file_rejects_a_file_list_it_cannot_read(hid_factory, pty, model, reply):
+    handlers, _ = _pedal()
+    handlers["find_user_files"] = lambda req: reply
+    hid = hid_factory(handlers)
+    with pytest.raises(device.AnagramError, match="목록"):
+        device.put_file(hid.host.fileno(), pty[1], model)
+
+
+def test_a_transfer_that_breaks_off_says_how_to_recover(hid_factory, pty, model):
+    master, path = pty
+    handlers, _ = _pedal()
+    hid = hid_factory(handlers)
+    receiver = FiosReceiver(master, reply=b"no")
+    with pytest.raises(device.AnagramError, match="껐다 켜"):
+        device.put_file(hid.host.fileno(), path, model)
+    receiver.join()
 
 
 @pytest.mark.parametrize("version", ["1.12.9", "v0.99.0"])
 def test_put_file_refuses_firmware_older_than_1_13(hid_factory, pty, model, version):
-    hid = hid_factory(_pedal(version=version))
+    hid = hid_factory(_pedal(version=version)[0])
     with pytest.raises(device.AnagramError, match=f"{version}.*1\\.13"):
         device.put_file(hid.host.fileno(), pty[1], model)
     assert [r["action"] for r in hid.requests] == ["fetch_firmware_version"]
@@ -331,7 +460,7 @@ def test_put_file_refuses_firmware_older_than_1_13(hid_factory, pty, model, vers
 @pytest.mark.parametrize("version", ["v1.13.0", "1.20.0", "2.0"])
 def test_put_file_accepts_firmware_from_1_13(hid_factory, pty, model, version):
     master, path = pty
-    hid = hid_factory(_pedal(version=version))
+    hid = hid_factory(_pedal(version=version)[0])
     receiver = FiosReceiver(master)
     device.put_file(hid.host.fileno(), path, model)
     receiver.join()
@@ -355,7 +484,7 @@ def test_put_file_rejects_a_firmware_reply_it_cannot_read(hid_factory, pty, mode
 @pytest.mark.parametrize("success", [0, None])
 def test_put_file_sends_nothing_when_the_receiver_does_not_open(hid_factory, pty, model, success):
     master, path = pty
-    hid = hid_factory(_pedal(success=success))
+    hid = hid_factory(_pedal(success=success)[0])
     with pytest.raises(device.AnagramError, match="open_file_receiver"):
         device.put_file(hid.host.fileno(), path, model)
     assert select.select([master], [], [], 0.2)[0] == []  # 시리얼로 아무것도 오지 않았다
@@ -436,6 +565,7 @@ def test_finding_nothing_says_how_to_attach_the_pedal(tmp_path, hid, tty):
     ("locked", "hint"),
     [("hidraw0", "udev"), ("ttyACM0", "dialout")],
 )
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 권한 비트를 무시한다")
 def test_upload_says_how_to_grant_access_to_a_locked_node(tmp_path, model, locked, hint):
     sys_root = _sysfs(tmp_path, hid=[("hidraw0", ANAGRAM, VENDOR_PAGE)], tty=[("ttyACM0", ANAGRAM)])
     dev_root = tmp_path / "dev"

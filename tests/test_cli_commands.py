@@ -262,12 +262,16 @@ def test_upload_sends_the_library_file_of_a_usable_capture(lib, capsys, monkeypa
     store, entries, root, _ = lib
     pid = _usable(store)[0]
     e = next(e for e in entries if e.profile_id == pid)
-    put = create_autospec(device.upload, return_value=f"{device.DEVICE_DIR}/{e.path.name}")
+    put = create_autospec(device.upload, return_value=(f"{device.DEVICE_DIR}/C12.nam", True))
     monkeypatch.setattr(device, "upload", put)
     code, out, _ = _run(capsys, [*root, "upload", pid])
     assert code == 0
     put.assert_called_once_with(e.path)
-    assert json.loads(out) == {"profile_id": pid, "device_path": put.return_value}
+    assert json.loads(out) == {
+        "profile_id": pid,
+        "device_path": put.return_value[0],
+        "uploaded": put.return_value[1],
+    }
 
 
 def test_upload_refuses_what_capture_refuses_before_touching_the_pedal(lib, capsys, monkeypatch):

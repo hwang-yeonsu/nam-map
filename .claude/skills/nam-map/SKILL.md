@@ -35,7 +35,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 | 의미 등급 재료·입력 | `captures [--untagged]` → `tags import <file> [--merge]`(6절) |
 | 소리 서명 | `archetype signature <아키타입> '<JSON>'` — `[{"label": 보이는 이름, "descriptor": 기술값, "prefer": "high"|"low"}]`(통째로 바꾼다, `[]`이면 점수 없음). 새 아키타입은 서명을 달아야 소리 점수가 나온다. 시드 여섯 개는 설계서 §4.3 서명을 갖고 시작한다(Funk air·Plexi drive_slope·Djent palm_low는 2026-12-02 실측 방향으로 뒤집었다). 기술값은 2-1절. 서명은 사용자에게 보여 주고 동의를 받은 뒤 넣는다 |
 | 프리셋에 넘길 캡처 정보 | `capture <profile_id>`(JSON: `profile_id`·`file`·`gear`·`output_trim_db`). Gate 0 pass가 아니거나 결함 캡처면 오류다. 5절 |
-| 페달에 모델 넣기 | `upload <profile_id>`(JSON: `profile_id`·`device_path`). `capture`가 넘기는 캡처만 넣는다. 사용자가 요청할 때만, WSL에 페달을 붙이고 Suite를 끈 뒤에(README 'Anagram에 모델 넣기(WSL)'). 5절 |
+| 페달에 모델 넣기 | `upload <profile_id>`(JSON: `profile_id`·`device_path`·`uploaded`). `capture`가 넘기는 캡처만 넣는다. `device_path`는 페달이 붙인 이름(`…/neural-models/C56.nam` 꼴), 이미 있으면 다시 넣지 않고 `uploaded: false`. 사용자가 요청할 때만, WSL에 페달을 붙이고 Suite를 끈 뒤에(README 'Anagram에 모델 넣기(WSL)'). 5절 |
 | 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 서열 줄의 버튼), 해제는 `archetype ungolden <아키타입> <hash>`. 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
 | 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8766/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. Gate 0 화면의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report --out <파일.md>`(기본 경로 없음) |
@@ -91,7 +91,7 @@ description: NAM A2 프로파일 품질 평가(Gate 0·Q_tech), 아키타입 톤
 
 확인 전 — 지어내지 않는다.
 - 페달 쪽 모델 경로와 TONE3000 NAM Loader가 모델을 가리키는 방식. 페달에 저장된 프리셋을 읽어 확인한다. 그쪽 검증기는 모델 참조를 검사하지 않는다.
-- `.nam`을 페달에 넣는 길은 nam-map `upload`다(2026-12-05 — 그쪽 도구에는 올리기 동작이 없다). Suite가 쓰는 순서(HID `open_file_receiver` → USB 시리얼 전송)를 따랐지만 페달에서 아직 돌려 보지 않았다 — 첫 실행은 사용자가 지켜보며 버려도 되는 캡처로 한다. 돌려주는 `device_path`(`/data/user-files/neural-models/<model_id>.nam`)를 프리셋이 그대로 가리키는지도 미확인이다. 장치 명령 전에는 Suite를 끈다.
+- `.nam`을 페달에 넣는 길은 nam-map `upload`다(2026-12-05 — 그쪽 도구에는 올리기 동작이 없다). Suite가 쓰는 순서(HID `open_file_receiver` → USB 시리얼 전송)를 따랐지만 페달에서 아직 돌려 보지 않았다 — 첫 실행은 사용자가 지켜보며 버려도 되는 캡처로 한다. 프리셋의 `neural:amp`·`neural:pedal` 모델 경로에는 `upload`가 돌려준 `device_path`(페달이 붙인 `C<n>.nam` 이름 — 페달에서 읽은 프리셋 예와 같은 꼴)를 쓴다. 그 블록이 A2 캡처를 이 폴더에서 읽는지는 첫 실행에서 확인한다. 장치 명령 전에는 Suite를 끈다.
 - 슬롯 저장은 사용자가 슬롯을 정해 요청할 때만 한다.
 - nam-map 화면은 8766, 그쪽 스튜디오(`tools/cli.py studio`)는 8765를 쓴다.
 
