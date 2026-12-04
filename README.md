@@ -24,8 +24,8 @@ uv run nam-map serve
 `uv run nam-map upload <profile_id>`는 `capture`가 넘기는 캡처 파일을 페달의 `neural-models`에 넣는다. Darkglass Suite가 쓰는 순서(HID `open_file_receiver` → USB 시리얼 전송)를 따랐고, 페달에서는 아직 돌려 보지 않았다(미검증). 첫 실행은 버려도 되는 캡처로 한다.
 
 - 출력 `device_path`는 페달이 붙인 이름이다(`/data/user-files/neural-models/C56.nam` 꼴). 프리셋은 이 경로를 가리킨다.
-- 같은 원래 파일 이름이 페달에 이미 있으면 다시 넣지 않고 그 경로를 준다(`uploaded: false`).
-- 전송이 중간에 멈추면 페달을 껐다 켠 뒤 다시 한다. 반쯤 받은 파일이 남았을 수 있다.
+- 같은 원래 파일 이름·크기가 페달에 이미 있으면 다시 넣지 않고 그 경로를 준다(`uploaded: false`). 이름만 같고 크기가 다르면 거절한다.
+- 전송이 중간에 멈추면 페달을 껐다 켜고, 반쯤 받은 항목이 남았으면 페달에서 지운 뒤 다시 한다.
 - anagram-tone-maker(MCP 포함)와 동시에 쓰지 않는다 — 같은 HID 노드를 쓴다.
 
 처음 한 번:

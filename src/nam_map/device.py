@@ -30,6 +30,7 @@ MIN_FIRMWARE = (1, 13)
 HID_TIMEOUT_S = 20.0  # anagram-tone-maker 기본값
 RECEIVER_TIMEOUT_S = 15.0  # Suite의 open_file_receiver 대기
 ACK_TIMEOUT_S = 30.0  # libfios는 무한정 기다린다
+LIST_WAIT_S = 10.0  # 마지막 ok 뒤 페달이 목록에 올리기까지(모른다 — 넉넉히)
 # Python termios에 없는 Linux 값(asm-generic/termbits.h)
 IUTF8, EXTPROC = 0o040000, 0o200000
 
@@ -214,6 +215,11 @@ def put_file(hid_fd: int, serial_path: str | Path, path: Path) -> tuple[str, boo
     _check_firmware(hid_call(hid_fd, "fetch_firmware_version", {}, HID_TIMEOUT_S))
     before = list_files(hid_fd)
     if there := [f for f in before if f["original_file_name"] == path.name]:
+        if (size := there[0].get("file_size")) != len(data):
+            raise AnagramError(
+                f"페달에 {path.name}이 있는데 크기가 다르다(페달 {size} · 파일 {len(data)}) "
+                "— 끊긴 전송이 남긴 항목일 수 있다. 페달에서 지운 뒤 다시 한다"
+            )
         return f"{DEVICE_DIR}/{there[0]['file_name']}", False
     now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     # Suite가 파일을 가져올 때 보내는 값 그대로 — 기기가 각 값을 어떻게 쓰는지는 모른다
@@ -242,15 +248,25 @@ def put_file(hid_fd: int, serial_path: str | Path, path: Path) -> tuple[str, boo
             os.close(fd)
     except OSError as e:
         raise AnagramError(
-            f"전송이 중간에 멈췄다({e}). 페달을 껐다 켜고 다시 한다 "
-            "— neural-models에 반쯤 받은 파일이 남았을 수 있다"
+            f"전송이 중간에 멈췄다({e}). 페달을 껐다 켜고, neural-models에 반쯤 받은 항목이 "
+            "남았으면 지운 뒤 다시 한다"
         ) from e
     old = {f["id"] for f in before}
-    new = [
-        f for f in list_files(hid_fd) if f["original_file_name"] == path.name and f["id"] not in old
-    ]
-    if not new:
-        raise AnagramError(f"{path.name}을 보냈는데 페달 목록에 새 항목이 없다")
+    deadline = time.monotonic() + LIST_WAIT_S
+    # 수신기는 덩어리마다 ok를 먼저 보내고 쓴다(libfios) — 목록에 오를 때까지 다시 읽는다
+    while not (
+        new := [
+            f
+            for f in list_files(hid_fd)
+            if f["original_file_name"] == path.name and f["id"] not in old
+        ]
+    ):
+        if time.monotonic() >= deadline:
+            raise AnagramError(
+                f"{path.name}: 페달이 모두 받았다고 답했지만 {LIST_WAIT_S:g}초 안에 목록에 "
+                "나오지 않았다. 조금 뒤 다시 실행하면 경로를 준다"
+            )
+        time.sleep(0.5)
     return f"{DEVICE_DIR}/{max(new, key=lambda f: f['id'])['file_name']}", True
 
 

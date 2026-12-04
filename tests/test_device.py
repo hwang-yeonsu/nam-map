@@ -300,7 +300,7 @@ def test_send_file_times_out_when_the_pedal_goes_quiet(pty):
 PAGE = 2  # 가짜 페달의 목록 쪽 크기(진짜 크기는 모른다 — 여러 쪽을 넘기게 작게 둔다)
 
 
-def _entry(i: int, original: str) -> dict:
+def _entry(i: int, original: str, size: int = 10000) -> dict:
     """Suite 번들 모의 목록의 항목 모양. 페달은 받은 파일 이름을 `C<n>`으로 바꾼다."""
     return {
         "id": i,
@@ -308,7 +308,7 @@ def _entry(i: int, original: str) -> dict:
         "category": "Amps",
         "file_name": f"C{i}.nam",
         "dir_name": "neural-models",
-        "file_size": 10000,
+        "file_size": size,
         "tags": [],
         "uris": [],
         "gain": 0,
@@ -316,19 +316,27 @@ def _entry(i: int, original: str) -> dict:
     }
 
 
-def _pedal(version="1.19.0", success=1, files=(), register=True, clamp=False):
+def _pedal(version="1.19.0", success=1, files=(), register=True, clamp=False, late=0):
     """(handlers, 페달 목록). register=False면 받고도 목록에 올리지 않는다. clamp=True면
-    끝을 넘는 쪽에 빈 목록 대신 마지막 쪽을 다시 준다."""
-    store = list(files)
+    끝을 넘는 쪽에 빈 목록 대신 마지막 쪽을 다시 준다. late=n이면 받은 파일이 목록을 n번
+    처음부터 읽은 뒤에야 나온다(덩어리마다 ok를 먼저 보내고 쓰는 libfios 수신기처럼)."""
+    store, pending = list(files), []
 
     def page(req):
+        if pending and req["payload"]["pageNum"] == 1:
+            if pending[0] == 0:
+                store.append(pending.pop())
+                pending.clear()
+            else:
+                pending[0] -= 1
         n, last = req["payload"]["pageNum"], max(1, math.ceil(len(store) / PAGE))
         n = min(n, last) if clamp else n
         return {"data": store[(n - 1) * PAGE : n * PAGE]}
 
     def receive(req):
         if success == 1 and register:
-            store.append(_entry(len(store) + 1, req["payload"]["fileName"]))
+            info = req["payload"]
+            pending[:] = [late, _entry(len(store) + 1, info["fileName"], info["fileSize"])]
         return {"success": success}
 
     handlers = {
@@ -395,7 +403,7 @@ def test_put_file_opens_a_receiver_sends_the_file_and_returns_the_pedals_name(
 
 def test_put_file_leaves_a_model_already_on_the_pedal_alone(hid_factory, pty, model):
     master, path = pty
-    there = _entry(7, model.name)
+    there = _entry(7, model.name, model.stat().st_size)
     handlers, store = _pedal(files=[*OTHERS, there])
     hid = hid_factory(handlers)
     got = device.put_file(hid.host.fileno(), path, model)
@@ -405,6 +413,25 @@ def test_put_file_leaves_a_model_already_on_the_pedal_alone(hid_factory, pty, mo
         *_listing(len(store)),
     ]
     assert select.select([master], [], [], 0.2)[0] == []  # 시리얼로 아무것도 오지 않았다
+
+
+def test_put_file_refuses_a_same_named_model_of_another_size(hid_factory, pty, model):
+    handlers, _ = _pedal(files=[_entry(7, model.name, model.stat().st_size - 1)])
+    hid = hid_factory(handlers)
+    with pytest.raises(device.AnagramError, match=r"크기.*지운"):
+        device.put_file(hid.host.fileno(), pty[1], model)
+    assert "open_file_receiver" not in [r["action"] for r in hid.requests]
+
+
+def test_put_file_waits_for_the_pedal_to_list_the_file(hid_factory, pty, model):
+    master, path = pty
+    handlers, store = _pedal(files=OTHERS, late=2)
+    hid = hid_factory(handlers)
+    receiver = FiosReceiver(master)
+    got = device.put_file(hid.host.fileno(), path, model)
+    receiver.join()
+    assert got == (f"/data/user-files/neural-models/{store[-1]['file_name']}", True)
+    assert store[-1]["original_file_name"] == model.name
 
 
 def test_put_file_stops_listing_when_the_pedal_repeats_its_last_page(hid_factory, pty, model):
@@ -417,7 +444,8 @@ def test_put_file_stops_listing_when_the_pedal_repeats_its_last_page(hid_factory
     assert got == (f"/data/user-files/neural-models/{store[-1]['file_name']}", True)
 
 
-def test_put_file_fails_when_the_sent_file_does_not_show_up(hid_factory, pty, model):
+def test_put_file_fails_when_the_sent_file_does_not_show_up(hid_factory, pty, model, monkeypatch):
+    monkeypatch.setattr(device, "LIST_WAIT_S", 0)
     master, path = pty
     handlers, _ = _pedal(files=OTHERS, register=False)
     hid = hid_factory(handlers)
@@ -444,7 +472,7 @@ def test_a_transfer_that_breaks_off_says_how_to_recover(hid_factory, pty, model)
     handlers, _ = _pedal()
     hid = hid_factory(handlers)
     receiver = FiosReceiver(master, reply=b"no")
-    with pytest.raises(device.AnagramError, match="껐다 켜"):
+    with pytest.raises(device.AnagramError, match=r"껐다 켜.*지운"):
         device.put_file(hid.host.fileno(), path, model)
     receiver.join()
 
