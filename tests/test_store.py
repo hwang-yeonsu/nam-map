@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -126,6 +128,27 @@ def test_load_scalars_rejects_other_engine_version(tmp_path, monkeypatch):
     monkeypatch.setattr(store_mod, "ENGINE_VERSION", "other")
     with pytest.raises(ValueError, match="엔진 버전"):
         s.load_scalars(PID)
+
+
+def test_atomic_write_puts_the_whole_file_on_disk_before_replacing(tmp_path, monkeypatch):
+    """정전 뒤에 바뀐 이름이 빈 파일을 가리키지 않게 한다(이슈 #3): 비운 뒤 fsync, 그다음 교체."""
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd):
+        events.append(("fsync", os.fstat(fd).st_size))  # 버퍼를 비우지 않았으면 0이다
+        real_fsync(fd)
+
+    def replace(src, dst):
+        events.append(("replace", Path(dst).name))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(store_mod.os, "fsync", fsync)
+    monkeypatch.setattr(store_mod.os, "replace", replace)
+    data = b"x" * 100
+    store_mod.write_bytes_atomic(tmp_path / "f.bin", data)
+    assert events == [("fsync", len(data)), ("replace", "f.bin")]
+    assert (tmp_path / "f.bin").read_bytes() == data
 
 
 def test_failed_json_write_keeps_previous_file(tmp_path):

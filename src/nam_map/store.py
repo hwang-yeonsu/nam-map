@@ -32,12 +32,14 @@ _CALIBRATION_NAME = re.compile(r"^[a-z0-9_]+$")
 
 
 def _atomic_write(path: Path, write) -> None:
-    """같은 디렉터리의 임시 파일에 쓴 뒤 `os.replace`로 바꾼다."""
+    """같은 디렉터리의 임시 파일에 쓰고 디스크에 내린(fsync) 뒤 `os.replace`로 바꾼다."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             write(f)
+            f.flush()
+            os.fsync(f.fileno())  # 정전 뒤에 바뀐 이름이 빈 파일을 가리키지 않게
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
