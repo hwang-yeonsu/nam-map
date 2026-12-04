@@ -18,6 +18,7 @@ from fixtures import a2_dict, write_nam
 from pipeline_fixtures import (
     build_library,
     by_name,
+    drop_result_inputs,
     set_features,
     set_qtech_raw,
     write_gate0_thresholds,
@@ -1475,7 +1476,7 @@ def test_ranking_tab_skips_tags_of_captures_that_left_the_library_and_says_so(ap
     status, _, body = _get(base + BLUES_TAB)
     ((title, blues),) = _group_sections(body.decode())
     assert (status, title, _srcs(blues)) == (200, f"{BLUES} 후보 (1)", [f"/audio/{pid}?di=di"])
-    assert _texts(blues, "p")[-1] == "라이브러리에서 빠진 태그 1개는 건너뛰었다."
+    assert _texts(blues, "p")[-1] == "라이브러리 밖이거나 측정 안 된 태그 1개는 건너뛰었다."
 
 
 def test_archetypes_page_says_so_when_every_tag_points_outside_the_library(app):
@@ -1487,7 +1488,22 @@ def test_archetypes_page_says_so_when_every_tag_points_outside_the_library(app):
     # 쓸 태그가 없으니 탭은 없다. 태그가 무시됐다는 것은 알린다
     assert (_tabs(html), [title for title, _ in _group_sections(html)]) == ([], ["후보"])
     notes = [n for n in _texts(html, "p") if "태그" in n]
-    assert notes == [f"태그가 붙은 캡처 {len(gone)}개가 모두 라이브러리 밖이라 건너뛰었다."]
+    n = len(gone)
+    assert notes == [f"태그가 붙은 캡처 {n}개 모두 라이브러리 밖이거나 측정 안 돼 건너뛰었다."]
+
+
+def test_pages_name_unmeasured_captures_as_the_cause_and_stay_up(app):
+    # 머지 직후처럼 결과가 낡으면: 화면은 뜨고, 원인(측정 안 됨)을 한 줄로 알린다
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    store.write_state("tags", {_ids(store)[0]: {"label": "x", "tags": [_tag(BLUES, "계열")]}})
+    n = drop_result_inputs(store)
+    line = f"측정 안 된 캡처 {n}개 — 다시 측정할 때까지 순위·점수에서 빠진다."
+    got = {page: _get(base + page) for page in ("/", "/archetypes", "/gate0")}
+    shown = {page: (r[0], _texts(r[2].decode(), "p").count(line)) for page, r in got.items()}
+    assert shown == dict.fromkeys(got, (200, 1))
+    notes = [n for n in _texts(got["/archetypes"][2].decode(), "p") if "태그" in n]
+    assert notes == ["태그가 붙은 캡처 1개 모두 라이브러리 밖이거나 측정 안 돼 건너뛰었다."]
 
 
 @pytest.mark.parametrize(

@@ -379,6 +379,13 @@ def _qtech_stale_note(store: Store, profiles) -> str:
     return f'<p class="note">{_e(pipeline.QTECH_STALE)}</p>' if stale else ""
 
 
+def _unmeasured_note(profiles) -> str:
+    """측정 안 된 캡처는 점수·순위·확인 목록에서 조용히 빠진다 — 그 원인을 먼저 한 줄로 알린다."""
+    n = sum(not p.measured for p in pipeline.included(profiles))
+    text = f"측정 안 된 캡처 {n}개 — 다시 측정할 때까지 순위·점수에서 빠진다."
+    return f'<p class="note">{text}</p>' if n else ""
+
+
 def _audio(src: str) -> str:
     return f'<audio controls preload="none" src="{_e(src)}"></audio>'
 
@@ -787,7 +794,8 @@ class App:
             f"<h2>파일 ({len(profiles)})</h2>{_qtech_stale_note(self.store, profiles)}"
             f"<table>{head}<th>기술 품질</th></tr>{body}</table>"
         )
-        return _page("프로파일", self._ridge_section(q, clip, defects) + table, clip)
+        body = _unmeasured_note(profiles) + self._ridge_section(q, clip, defects) + table
+        return _page("프로파일", body, clip)
 
     def _ridge_section(self, q: dict, clip: str | None, defects: dict) -> str:
         descriptor = (q.get("d") or ["drive_slope"])[0]
@@ -861,8 +869,8 @@ class App:
             else '<p class="note">확인할 캡처가 없다.</p>'
         )
         body = (
-            f"{_picker(self.store, clip, {})}{warn}{_ref_section(self.store, clip, inputs)}"
-            f"{REVIEW_HELP}{queue}"
+            f"{_picker(self.store, clip, {})}{warn}{_unmeasured_note(profiles)}"
+            f"{_ref_section(self.store, clip, inputs)}{REVIEW_HELP}{queue}"
         )
         return _page("캐비넷 확인", body, clip)
 
@@ -948,7 +956,9 @@ class App:
                 else "이 아키타입은 소리 점수가 없다.",
                 f"골든의 순위: {', '.join(ranks)}" if ranks else "",
                 f"순위에 없는 골든 {unlisted}개(이 아키타입의 태그가 없다)." if unlisted else "",
-                f"라이브러리에서 빠진 태그 {out.stale}개는 건너뛰었다." if out.stale else "",
+                f"라이브러리 밖이거나 측정 안 된 태그 {out.stale}개는 건너뛰었다."
+                if out.stale
+                else "",
             ]
             sp = ranking.spread(self.store, name, defects) if out.terms else None
             table = (
@@ -991,15 +1001,18 @@ class App:
                 )
                 + "</ul>"
                 + (
-                    f'<p class="note">태그가 붙은 캡처 {ignored}개가 모두 라이브러리 밖이라 '
-                    "건너뛰었다.</p>"
+                    f'<p class="note">태그가 붙은 캡처 {ignored}개 모두 라이브러리 밖이거나 '
+                    "측정 안 돼 건너뛰었다.</p>"
                     if ignored
                     else ""
                 )
             )
         keep = {"all": "1"} if show_all else {"archetype": name} if name else {}
         stale = _qtech_stale_note(self.store, profiles)
-        body = f"{_picker(self.store, clip, keep)}{warn}{stale}{head}{section}"
+        body = (
+            f"{_picker(self.store, clip, keep)}{warn}{_unmeasured_note(profiles)}{stale}"
+            f"{head}{section}"
+        )
         return _page("추천·골든", body, clip)
 
     def golden(self, form: dict) -> bytes:
