@@ -1453,6 +1453,16 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
     )
     strips = _strips(blues)
     assert [(w, h) for w, h, _ in strips] == [(str(STRIP_W), str(STRIP_H))] * len(sp.strips)
+    # 줄 바탕은 하나 걸러 칠한다: 첫째·셋째·다섯째 줄
+    shaded = [(top, bottom - top) for _, top, bottom in list(LANES.values())[::2]]
+    for _, _, svg in strips:
+        found = re.findall(r'<rect class="lane" x="0" y="(\d+)" width="\d+" height="(\d+)"/>', svg)
+        assert [(int(y), int(h)) for y, h in found] == shaded
+    # 핵심 우위 툴팁은 아래 두 줄을 합쳐 센다
+    n_none = n["다른 아키타입"] + n["어느 아키타입에도 없음"]
+    assert set(re.findall(r'<div class="lead" title="([^"]*)">', blues)) == {
+        f"핵심 {n['핵심']}개가 아래 두 줄 {n_none}개보다 오른쪽에 있을 확률"
+    }
     y_of = {k: (top, bottom) for k, (_, top, bottom) in LANES.items()}
     for (_, _, svg), s in zip(strips, sp.strips, strict=True):
         dots = re.findall(
@@ -1496,7 +1506,12 @@ def test_strip_axis_ignores_the_far_ends_so_one_extreme_capture_does_not_squeeze
     far = "f" * 64
     values[far] = 1e6  # 다른 캡처보다 수천 배 큰 값 하나
     s = ranking.Strip("x", "mid750", values, None)
-    svg = web._strip(s, dict.fromkeys(values, "다른 아키타입"), [])
+    pin = ranking.Ranked(1, far, "far", "핵심", "", 100.0, (100.0,), (), False)
+    svg = web._strip(s, dict.fromkeys(values, "다른 아키타입"), [pin])
+    # 범위 밖 캡처의 번호 표시도 점과 같이 가장자리에 붙는다
+    assert re.findall(
+        r'<g class="pin on" data-pid="f+"><rect x="([\d.]+)".*?<circle cx="([\d.]+)"', svg
+    ) == [(f"{STRIP_W - 5.0 - 0.4:.1f}", f"{STRIP_W - 5.0}")]
     dots = re.findall(r'<circle cx="([\d.]+)" cy="[\d.]+" r="[\d.]+" class="d0( out)?"/>', svg)
     in_order = sorted(values, key=values.get)  # 한 줄 안에서는 넣은 순서(= 값 순서)로 그린다
     xs = {pid: (float(x), out) for pid, (x, out) in zip(in_order, dots, strict=True)}

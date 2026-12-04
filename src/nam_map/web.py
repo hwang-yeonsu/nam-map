@@ -207,7 +207,8 @@ _STYLE = (
     ".rank td.c{text-align:center;font-variant-numeric:tabular-nums}"
     ".rank tr.g td{color:var(--muted);font-size:.85rem;padding-top:10px}"
     ".rank tr[data-pid]{cursor:pointer}.rank tr.on td{font-weight:600}"
-    ".rank button{padding:0 6px;min-width:2.4em}.rank svg.lanes{min-width:90px}"
+    # 줄 이름 칸은 가장 긴 이름('어느 아키타입에도 없음 N')이 잘리지 않을 너비
+    ".rank button{padding:0 6px;min-width:2.4em}.rank svg.lanes{min-width:130px}"
     ".rank svg.strip{overflow:visible}"
     ".rank button[aria-pressed=true]{background:var(--fg);border-color:var(--fg);color:var(--bg)}"
     ".rank svg text{fill:var(--muted);font-size:10px}"
