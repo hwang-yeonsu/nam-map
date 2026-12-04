@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nam_map import measure
+from nam_map import measure, qtech
 from nam_map import stimuli as st
 from nam_map import store as store_mod
 from nam_map.store import ENGINE_VERSION, REFERENCE_IRS, STATE_NAMES, Store, write_json_atomic
@@ -137,9 +137,9 @@ def test_result_from_before_the_input_fields_is_not_measured(tmp_path):
         s.load_scalars(PID)
 
 
-# 측정 코드(자극·dsp·gate0·qtech·features)가 ENGINE_VERSION을 올리지 않은 채 바뀌면 옛 결과가
-# 캐시로 남는다. torch 없는 러너와 코드로 만든 IR의 측정값 중 바닥값(−140·−120·0)이 아닌 것을
-# 묶는다. 값을 바꿀 때는 ENGINE_VERSION도 올린다
+# 측정 코드(자극·dsp·gate0·qtech·features·결함 변형)가 ENGINE_VERSION을 올리지 않은 채 바뀌면
+# 옛 결과가 캐시로 남는다. torch 없는 러너와 코드로 만든 IR의 측정값 중 바닥값(−140·−120·0)이
+# 아닌 것을 묶는다. 값을 바꿀 때는 ENGINE_VERSION도 올린다
 PINNED_MEASUREMENT = {
     "loudness_gain_db": -21.341939092934396,
     "slope_db_per_oct": -0.026437197734685995,
@@ -150,6 +150,11 @@ PINNED_MEASUREMENT = {
     "dc_db": -139.35177403479702,
     "high_dim_sum": -2785.1400346738646,
     "baseline_sum": -1197.0518398536979,
+    # 원본에서는 꼬리 끊김이 0이라 변형으로 묶는다. mono_violation_rate는 이 러너로 0이라 못 묶는다
+    "alias_asr_db_sum": -100.06345728452932,
+    "ring_ring_peak_db_sum": 13.196777506578876,
+    "gate_tail_dropout_ratio_sum": 1.4705553945977183,
+    "tail_cut_18_24_db_sum": 8.127405889994636e-06,
 }
 
 
@@ -158,14 +163,39 @@ def test_measurement_output_stays_pinned_while_the_engine_version_stays():
         y = np.tanh(4 * x.astype(np.float64) + 0.2) - np.tanh(0.2)
         return (y + 1e-4 * np.random.default_rng(0).standard_normal(len(x))).astype(np.float32)
 
-    m = measure.measure_model(run, [np.exp(-np.arange(480) / 48.0)])
+    outputs = measure.run_stimuli(run)
+    m = measure.measure_outputs(outputs, [np.exp(-np.arange(480) / 48.0)])
     q = m["qtech"]
+    variants = measure.measure_variants(outputs, m["loudness_gain_db"])
+
+    def variant_sum(kind, metric):  # 같은 종류 변형(약·중·강)의 그 지표 합
+        return sum(r["qtech"][metric] for n, r in variants.items() if n.startswith(f"{kind}_"))
+
+    # 게이트 변형은 꼬리를 완전히 닫아 끊김 깊이 문턱(DROP_DB)을 못 묶는다 — 양쪽 깊이로 깎는다
+    notes = st.build_stimuli()["s3"].notes
+    blk, start = st.FS // 100, notes[-1].start + 4 * st.FS  # 감쇠 음의 깊은 꼬리
+
+    def cut_tail(db):
+        g = outputs["s3"].astype(np.float64)
+        for k in range(0, 40, 4):
+            g[start + k * blk : start + (k + 2) * blk] *= 10 ** (-db / 20)
+        return qtech.tail_dropout_ratio(g, notes)
+
     got = {
         "loudness_gain_db": m["loudness_gain_db"],
         **m["gate0"],
         **{k: q[k] for k in ("asr_db", "ring_peak_db", "silence_rms_dbfs", "dc_db")},
         "high_dim_sum": sum(m["features"]["high_dim"]),
         "baseline_sum": sum(m["features"]["baseline"]),
+        **{
+            f"{kind}_{metric}_sum": variant_sum(kind, metric)
+            for kind, metric in (
+                ("alias", "asr_db"),
+                ("ring", "ring_peak_db"),
+                ("gate", "tail_dropout_ratio"),
+            )
+        },
+        "tail_cut_18_24_db_sum": cut_tail(18.0) + cut_tail(24.0),
     }
     assert got == pytest.approx(PINNED_MEASUREMENT, rel=1e-6, abs=1e-9), (
         "측정 출력이 바뀌었다 — ENGINE_VERSION을 올리고 값을 갱신"
