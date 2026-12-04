@@ -460,6 +460,14 @@ def test_qtech_staleness_counts_an_unmeasured_capture_out_and_survives_a_too_sma
     assert pipeline.qtech_stale(store, pipeline.list_profiles(store)) is True
 
 
+def test_qtech_staleness_is_an_answer_even_without_the_gate0_calibration(tmp_path):
+    store, _ = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    (store.calibration_dir / "gate0.json").unlink()  # Gate 0 판정을 낼 수 없다
+    assert pipeline.qtech_stale(store, pipeline.list_profiles(store)) is True
+
+
 def test_qtech_defects_cover_gate0_pass_and_read_the_rank_submodel(tmp_path):
     store, entries = build_library(tmp_path)
     write_gate0_thresholds(store)  # Q_tech 조정 없이도 된다(선은 상수다)

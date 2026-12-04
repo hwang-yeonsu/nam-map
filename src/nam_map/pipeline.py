@@ -422,15 +422,16 @@ def qtech_stale(store: Store, profiles: Sequence[Profile]) -> bool:
 
     Gate 0 결정 하나로도 바뀐다. 예외 대신 화면·리포트가 한 줄로 알린다 — Q_tech는 서열에 쓰지
     않는 참고값이다. 측정 안 된 캡처는 모집단 밖으로 센다. 조정이 없으면 낡을 것도 없다.
+    지금 모집단을 만들 수 없으면 낡았다고 본다.
     """
     meta = store.read_calibration("qtech_meta")
     if meta is None:
         return False
     try:
         side = amp_split(profiles).calibration.profile_ids
-    except ValueError:  # 조정용 앰프 전용이 모자라 지금은 조정 모집단을 만들 수 없다
+        j = gate0_judgments(store, profiles)
+    except (ValueError, OSError):  # 앰프 전용 부족·Gate 0 조정 없음·결과 사라짐: 모집단을 못 만든다
         return True
-    j = gate0_judgments(store, profiles)
     ids = sorted(pid for pid in side if pid in j and j[pid].verdict == "pass")
     return meta["input_fingerprint"] != gate0.fingerprint(ids)
 
