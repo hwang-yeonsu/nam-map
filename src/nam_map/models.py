@@ -76,7 +76,7 @@ class Archetype(_Frozen):
     def _unique_term_labels(self) -> Self:
         labels = [t.label for t in self.signature]
         if len(set(labels)) != len(labels):
-            raise ValueError(f"같은 이름의 서명 항목이 둘 이상이다: {sorted(labels)}")
+            raise ValueError(f"같은 이름의 소리 특징 항목이 둘 이상이다: {sorted(labels)}")
         return self
 
 

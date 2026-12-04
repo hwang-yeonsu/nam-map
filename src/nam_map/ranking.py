@@ -139,7 +139,7 @@ def set_signature(store: Store, name: str, data: Any) -> None:
     terms = _TERMS.validate_python(data)
     for t in terms:
         if t.descriptor not in DESCRIPTORS:
-            raise ValueError(f"없는 기술값: {t.descriptor!r} (있는 것: {list(DESCRIPTORS)})")
+            raise ValueError(f"없는 측정값: {t.descriptor!r} (있는 것: {list(DESCRIPTORS)})")
     archetypes.set_signature(store, name, terms)
 
 
@@ -170,7 +170,7 @@ def _candidates(
 
 def _signature(a: Archetype) -> list[Term]:
     if unknown := [t.descriptor for t in a.signature if t.descriptor not in DESCRIPTORS]:
-        raise ValueError(f"{a.name} 서명의 없는 기술값: {', '.join(map(repr, unknown))}")
+        raise ValueError(f"{a.name} 소리 특징의 없는 측정값: {', '.join(map(repr, unknown))}")
     return list(a.signature)
 
 
@@ -268,7 +268,7 @@ def ridges(
 ) -> Ridges:
     """리지라인 재료: 한 기술값의 분포를 전체·아키타입별·태그 없음으로 나눈다(서열과 무관)."""
     if descriptor not in DESCRIPTORS:
-        raise ValueError(f"없는 기술값: {descriptor!r} (있는 것: {list(DESCRIPTORS)})")
+        raise ValueError(f"없는 측정값: {descriptor!r} (있는 것: {list(DESCRIPTORS)})")
     if not tiers or not set(tiers) <= set(TIERS):
         raise ValueError(f"등급은 {TIERS} 중 하나 이상이어야 한다: {list(tiers)}")
     value = {

@@ -130,7 +130,7 @@ def test_archetype_commands(lib, capsys, tmp_path):
     assert (code, json.loads(out)["signature"]) == (0, sig)
     code, _, err = _run(capsys, [*root, "archetype", "signature", "Surf", "[{"])
     assert code == 1
-    assert "서명은 JSON 목록이어야 한다" in err
+    assert "소리 특징은 JSON 목록이어야 한다" in err
     ir = ir_dir / pipeline.REFERENCE_TONE / "0.wav"
     assert _run(capsys, [*root, "set-reference-ir", str(ir)])[0] == 0
     pid = _usable(store)[0]
