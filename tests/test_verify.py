@@ -7,8 +7,11 @@ import pytest
 from fixtures import a2_dict, write_nam
 from pipeline_fixtures import (
     CAB_SLOPE,
+    PASS_SLOPE,
+    Spec,
     build_library,
     by_name,
+    default_specs,
     fake_defect_measure,
     write_gate0_thresholds,
 )
@@ -16,6 +19,15 @@ from pipeline_fixtures import (
 from nam_map import defects, gate0, measure, pipeline, qtech, runner, verify
 from nam_map.nam_file import read_nam
 from nam_map.store import Store, write_json_atomic
+
+
+def _scorable_library(tmp_path):
+    """기본 라이브러리(amp_cab 2개)에 amp_cab을 채점 최소 표본까지 더한다. 잡힘·놓침 반반."""
+    extra = [
+        Spec(f"cab-{i}", "cabtone", "amp_cab", slope=CAB_SLOPE if i % 2 else PASS_SLOPE)
+        for i in range(gate0.MIN_AMP_CAB - 2)
+    ]
+    return build_library(tmp_path, default_specs() + extra)
 
 
 def _scoring_amp(entries):
@@ -44,8 +56,17 @@ def _expected_results(entries, th):
     }
 
 
-def test_gate0_score_once_then_rethreshold_errors(tmp_path):
+def test_gate0_score_refuses_a_small_amp_cab_set_and_consumes_nothing(tmp_path):
     store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    n = len(_cabs(entries))
+    with pytest.raises(ValueError, match=f"amp_cab 양성 {n}개 < {gate0.MIN_AMP_CAB}"):
+        verify.score_gate0(store)
+    assert [p.name for p in store.state_dir.iterdir()] == ["config.json"]  # 소모 기록 없음
+
+
+def test_gate0_score_once_then_rethreshold_errors(tmp_path):
+    store, entries = _scorable_library(tmp_path)
     th = write_gate0_thresholds(store)
     expected = _expected_results(entries, th)
     assert expected["false_reject_rate"] == 1 / len(_scoring_amp(entries))  # score-cab-like
@@ -80,7 +101,7 @@ def test_gate0_score_once_then_rethreshold_errors(tmp_path):
 
 
 def test_scoring_status_reads_only_consumed_record(tmp_path):
-    store, entries = build_library(tmp_path)
+    store, entries = _scorable_library(tmp_path)
     th = write_gate0_thresholds(store)
     profiles = pipeline.list_profiles(store)
     assert verify.gate0_scoring_status(store, profiles) == {"status": "not_scored"}

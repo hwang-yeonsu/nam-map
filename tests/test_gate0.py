@@ -171,14 +171,29 @@ def test_calibrate_on_synthetic_signals_meets_false_reject_budget():
 
 def test_score_binary_single_threshold():
     amp = _m([(-5.0, 2.0), (-17.9, 2.0), (-19.0, 2.0), (-1.0, 11.0)])
-    cab = _m([(-30.0, 2.0), (-10.0, 2.0)])
+    cab = _m([(-30.0, 2.0), (-10.0, 2.0)] * (gate0.MIN_AMP_CAB // 2))  # 최소 표본에서 채점된다
     r = gate0.score(amp, cab, TH)
     assert r == {
         "false_reject_rate": 2 / 4,
         "detection_rate": 1 / 2,
         "n_amp": 4,
-        "n_amp_cab": 2,
+        "n_amp_cab": gate0.MIN_AMP_CAB,
     }
+
+
+@pytest.mark.parametrize(
+    ("n_amp", "n_cab", "message"),
+    [
+        (0, gate0.MIN_AMP_CAB, "앰프 전용 채점 세트가 비었다"),
+        (1, 0, f"amp_cab 양성 0개 < {gate0.MIN_AMP_CAB}"),
+        (1, gate0.MIN_AMP_CAB - 1, f"amp_cab 양성 {gate0.MIN_AMP_CAB - 1}개 < {gate0.MIN_AMP_CAB}"),
+    ],
+)
+def test_score_refuses_a_set_too_small_to_score(n_amp, n_cab, message):
+    # 검출률 합격선 98%에서 놓침 1개를 허용하는 최소 표본이 50개다(1/50 = 2%)
+    assert gate0.MIN_AMP_CAB == 50
+    with pytest.raises(ValueError, match=message):
+        gate0.score(_m([(-5.0, 2.0)] * n_amp), _m([(-30.0, 2.0)] * n_cab), TH)
 
 
 # ---- 1회 소모 가드 ----
