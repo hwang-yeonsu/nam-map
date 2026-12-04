@@ -1328,9 +1328,16 @@ def test_archetypes_page_rejects_a_bad_tags_file(app, tags, message):
 
 # ---- 서열 표 + 항목마다 띠(2026-12-02 사용자 승인 설계) ----
 
-STRIP_W, STRIP_H = 150, 87
-LANES = {"1": (0, 18), "2": (18, 36), "3": (36, 57), "0": (57, 87)}  # 핵심·계열·약함·태그 없음
-DOT = {"1": "1.7", "2": "1.7", "3": "1.7", "0": "1.3"}
+STRIP_W, STRIP_H = 150, 102
+# 줄 이름 → (점 클래스, 줄 위, 줄 아래). 태그 없음은 다른 아키타입에 있는지로 두 줄
+LANES = {
+    "핵심": ("1", 0, 18),
+    "계열": ("2", 18, 36),
+    "약함": ("3", 36, 57),
+    "다른 아키타입": ("0", 57, 87),
+    "어느 아키타입에도 없음": ("4", 87, 102),
+}
+DOT = {"1": "1.7", "2": "1.7", "3": "1.7", "0": "1.3", "4": "1.3"}
 SHOW = {"핵심": 5, "계열": 3, "약함": 3}
 TABLE_ROW = (
     r'<tr data-pid="([0-9a-f]+)"( class="on")?><td><button [^>]*>(\d+)</button> ([^<]*)</td>'
@@ -1345,11 +1352,25 @@ def _strips(html):
 
 
 def _x(values, pid):
-    """띠의 가로 위치: 양 끝 5px을 남기고 최솟값~최댓값을 편다. 값이 모두 같으면 가운데."""
-    lo, hi = min(values.values()), max(values.values())
+    """띠의 가로 위치: 양 끝 5px을 남기고 1~99% 구간을 편다. 그 밖의 값은 가장자리."""
+    lo, hi = np.percentile(list(values.values()), [1, 99])
+    v = values[pid]
+    if v < lo or v > hi:
+        return 5.0 if v < lo else STRIP_W - 5.0
     if hi == lo:
         return STRIP_W / 2
-    return round(5 + (STRIP_W - 10) * (values[pid] - lo) / (hi - lo), 1)
+    return round(5 + (STRIP_W - 10) * (v - lo) / (hi - lo), 1)
+
+
+def _out(values, pid):
+    lo, hi = np.percentile(list(values.values()), [1, 99])
+    return " out" if not lo <= values[pid] <= hi else ""
+
+
+def _lane(sp, pid):
+    if sp.tiers[pid] is not None:
+        return sp.tiers[pid]
+    return "어느 아키타입에도 없음" if pid in sp.nowhere else "다른 아키타입"
 
 
 def _leads(html):
@@ -1379,6 +1400,9 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
         p: {"label": f"amp <{i}>", "tags": [_tag(BLUES, t)]}
         for i, (p, t) in enumerate(zip(ids, tiers, strict=False))
     }
+    elsewhere = ids[len(tiers) : len(tiers) + 3]  # Blues 태그는 없고 다른 아키타입에만 있다
+    tags |= {p: {"label": "o", "tags": [_tag(CLEAN, "계열")]} for p in elsewhere}
+    tags[ids[len(tiers) + 3]] = {"label": "n", "tags": []}  # 어느 아키타입에도 안 맞음
     store.write_state("tags", tags)
     html = _get(base + BLUES_TAB)[2].decode()
     ((_, blues),) = _group_sections(html)
@@ -1416,28 +1440,43 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
     assert re.findall(r"<th>([^<]*)<br><small>([^<]*)</small></th>", blues) == [
         (html_lib.escape(s.label), s.descriptor) for s in sp.strips
     ]
-    # 줄 이름: 결함 없는 Gate 0 통과 캡처를 등급별로 센다(탭 수와 달리 결함 캡처는 빠진다)
-    n = {t: sum(v == t for v in sp.tiers.values()) for t in (*SHOW, None)}
+    # 줄 이름: 결함 없는 Gate 0 통과 캡처를 줄마다 센다(탭 수와 달리 결함 캡처는 빠진다)
+    lane = {pid: _lane(sp, pid) for pid in sp.tiers}
+    n = {k: list(lane.values()).count(k) for k in LANES}
     assert re.findall(r'<text x="100%"[^>]*>([^<]*)</text>', blues) == [
-        f"핵심 {n['핵심']}",
-        f"계열 {n['계열']}",
-        f"약함 {n['약함']}",
-        f"태그 없음 {n[None]}",
+        f"{k} {n[k]}" for k in LANES
     ]
-    assert (n["핵심"], ranking.counts(store, _defects(store))[BLUES]) == (
+    assert (n["핵심"], n["다른 아키타입"], ranking.counts(store, _defects(store))[BLUES]) == (
         tiers.count("핵심") - 1,  # bad
+        len(elsewhere),
         len(tiers),
     )
     strips = _strips(blues)
     assert [(w, h) for w, h, _ in strips] == [(str(STRIP_W), str(STRIP_H))] * len(sp.strips)
-    lane = {"핵심": "1", "계열": "2", "약함": "3", None: "0"}
+    # 줄 바탕은 하나 걸러 칠한다: 첫째·셋째·다섯째 줄
+    shaded = [(top, bottom - top) for _, top, bottom in list(LANES.values())[::2]]
+    for _, _, svg in strips:
+        found = re.findall(r'<rect class="lane" x="0" y="(\d+)" width="\d+" height="(\d+)"/>', svg)
+        assert [(int(y), int(h)) for y, h in found] == shaded
+    # 핵심 우위 툴팁은 아래 두 줄을 합쳐 센다
+    n_none = n["다른 아키타입"] + n["어느 아키타입에도 없음"]
+    assert set(re.findall(r'<div class="lead" title="([^"]*)">', blues)) == {
+        f"핵심 {n['핵심']}개가 아래 두 줄 {n_none}개보다 오른쪽에 있을 확률"
+    }
+    y_of = {k: (top, bottom) for k, (_, top, bottom) in LANES.items()}
     for (_, _, svg), s in zip(strips, sp.strips, strict=True):
-        dots = re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)" class="d(\d)"/>', svg)
-        # 점 하나 = 캡처 하나, 등급 줄 안에, 가로는 값(오른쪽이 잘 맞음)
-        assert sorted((k, float(x)) for x, _, _, k in dots) == sorted(
-            (lane[t], _x(s.values, pid)) for pid, t in sp.tiers.items()
+        dots = re.findall(
+            r'<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)" class="d(\d)( out)?"/>', svg
         )
-        assert all(LANES[k][0] < float(y) < LANES[k][1] and r == DOT[k] for _, y, r, k in dots)
+        # 점 하나 = 캡처 하나, 줄 안에, 가로는 값(오른쪽이 잘 맞음). 1~99% 밖은 가장자리 빈 고리
+        assert sorted((k, float(x), out) for x, _, _, k, out in dots) == sorted(
+            (LANES[lane[pid]][0], _x(s.values, pid), _out(s.values, pid)) for pid in sp.tiers
+        )
+        assert sorted(out for *_, out in dots)[-1] == " out"  # 픽스처에도 범위 밖 값이 있다
+        cls = {c: k for k, (c, _, _) in LANES.items()}
+        assert all(
+            y_of[cls[k]][0] < float(y) < y_of[cls[k]][1] and r == DOT[k] for _, y, r, k, _ in dots
+        )
         # 표의 행마다 숨긴 번호 표시가 있고, 그 캡처의 점 위치에 있다
         pins = re.findall(
             r'<g class="pin( on)?" data-pid="([0-9a-f]+)">.*?<circle cx="([\d.]+)"[^>]*/>'
@@ -1450,7 +1489,37 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
             for i, r in enumerate(shown)
         ]
     assert _leads(blues) == [_want_lead(s, n["핵심"]) for s in sp.strips]
+    assert re.findall(r'<div class="note">([^<]*)</div>', blues) == STRIP_LEGEND
     assert html.count("<script>") == 1
+
+
+STRIP_LEGEND = [
+    "띠 = 결함 없는 Gate 0 통과 캡처 전부. 오른쪽이 잘 맞는 쪽이다.",
+    "가로는 값의 1~99% 구간이다. 빈 고리 = 그 밖의 값(가장자리에 둔다).",
+    "핵심 우위 = 핵심이 아래 두 줄보다 오른쪽에 있을 확률. 50%면 못 가른다.",
+    "칸 = 후보 안 백분위. 행을 누르면 띠에 번호로 표시된다.",
+]
+
+
+def test_strip_axis_ignores_the_far_ends_so_one_extreme_capture_does_not_squeeze_the_rest():
+    values = {f"{i:064x}": float(i) for i in range(200)}
+    far = "f" * 64
+    values[far] = 1e6  # 다른 캡처보다 수천 배 큰 값 하나
+    s = ranking.Strip("x", "mid750", values, None)
+    pin = ranking.Ranked(1, far, "far", "핵심", "", 100.0, (100.0,), (), False)
+    svg = web._strip(s, dict.fromkeys(values, "다른 아키타입"), [pin])
+    # 범위 밖 캡처의 번호 표시도 점과 같이 가장자리에 붙는다
+    assert re.findall(
+        r'<g class="pin on" data-pid="f+"><rect x="([\d.]+)".*?<circle cx="([\d.]+)"', svg
+    ) == [(f"{STRIP_W - 5.0 - 0.4:.1f}", f"{STRIP_W - 5.0}")]
+    dots = re.findall(r'<circle cx="([\d.]+)" cy="[\d.]+" r="[\d.]+" class="d0( out)?"/>', svg)
+    in_order = sorted(values, key=values.get)  # 한 줄 안에서는 넣은 순서(= 값 순서)로 그린다
+    xs = {pid: (float(x), out) for pid, (x, out) in zip(in_order, dots, strict=True)}
+    assert xs[far] == (STRIP_W - 5.0, " out")  # 오른쪽 끝에 빈 고리
+    inner = sorted(x for x, out in xs.values() if not out)
+    p5, p95 = np.percentile(inner, [5, 95])
+    # 가운데 90%가 쓸 수 있는 폭(양 끝 5px 뺀 140px)의 85% 이상을 쓴다
+    assert (p95 - p5) / (STRIP_W - 10) > 0.85
 
 
 def test_ranking_table_is_left_out_when_every_capture_has_a_defect(app):
@@ -1498,7 +1567,7 @@ def test_ranking_table_with_equal_values_and_no_scored_candidates(app):
     assert re.findall(TABLE_ROW, blues, re.S) == []
     for _, _, svg in _strips(blues):  # 값이 모두 같으면 점은 모두 가운데, 번호 표시는 없다
         assert re.findall(r'<circle cx="([\d.]+)"[^>]*class="d(\d)"/>', svg) == [
-            (f"{STRIP_W / 2}", "0")
+            (f"{STRIP_W / 2}", "4")  # 태그가 하나도 없는 캡처 줄
         ] * len(sp.tiers)
         assert svg.count('class="pin') == 0
     assert _leads(blues) == [("핵심 없음", False)] * len(sp.strips)

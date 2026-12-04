@@ -99,6 +99,7 @@ class Strip:
 class Spread:
     tiers: dict[str, str | None]  # 결함 없는 Gate 0 통과 캡처 → 이 아키타입 등급(태그 없음 None)
     strips: list[Strip]  # 서명 항목마다
+    nowhere: frozenset[str]  # 태그 없음 중 어느 아키타입에도 태그가 없는 캡처
 
 
 def _power_db(db: np.ndarray) -> float:
@@ -235,7 +236,9 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
 def spread(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Spread:
     """서명 항목마다 결함 없는 Gate 0 통과 캡처 전부의 값과 이 아키타입 등급(띠 그림 재료)."""
     terms = _signature(archetypes.get(store, name))
-    tier = {pid: tag.tier for pid, _, tag in _candidates(store, defects)[0][name]}
+    found = _candidates(store, defects)[0]
+    tier = {pid: tag.tier for pid, _, tag in found[name]}
+    tagged = {pid for c in found.values() for pid, _, _ in c}
     tiers: dict[str, str | None] = {
         pid: tier.get(pid) for pid in sorted(defects) if not defects[pid]
     }
@@ -250,7 +253,7 @@ def spread(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Spr
             diff = np.subtract.outer(core, none)
             lead = float(100 * (np.sum(diff > 0) + 0.5 * np.sum(diff == 0)) / diff.size)
         strips.append(Strip(t.label, t.descriptor, values, lead))
-    return Spread(tiers, strips)
+    return Spread(tiers, strips, frozenset(pid for pid in tiers if pid not in tagged))
 
 
 @dataclass(frozen=True)
