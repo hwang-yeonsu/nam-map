@@ -2031,11 +2031,12 @@ def test_every_screen_speaks_plain_words(app):
     set_qtech_raw(store, ids[0], tail_dropout_ratio=qtech.FAIL_LINE["tail_dropout_ratio"])
     pages = ["/", "/gate0", BLUES_TAB, ALL_TAB, "/guide"]
     html = {url: _get(base + url)[2].decode() for url in pages}
-    # 각 화면에 실제로 보일 것이 있어야 이 검사가 뜻이 있다: 확인 필요 버튼, 결함 행
+    # 각 화면에 실제로 보일 것이 있어야 이 검사가 뜻이 있다: 확인 필요 버튼, 순위 표, 결함 행
     assert [
         '<button name="decision" value="pass">' in html["/gate0"],
+        '<table class="rank">' in html[BLUES_TAB],
         f"결함: {DEFECT_SHOWN['tail_dropout_ratio']}" in html[BLUES_TAB],
-    ] == [True, True]
+    ] == [True, True, True]
     found = {url: [w for w in RETIRED if w in _shown_text(h)] for url, h in html.items()}
     assert found == {url: [] for url in pages}
 
