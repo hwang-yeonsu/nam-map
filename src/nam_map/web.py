@@ -212,8 +212,9 @@ _STYLE = (
     ".rank button[aria-pressed=true]{background:var(--fg);border-color:var(--fg);color:var(--bg)}"
     ".rank svg text{fill:var(--muted);font-size:10px}"
     ".rank svg text.pn{fill:var(--bg);font-size:8px;font-weight:700}"
-    ".lane{fill:var(--alt)}.d0{fill:var(--muted);opacity:.4}.d1{fill:var(--t1);opacity:.85}"
+    ".lane{fill:var(--alt)}.d0,.d4{fill:var(--muted);opacity:.4}.d1{fill:var(--t1);opacity:.85}"
     ".d2{fill:var(--t2);opacity:.85}.d3{fill:var(--t3);opacity:.85}"
+    "circle.out{fill:none;stroke:var(--fg);stroke-width:.7;opacity:.8}"  # 1~99% 밖, 가장자리
     "g.pin{display:none}g.pin.on{display:inline}.pin rect,.pin circle{fill:var(--fg)}"
     ".pin rect{opacity:.5}"
     ".lead{font-size:.8rem;color:var(--muted)}.lead b{color:var(--fg)}"
@@ -368,14 +369,16 @@ def _picker(store: Store, clip: str | None, keep: dict[str, str]) -> str:
     return IR_NOTE + form
 
 
-# 서열 표 + 항목마다 띠(2026-12-02 사용자 승인): 등급 → (점 클래스, 줄 위, 줄 아래 px)
-_LANES: dict[str | None, tuple[int, int, int]] = {
+# 서열 표 + 항목마다 띠(2026-12-02 사용자 승인): 줄 이름 → (점 클래스, 줄 위, 줄 아래 px).
+# 태그 없음은 다른 아키타입에 있는지로 두 줄(2026-12-05 사용자 결정)
+_LANES: dict[str, tuple[int, int, int]] = {
     "핵심": (1, 0, 18),
     "계열": (2, 18, 36),
     "약함": (3, 36, 57),
-    None: (0, 57, 87),
+    "다른 아키타입": (0, 57, 87),
+    "어느 아키타입에도 없음": (4, 87, 102),
 }
-_STRIP_W, _STRIP_H = 150, 87
+_STRIP_W, _STRIP_H = 150, 102
 _SHOW = {"핵심": 5, "계열": 3, "약함": 3}  # 표에 보일 등급별 위 몇 개
 # 행을 누르면 그 캡처의 번호 표시를 띠마다 켜고 끈다
 _PIN_JS = (
@@ -395,33 +398,40 @@ def _lead(core_lead: float | None, n_core: int, n_none: int) -> str:
         return '<div class="lead">핵심 우위 —</div>'
     warn = ' class="warn"' if round(core_lead) < 50 else ""  # 보이는 수로 정한다
     few = "<br>핵심 적음" if n_core < 5 else ""  # 띠 폭(_STRIP_W)에 한 줄로 안 들어간다
-    title = f"핵심 {n_core}개가 태그 없음 {n_none}개보다 오른쪽에 있을 확률"
+    title = f"핵심 {n_core}개가 아래 두 줄 {n_none}개보다 오른쪽에 있을 확률"
     return f'<div class="lead" title="{title}">핵심 우위 <b{warn}>{core_lead:.0f}%</b>{few}</div>'
 
 
-def _strip(s: ranking.Strip, tiers: dict[str, str | None], shown: list[ranking.Ranked]) -> str:
-    lo, hi = min(s.values.values()), max(s.values.values())
+def _strip(s: ranking.Strip, lanes: dict[str, str], shown: list[ranking.Ranked]) -> str:
+    # 가로는 1~99% 구간만 편다 — 튀는 캡처 몇 개가 나머지를 한쪽에 몰아넣지 않게
+    lo, hi = (float(v) for v in np.percentile(list(s.values.values()), [1, 99]))
+
+    def out(pid: str) -> bool:
+        return not lo <= s.values[pid] <= hi
 
     def x(pid: str) -> float:
+        v = s.values[pid]
+        if out(pid):
+            return 5.0 if v < lo else _STRIP_W - 5.0
         if hi == lo:
             return _STRIP_W / 2
-        return round(5 + (_STRIP_W - 10) * (s.values[pid] - lo) / (hi - lo), 1)
+        return round(5 + (_STRIP_W - 10) * (v - lo) / (hi - lo), 1)
 
     def y(pid: str) -> float:
-        _, top, bottom = _LANES[tiers[pid]]
+        _, top, bottom = _LANES[lanes[pid]]
         jitter = int(pid[:8], 16) / 0xFFFFFFFF  # 같은 캡처는 늘 같은 높이
         return round(top + 3 + (bottom - top - 6) * jitter, 1)
 
     bands = "".join(
         f'<rect class="lane" x="0" y="{top}" width="{_STRIP_W}" height="{bottom - top}"/>'
-        for k, top, bottom in _LANES.values()
-        if k % 2
+        for i, (_, top, bottom) in enumerate(_LANES.values())
+        if i % 2 == 0
     )
     # 핵심이 맨 위 겹
-    order = sorted(tiers, key=lambda p: (None, "약함", "계열", "핵심").index(tiers[p]))
+    order = sorted(lanes, key=lambda p: -list(_LANES).index(lanes[p]))
     dots = "".join(
-        f'<circle cx="{x(p)}" cy="{y(p)}" r="{1.3 if tiers[p] is None else 1.7}" '
-        f'class="d{_LANES[tiers[p]][0]}"/>'
+        f'<circle cx="{x(p)}" cy="{y(p)}" r="{1.3 if _LANES[lanes[p]][0] in (0, 4) else 1.7}" '
+        f'class="d{_LANES[lanes[p]][0]}{" out" if out(p) else ""}"/>'
         for p in order
     )
     pins = "".join(
@@ -434,7 +444,7 @@ def _strip(s: ranking.Strip, tiers: dict[str, str | None], shown: list[ranking.R
     )
     return (
         f'<svg class="strip" width="{_STRIP_W}" height="{_STRIP_H}" role="img" '
-        f'aria-label="{_e(s.label)}: 캡처 {len(tiers)}개, 오른쪽이 잘 맞음">'
+        f'aria-label="{_e(s.label)}: 캡처 {len(lanes)}개, 오른쪽이 잘 맞음">'
         f"{bands}{dots}{pins}</svg>"
     )
 
@@ -443,14 +453,18 @@ def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
     """서열 표: 등급별 위 몇 개 × 서명 항목 백분위. 열 머리마다 그 항목의 띠."""
     scored = {t: [r for r in out.rows if r.tier == t and r.fit is not None] for t in _SHOW}
     shown = [r for t, k in _SHOW.items() for r in scored[t][:k]]
-    n = {t: sum(v == t for v in sp.tiers.values()) for t in _LANES}
+    lane = {
+        pid: t or ("어느 아키타입에도 없음" if pid in sp.nowhere else "다른 아키타입")
+        for pid, t in sp.tiers.items()
+    }
+    n = {k: list(lane.values()).count(k) for k in _LANES}
     lanes = "".join(
-        f'<text x="100%" y="{(top + bottom) / 2 + 3:.0f}" text-anchor="end">'
-        f"{t or '태그 없음'} {n[t]}</text>"
-        for t, (_, top, bottom) in _LANES.items()
+        f'<text x="100%" y="{(top + bottom) / 2 + 3:.0f}" text-anchor="end">{k} {n[k]}</text>'
+        for k, (_, top, bottom) in _LANES.items()
     )
+    n_none = n["다른 아키타입"] + n["어느 아키타입에도 없음"]
     strips = "".join(
-        f"<th>{_strip(s, sp.tiers, shown)}{_lead(s.core_lead, n['핵심'], n[None])}</th>"
+        f"<th>{_strip(s, lane, shown)}{_lead(s.core_lead, n['핵심'], n_none)}</th>"
         for s in sp.strips
     )
     names = "".join(f"<th>{_e(s.label)}<br><small>{s.descriptor}</small></th>" for s in sp.strips)
@@ -480,7 +494,8 @@ def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
             )
     legend = (
         '<div class="note">띠 = 결함 없는 Gate 0 통과 캡처 전부. 오른쪽이 잘 맞는 쪽이다.</div>'
-        '<div class="note">핵심 우위 = 핵심이 태그 없음보다 오른쪽에 있을 확률. '
+        '<div class="note">가로는 값의 1~99% 구간이다. 빈 고리 = 그 밖의 값(가장자리에 둔다).</div>'
+        '<div class="note">핵심 우위 = 핵심이 아래 두 줄보다 오른쪽에 있을 확률. '
         "50%면 못 가른다.</div>"
         '<div class="note">칸 = 후보 안 백분위. 행을 누르면 띠에 번호로 표시된다.</div>'
     )
