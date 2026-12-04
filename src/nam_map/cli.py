@@ -16,6 +16,7 @@ from pathlib import Path
 
 from nam_map import (
     archetypes,
+    device,
     features,
     gate0,
     pipeline,
@@ -106,6 +107,11 @@ def cmd_features(a, store: Store) -> None:
 
 def cmd_capture(a, store: Store) -> None:
     _print(pipeline.capture_info(store, a.profile_id))
+
+
+def cmd_upload(a, store: Store) -> None:
+    path = pipeline.library_dir(store) / pipeline.capture_info(store, a.profile_id)["file"]
+    _print({"profile_id": a.profile_id, "device_path": device.upload(path)})
 
 
 # ---- 아키타입·추천 ----
@@ -277,6 +283,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("capture", help="프리셋에 넘길 캡처 정보: 파일·장비·NAM 로더 Output 값")
     s.add_argument("profile_id")
     s.set_defaults(func=cmd_capture)
+
+    s = sub.add_parser("upload", help="capture가 넘기는 캡처 파일을 Anagram(USB, WSL)에 넣는다")
+    s.add_argument("profile_id")
+    s.set_defaults(func=cmd_upload)
 
     s = sub.add_parser("archetype", help="아키타입 목록·추가·수정·골든·소리 서명")
     s.add_argument("action", choices=["list", "add", "edit", "golden", "ungolden", "signature"])

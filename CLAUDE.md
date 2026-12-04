@@ -9,6 +9,7 @@
 - 폐기("이제 필요 없다고 판단되면 폐기해"): 골든과의 거리로 닮은 캡처를 찾던 옛 추천, 숨긴 골든·대리 검증, 블라인드 청취, 청취 순위상관. 다시 만들지 않고, 사용자 할 일로 안내하지 않는다.
 - 구현: 서열은 `src/nam_map/ranking.py`(의미 등급 핵심 > 계열 > 약함 → 소리 점수), 명령은 `nam-map recommend`, 화면은 `/archetypes`. 의미 등급은 에이전트가 캡처 이름·회로 계보를 해석해 `local/state/tags.json`에 넣는다.
 - 프리셋(2026-12-01): "nam-map에서 프로파일 선택 + (프리셋 짜는 건 양쪽 어디일지 모름) + anagram-tone-maker로 anagram 조작하기" → "이거 진행해." 프리셋은 "comp, eq, delay 등 모든걸 포함한" 전체 체인이고, "베이스가 아닌 기타용"이다. Anagram 조작(블록 조회·작성·검증·미리 듣기·저장·측정·마켓)은 워크스페이스의 anagram-tone-maker 클론(basster6, MIT, 커밋 6469cc7)으로 하고, 그 저장소는 고치지 않는다. nam-map 코드는 그것을 import하지 않는다. 넘기는 것은 `nam-map capture` 출력과 스킬 5절의 기타 체인 규칙이다.
+- 모델 넣기(2026-12-05): "wsl에서 넣도록 구현할 건데, anagram-tone-maker에도 관련 내용은 없지? 없으면 nam-map에 신규 기능으로 추가하고 PR 올려." → `nam-map upload <profile_id>`(Suite가 쓰는 HID `open_file_receiver` + USB 시리얼 전송, 표준 라이브러리만). 그 밖의 Anagram 조작은 위대로 anagram-tone-maker로 한다.
 - 1단계 요구사항 명세(아래에서 '스펙')와 구현 계획(아래에서 '계획')은 2026-11-27 문서다. 원래 `.amplified/`와 `.omc/plans/`에 있었는데 작업 폴더에서 사라져 있어, 2026-12-01에 git 스냅샷에서 `local/archive/spec/`으로 되살렸다. 스펙이 요구하는 옛 추천·숨긴 골든·블라인드 청취는 위 결정으로 폐기됐고, "참고만 하고 의존하지 않는다(독립 구현)"는 위 프리셋 결정으로 바뀌었다.
 
 ## 사용자 지시 (2026-11-28)
