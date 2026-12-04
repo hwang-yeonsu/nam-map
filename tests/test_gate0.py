@@ -166,7 +166,7 @@ def test_calibrate_on_synthetic_signals_meets_false_reject_budget():
     assert [gate0.signal_is_cab(m, cal.thresholds) for m in neg] == [False] * len(neg)
 
 
-# ---- 이진 채점 (U1) ----
+# ---- 이진 채점(임계값 하나, 확인 필요 범위 없음) ----
 
 
 def test_score_binary_single_threshold():

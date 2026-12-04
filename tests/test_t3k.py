@@ -1,4 +1,4 @@
-"""TONE3000 클라이언트(M6) 테스트. 네트워크 없이 httpx.MockTransport만 쓴다."""
+"""TONE3000 클라이언트 테스트. 네트워크 없이 httpx.MockTransport만 쓴다."""
 
 import base64
 import hashlib

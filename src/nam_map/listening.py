@@ -1,4 +1,4 @@
-"""청취 기록(계획 3.7, U8): 재생·결정마다 그때의 기준 IR sha256을 state에 남긴다."""
+"""청취 기록: 재생·결정마다 그때의 기준 IR sha256을 state에 남긴다."""
 
 import re
 from collections.abc import Mapping

@@ -1,8 +1,9 @@
-"""Gate 0: 캐비넷 누설 판별 (계획 3.3).
+"""Gate 0: 캐비넷 누설 판별.
 
 신호 규칙: slope < θ_slope 또는 cep > θ_cep → cab (S2 버스트 원출력).
 층층이 판정: 라벨과 신호가 일치하고 두 측정값이 모두 θ±δ 밖일 때만 확정, 나머지는 needs_review.
-채점은 δ 없이 임계값 하나로 이진 판정한다(U1). 채점 세트는 1회만 소모한다(consumed.json).
+채점은 δ 없이 임계값 하나로 이진 판정한다(확인 필요 범위로 합격선을 피하지 못하게).
+채점 세트는 1회만 소모한다(consumed.json).
 """
 
 import hashlib
@@ -204,7 +205,7 @@ def synth_cab_responses(n: int = N_SYNTH_CAB) -> list[np.ndarray]:
 def score(
     amp: Sequence[Gate0Measurement], amp_cab: Sequence[Gate0Measurement], th: Gate0Thresholds
 ) -> dict[str, float | int]:
-    """이진 단일 임계값 채점(U1): 앰프 전용 오탈락률, amp_cab 검출률."""
+    """이진 단일 임계값 채점: 앰프 전용 오탈락률, amp_cab 검출률."""
     if len(amp) == 0:  # 앰프 전용 쪽 최소 표본은 분할(split.MIN_PER_SIDE)이 이미 지킨다
         raise ValueError("score: 앰프 전용 채점 세트가 비었다")
     if len(amp_cab) < MIN_AMP_CAB:
