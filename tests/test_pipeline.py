@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 
 import numpy as np
 import pytest
@@ -104,6 +105,22 @@ def test_inference_failure_from_evaluate_log_is_failed(tmp_path):
     pipeline.require_measured(pipeline.list_profiles(store))  # 실패는 미측정 에러가 아니다
 
 
+def test_a_save_failure_is_logged_and_listed_like_an_inference_failure(tmp_path):
+    lib = tmp_path / "lib"
+    amp = write_nam(lib, a2_dict(metadata={"gear_type": "amp", "gear_make": "A"}), "t1", "a.nam")
+    store = pipeline.Store(root=tmp_path / "local")
+    ir_dir = tmp_path / "irs"
+    _write_wav(ir_dir / pipeline.REFERENCE_TONE / "a.wav", gate0.synth_cab_responses(2)[0])
+    pid = hashlib.sha256(amp.read_bytes()).hexdigest()
+    (store.results_dir / f"{pid}.npz").mkdir(parents=True)  # 결과 자리를 막아 저장이 실패한다
+    (rec,) = pipeline.evaluate(lib, store, ir_dir, workers=1)
+    reason = rec.admission.reason
+    assert reason.startswith("저장 실패: IsADirectoryError")
+    assert pipeline.read_eval_log(store)["inference_failures"] == {pid: reason}
+    (p,) = pipeline.list_profiles(store)
+    assert (p.admission, p.measured) == (Admission.failed(reason), False)
+
+
 def test_user_label_applies_at_read_time(tmp_path):
     store, entries = build_library(tmp_path)
     pedal = by_name(entries)["pedal"]
@@ -144,6 +161,28 @@ def test_list_profiles_reports_an_unreadable_path_as_failed(tmp_path):
     assert by_path["dir.nam"].admission.status is AdmissionStatus.FAILED
     assert by_path["dir.nam"].admission.reason.startswith("읽기 실패: IsADirectoryError")
     assert len(by_path) == len(entries) + 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 권한과 무관하게 읽는다")
+def test_list_profiles_reads_again_a_file_that_failed_to_read(tmp_path):
+    store, entries = build_library(tmp_path)
+    amp = next(e for e in entries if e.spec.gear_type == "amp")
+
+    def listed():
+        (p,) = [p for p in pipeline.list_profiles(store) if p.path.name == amp.path.name]
+        return p
+
+    amp.path.chmod(0)
+    try:
+        assert listed().admission.reason.startswith("읽기 실패: PermissionError")
+    finally:
+        amp.path.chmod(0o644)  # 권한만 바뀐다: mtime·크기는 그대로다
+    p = listed()
+    assert (p.profile_id, p.admission, p.measured) == (
+        amp.profile_id,
+        Admission.included("amp"),
+        True,
+    )
 
 
 def test_qtech_scores_work_without_the_array_files(tmp_path):

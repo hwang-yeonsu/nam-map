@@ -168,7 +168,10 @@ def _catalog_entry(path: Path, root: Path) -> NamFile:
     sig = (st_.st_mtime_ns, st_.st_size)
     hit = _CATALOG.get((path, root))
     if hit is None or hit[0] != sig:
-        hit = (sig, replace(read_nam(path, root), submodels=[]))
+        nf = replace(read_nam(path, root), submodels=[])
+        if nf.admission.status is AdmissionStatus.FAILED:
+            return nf  # 권한을 고치는 것처럼 mtime·크기가 그대로인 채 읽게 될 수 있다
+        hit = (sig, nf)
         _CATALOG[path, root] = hit
     return hit[1]
 

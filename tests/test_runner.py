@@ -1,6 +1,10 @@
+import gc
 import hashlib
+import json
 import os
 import uuid
+import weakref
+from collections import Counter
 from functools import partial
 from pathlib import Path
 
@@ -9,6 +13,7 @@ import pytest
 import torch
 from fixtures import a2_dict, wavenet_submodel, write_nam
 
+from nam_map import runner
 from nam_map.models import Admission, AdmissionStatus
 from nam_map.nam_file import NamFile
 from nam_map.runner import evaluate_batch, load_submodel, run, run_stimuli
@@ -217,6 +222,82 @@ def test_unreadable_path_is_failed_and_the_rest_are_measured(tmp_path):
     assert recs["bad"].admission.status is AdmissionStatus.FAILED
     assert recs["bad"].admission.reason.startswith("읽기 실패: IsADirectoryError")
     assert store.has_result(recs["good"].file.profile_id) is True
+
+
+def _amps(root: Path, names: list[str]) -> list[Path]:
+    return [
+        write_nam(root, a2_dict(metadata=AMP_META, seed=s), tone_id=f"t{s}", name=f"{n}.nam")
+        for s, n in enumerate(names)
+    ]
+
+
+def test_weights_are_read_at_hand_off_not_held_for_the_whole_batch(tmp_path, monkeypatch):
+    lib_root, markers = tmp_path / "lib", tmp_path / "markers"
+    markers.mkdir()
+    paths = _amps(lib_root, ["a", "b", "c"])
+    real, held, reads = runner.read_nam, [], []
+
+    def tracking(path, *a, **kw):
+        gc.collect()
+        reads.append((path.name, sum(r() is not None for r in held)))  # 살아 있는 가중치 묶음 수
+        nf = real(path, *a, **kw)
+        held.append(weakref.ref(nf))
+        return nf
+
+    monkeypatch.setattr(runner, "read_nam", tracking)
+    store = Store(root=tmp_path / "local")
+    evaluate_batch(paths, lib_root, store, partial(_measure, markers), workers=1)
+    judged, handed = reads[: len(paths)], reads[len(paths) :]
+    assert [n for n, _ in judged] == [p.name for p in paths]
+    # 판정하는 동안 가중치를 든 것은 직전에 읽은 파일 하나뿐이다(모아 두면 0, 1, 2)
+    assert [k for _, k in judged] == [0, 1, 1]
+    assert [n for n, _ in handed] == [p.name for p in paths]  # 워커에 넘길 때 다시 읽는다
+
+
+def test_a_file_changed_after_judging_is_not_measured_under_the_old_id(tmp_path, monkeypatch):
+    lib_root, markers = tmp_path / "lib", tmp_path / "markers"
+    markers.mkdir()
+    paths = _amps(lib_root, ["a", "edited"])
+    real, seen = runner.read_nam, Counter[str]()
+
+    def edit_before_hand_off(path, *a, **kw):
+        seen[path.name] += 1
+        if (path.name, seen[path.name]) == ("edited.nam", 2):  # 판정 뒤, 워커에 넘기기 직전
+            path.write_text(json.dumps(a2_dict(metadata=AMP_META, seed=9)))
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(runner, "read_nam", edit_before_hand_off)
+    judged = hashlib.sha256(paths[1].read_bytes()).hexdigest()
+    store = Store(root=tmp_path / "local")
+    recs = _by_name(evaluate_batch(paths, lib_root, store, partial(_measure, markers), workers=1))
+    assert (recs["edited"].file.profile_id, recs["edited"].admission) == (
+        judged,
+        Admission.failed(runner.FILE_CHANGED),
+    )
+    assert [p.name.split("-")[0] for p in markers.iterdir()] == [recs["a"].file.profile_id]
+
+
+def test_a_save_failure_fails_only_that_file_and_the_batch_goes_on(tmp_path, capsys):
+    lib_root, markers = tmp_path / "lib", tmp_path / "markers"
+    markers.mkdir()
+    paths = _amps(lib_root, ["a", "blocked", "z"])
+    store = Store(root=tmp_path / "local")
+    blocked = hashlib.sha256(paths[1].read_bytes()).hexdigest()
+    (store.results_dir / f"{blocked}.npz").mkdir(parents=True)  # 결과 자리를 막는다
+    recs = _by_name(
+        evaluate_batch(
+            paths, lib_root, store, partial(_measure, markers), workers=1, heartbeat_s=0.0
+        )
+    )
+    assert recs["blocked"].admission.status is AdmissionStatus.FAILED
+    assert recs["blocked"].admission.reason.startswith("저장 실패: IsADirectoryError")
+    assert [store.has_result(recs[n].file.profile_id) for n in ("a", "blocked", "z")] == [
+        True,
+        False,
+        True,
+    ]
+    beats = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("[heartbeat]")]
+    assert beats[-1].endswith(f"측정 {len(paths)}/{len(paths)}, 실패 1")
 
 
 def test_evaluate_batch_rejects_zero_workers(tmp_path):
