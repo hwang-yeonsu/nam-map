@@ -116,7 +116,11 @@ class Store:
 
     def result_inputs(self) -> dict[str, str | None]:
         """결과가 맞아야 할 측정 입력. 엔진 버전·자극은 지금 코드, 기준 IR은 마지막 evaluate가
-        config에 적은 지문이다(없으면 None: 결함 결과처럼 기준 IR을 적지 않는 저장소)."""
+        config에 적은 지문이다(없으면 None).
+
+        shortcut: 결함 저장소(`defects run`의 출력 폴더)는 config가 없어 늘 None이라, 기준 IR을
+        바꿔도 옛 결함 결과를 캐시로 쓴다. 측정에 쓴 IR의 지문을 호출자가 넘기면 고쳐진다.
+        """
         return {
             "engine_version": ENGINE_VERSION,
             "stimuli_sha256": stimuli_sha256(),

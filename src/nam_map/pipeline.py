@@ -91,6 +91,8 @@ def evaluate(
     if not paths:
         raise FileNotFoundError(f".nam 파일 없음: {library_dir}")
     irs = tuple(reference_irs(ir_dir))
+    if workers < 1:  # 지문을 적기 전에 멈춘다 — 다른 IR 지문이 측정된 결과를 미측정으로 만든다
+        raise ValueError(f"workers는 1 이상이어야 한다: {workers}")
     # 이번에 저장하는 결과가 이 지문을 단다. 읽는 쪽도 이 값과 비교하므로 측정 전에 적는다
     config = store.read_state("config") or {}
     store.write_state("config", {**config, REFERENCE_IRS: irs_sha256(irs)})

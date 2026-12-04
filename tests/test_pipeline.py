@@ -75,6 +75,19 @@ def test_results_made_with_other_reference_irs_count_as_unmeasured(tmp_path):
         pipeline.require_measured(profiles)
 
 
+def test_evaluate_with_bad_workers_stops_before_it_records_other_reference_irs(tmp_path):
+    # 잘못된 인자로 멈춘 실행이 기준 IR 지문을 바꿔 측정된 결과를 미측정으로 만들지 않는다
+    store, entries = build_library(tmp_path)
+    config = store.read_state("config")
+    ir_dir = tmp_path / "irs"
+    _write_wav(ir_dir / pipeline.REFERENCE_TONE / "a.wav", gate0.synth_cab_responses(1)[0])
+    with pytest.raises(ValueError, match="workers는 1 이상이어야 한다: 0"):
+        pipeline.evaluate(tmp_path / "lib", store, ir_dir, workers=0)
+    n = sum(e.spec.gear_type in ("amp", "amp_cab") for e in entries)
+    assert store.read_state("config") == config
+    assert [p.measured for p in pipeline.included(pipeline.list_profiles(store))] == [True] * n
+
+
 def test_evaluate_measures_again_when_the_reference_irs_change(tmp_path):
     lib = tmp_path / "lib"
     amp = write_nam(lib, a2_dict(metadata={"gear_type": "amp", "gear_make": "A"}), "t1", "a.nam")

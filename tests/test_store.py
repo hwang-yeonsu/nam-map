@@ -97,10 +97,13 @@ def test_stimuli_fingerprint_follows_the_signals_and_the_analysis_windows(
     monkeypatch, fresh_stimuli_fingerprint
 ):
     stims = st.build_stimuli()
-    s2 = stims["s2"]
+    s1 = next(k for k in stims if k.startswith("s1_"))
+    s2, s3 = stims["s2"], stims["s3"]
     changed = {
         "signal": {**stims, "s2": replace(s2, signal=s2.signal * np.float32(0.5))},
         "window": {**stims, "s2": replace(s2, segments={**s2.segments, "burst": (0, 1)})},
+        "notes": {**stims, "s3": replace(s3, notes=s3.notes[:-1])},
+        "f0": {**stims, s1: replace(stims[s1], f0_hz=stims[s1].f0_hz + 1)},
     }
     got = {"base": store_mod.stimuli_sha256()}
     for name, stimuli in changed.items():
@@ -108,6 +111,18 @@ def test_stimuli_fingerprint_follows_the_signals_and_the_analysis_windows(
         store_mod.stimuli_sha256.cache_clear()
         got[name] = store_mod.stimuli_sha256()
     assert len(set(got.values())) == len(got)
+
+
+def test_reference_ir_fingerprint_follows_how_the_samples_split_into_irs():
+    # 바이트가 같아도 IR 경계·모양·형식이 다르면 다른 측정 입력이다
+    x = np.linspace(-1, 1, 8, dtype=np.float32)
+    variants = {
+        "one": [x],
+        "split": [x[:4], x[4:]],
+        "2d": [x.reshape(2, 4)],
+        "int": [x.view(np.int32)],
+    }
+    assert len({store_mod.irs_sha256(v) for v in variants.values()}) == len(variants)
 
 
 @pytest.mark.parametrize(
