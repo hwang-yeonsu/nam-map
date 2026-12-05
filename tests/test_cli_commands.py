@@ -20,7 +20,7 @@ from pipeline_fixtures import (
     write_retired_leftovers,
 )
 
-from nam_map import archetypes, cli, features, gate0, pipeline, qtech, ranking, t3k
+from nam_map import archetypes, cli, device, features, gate0, pipeline, qtech, ranking, t3k
 from nam_map.store import Store
 
 BLUES = "Blues_EoB_Vocal"
@@ -278,6 +278,41 @@ def test_capture_hands_over_only_usable_captures(lib, capsys, case, message):
     code, out, err = _run(capsys, [*root, "capture", pid])
     assert (code, out) == (1, "")
     assert f"{message}: {pid}" in err
+
+
+def test_upload_sends_the_library_file_of_a_usable_capture(lib, capsys, monkeypatch):
+    store, entries, root, _ = lib
+    pid = _usable(store)[0]
+    e = next(e for e in entries if e.profile_id == pid)
+    put = create_autospec(device.upload, return_value=(f"{device.DEVICE_DIR}/C12.nam", True))
+    monkeypatch.setattr(device, "upload", put)
+    code, out, _ = _run(capsys, [*root, "upload", pid])
+    assert code == 0
+    put.assert_called_once_with(e.path)
+    assert json.loads(out) == {
+        "profile_id": pid,
+        "device_path": put.return_value[0],
+        "uploaded": put.return_value[1],
+    }
+
+
+def test_upload_refuses_what_capture_refuses_before_touching_the_pedal(lib, capsys, monkeypatch):
+    _, entries, root, _ = lib
+    pid = by_name(entries)["pedal"].profile_id
+    put = create_autospec(device.upload)
+    monkeypatch.setattr(device, "upload", put)
+    code, out, err = _run(capsys, [*root, "upload", pid])
+    assert (code, out, put.call_count) == (1, "", 0)
+    assert f"Gate 0 pass가 아닌 캡처: {pid}" in err
+
+
+def test_upload_reports_a_pedal_error_as_a_domain_error(lib, capsys, monkeypatch):
+    store, _, root, _ = lib
+    pid = _usable(store)[0]
+    put = create_autospec(device.upload, side_effect=device.AnagramError("페달 없음"))
+    monkeypatch.setattr(device, "upload", put)
+    code, out, err = _run(capsys, [*root, "upload", pid])
+    assert (code, out, err) == (1, "", "오류: 페달 없음\n")
 
 
 def test_serve_leaves_8765_to_the_pedal_studio():
