@@ -35,7 +35,7 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 | 의미 등급 재료·입력 | `captures [--untagged]` → `tags import <file> [--merge]`(6절) |
 | 소리 특징 | `archetype signature <아키타입> '<JSON>'` — `[{"label": 보이는 이름, "descriptor": 측정값, "prefer": "high"|"low"}]`(통째로 바꾼다, `[]`이면 점수 없음). 새 아키타입은 소리 특징을 달아야 소리 점수가 나온다. 시드 여섯 개는 설계서 §4.3 서명(소리 특징)을 갖고 시작한다(Funk air·Plexi drive_slope·Djent palm_low는 2026-12-02 실측 방향으로 뒤집었다). 측정값은 2-1절. 소리 특징은 사용자에게 보여 주고 동의를 받은 뒤 넣는다. `label`은 일반어로 쓴다(음악 용어는 괜찮다 — 화면이 측정값마다 들어 보는 법을 호버로 보인다) |
 | 프리셋에 넘길 캡처 정보 | `capture <profile_id>`(JSON: `profile_id`·`file`·`gear`·`output_trim_db`). 캐비넷 확인에서 앰프 전용(pass)이 아니거나 결함 캡처면 오류다. 5절 |
-| 페달에 모델 넣기 | `upload <profile_id>`(JSON: `profile_id`·`device_path`·`uploaded`). `capture`가 넘기는 캡처만 넣는다. `device_path`는 페달이 붙인 이름(`…/neural-models/C56.nam` 꼴), 이미 있으면 다시 넣지 않고 `uploaded: false`. 사용자가 요청할 때만, 페달을 USB로 꽂은 채로. WSL에 안 보이면 `upload`가 usbipd-win으로 붙인다(처음 한 번 Windows 관리자 확인 창, Suite가 잡고 있으면 실패 — README 'Anagram에 모델 넣기(WSL)'). 5절 |
+| 페달에 모델 넣기 | `upload <profile_id>`(JSON: `profile_id`·`device_path`·`uploaded`). `capture`가 넘기는 캡처의 TONE3000 톤을 페달의 TONE3000 자리에 넣는다. `device_path`는 `/data/user-files/neural-models-t3k/<tone_id>/<model_id>.nam`. 톤이 페달에 이미 있으면 보내지 않고 `uploaded: false`, 톤은 있는데 그 모델이 없으면 오류다(Suite TONE3000 탭에서 그 톤을 빼야 한다). 페달에 없는 톤을 보낼 때만 `T3K_CLIENT_ID`와 `t3k login` 토큰이 필요하다. 사용자가 요청할 때만, 페달을 USB로 꽂은 채로. WSL에 안 보이면 `upload`가 usbipd-win으로 붙인다(처음 한 번 Windows 관리자 확인 창, Suite가 잡고 있으면 실패 — README 'Anagram에 모델 넣기(WSL)'). 5절 |
 | 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 순위 줄의 버튼), 해제는 `archetype ungolden <아키타입> <hash>`. 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
 | 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8766/`. `local/di/`의 다른 48 kHz mono WAV는 각 화면의 'DI 클립'에서 골라 듣는다. 캐비넷 확인 화면(`/gate0`)의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report --out <파일.md>`(기본 경로 없음) |
@@ -80,7 +80,7 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 2. `capture <profile_id>`의 값.
    - `file`: `<tone_id>/<model_id>.nam`(TONE3000 톤·모델 ID).
    - `gear`: `.nam` 메타데이터의 장비 정보.
-   - `output_trim_db`: 서브모델별 NAM 로더 Output 값(dB). `0.5` ≈ Lite, `1.0` ≈ Full은 추정이다. 기준 IR 3개를 거친 오프라인 측정으로 모든 캡처를 같은 라우드니스에 맞추는 값이고, 기준은 고정값(`pipeline.OUTPUT_REF_GAIN_DB`)이다. 페달에서 재기 전에는 "미검증(사용자 필요)"이라고 말한다.
+   - `output_trim_db`: 서브모델별 NAM 로더 Output 값(dB). `0.5` ≈ Lite, `1.0` ≈ Full(블록의 `SlimSize`)은 추정이다. 기준 IR 3개를 거친 오프라인 측정으로 모든 캡처를 같은 라우드니스에 맞추는 값이고, 기준은 고정값(`pipeline.OUTPUT_REF_GAIN_DB`)이다. 페달에서 재기 전에는 "미검증(사용자 필요)"이라고 말한다.
 3. 아키타입 설명(`archetype list`)과 그 순위 줄의 `why`.
 
 기타 체인 규칙. 그쪽 안내(블록 고르는 법은 베이스 기준)와 겹치면 이것이 앞선다.
@@ -89,9 +89,13 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 - NAM 뒤 EQ는 평탄에서 시작한다. 설계서 §5.2의 ΔEQ는 골든과의 거리로 맞추는 방식이라 폐기와 함께 기준 곡선이 없다.
 - 그쪽 첫 실행 설정(`rig.yaml`)에서 사용자에게 확인할 체인: 기타 → Anagram → 진공관 인헨서 → 앰프 리턴 → 실제 기타 캐비넷(설계서 §1.2).
 
+NAM 블록 기본값 — TONE3000 NAM Loader(`urn:darkglass:neural:tone3000`). 2026-12-05 사용자 지시: "기기의 TONE3000 블록 사용이 기본값이 되도록 해." 사용자가 다른 블록을 요청할 때만 바꾼다.
+- 모델: `upload`가 돌려준 `device_path`를 블록의 모델 속성(`properties`의 `"1"`) `value`로 둔다. 속성의 `name`·`uri`는 TONE3000 NAM Loader를 쓰는 페달 프리셋에서 그대로 옮긴다. 그런 프리셋이 없으면 Neural Pedal 항목(그쪽 `reference/examples/1.json`: `"name": "Neural Model"`, `"uri": "urn:darkglass:neural:pedal#model"`)을 본떠 `urn:darkglass:neural:tone3000#model`로 쓰고, 추정이라고 밝힌다.
+- `OUTPUT`: `output_trim_db`에서 `SlimSize`와 같은 서브모델의 값(Full ≈ `1.0`, Lite ≈ `0.5` — 추정). `SlimSize` 기본값은 Full이다.
+
 확인 전 — 지어내지 않는다.
-- 페달 쪽 모델 경로와 TONE3000 NAM Loader가 모델을 가리키는 방식. 페달에 저장된 프리셋을 읽어 확인한다. 그쪽 검증기는 모델 참조를 검사하지 않는다.
-- `.nam`을 페달에 넣는 길은 nam-map `upload`다(2026-12-05 — 그쪽 도구에는 올리기 동작이 없다). Suite가 쓰는 순서(HID `open_file_receiver` → USB 시리얼 전송)를 따랐지만 페달에서 아직 돌려 보지 않았다 — 첫 실행은 사용자가 지켜보며 버려도 되는 캡처로 한다. 프리셋의 `neural:amp`·`neural:pedal` 모델 경로에는 `upload`가 돌려준 `device_path`(페달이 붙인 `C<n>.nam` 이름 — 페달에서 읽은 프리셋 예와 같은 꼴)를 쓴다. 그 블록이 A2 캡처를 이 폴더에서 읽는지는 첫 실행에서 확인한다. 장치 명령 전에는 Suite를 끈다.
+- TONE3000 NAM Loader의 모델 속성(`#model`은 Neural Pedal을 본뜬 추정 — 기기 블록 목록에는 속성이 없다)과, `upload`로 넣은 톤을 그 블록이 읽는지. Suite로 넣은 톤을 쓰는 페달 프리셋을 읽어 확인한다. 그쪽 검증기는 모델 참조를 검사하지 않는다.
+- `.nam`을 페달에 넣는 길은 nam-map `upload`다(2026-12-05 — 그쪽 도구에는 올리기 동작이 없다). Suite가 TONE3000 탭에서 톤을 보내는 순서(HID 톤 목록 확인 → `open_file_receiver` → USB 시리얼로 `<tone_id>.zip`)를 따랐지만 페달에서 아직 돌려 보지 않았다 — 톤 전체를 보내므로 첫 전송은 사용자가 지켜보며 페달에 없는 작은 톤으로 한다. 장치 명령 전에는 Suite를 끈다.
 - 슬롯 저장은 사용자가 슬롯을 정해 요청할 때만 한다.
 - nam-map 화면은 8766, 그쪽 스튜디오(`tools/cli.py studio`)는 8765를 쓴다.
 

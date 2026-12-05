@@ -110,8 +110,22 @@ def cmd_capture(a, store: Store) -> None:
 
 
 def cmd_upload(a, store: Store) -> None:
-    path = pipeline.library_dir(store) / pipeline.capture_info(store, a.profile_id)["file"]
-    device_path, uploaded = device.upload(path)
+    file = pipeline.capture_info(store, a.profile_id)["file"]
+
+    def tone_info(tone_id: int) -> dict:
+        """페달에 없는 톤을 보낼 때만 TONE3000에 묻는다 — 이미 있는 톤은 로그인 없이 경로를 준다."""
+        import httpx  # 실제 네트워크는 이때만 쓴다
+
+        client_id = _client_id()
+        try:
+            with httpx.Client(timeout=60) as http:
+                client = t3k.T3kClient(http, client_id, token_path=_token_path(store))
+                return t3k.pedal_tone(client, tone_id)
+        except t3k.T3kError as e:
+            msg = f"페달에 없는 톤 {tone_id}의 TONE3000 정보를 받지 못했다: {e}"
+            raise t3k.T3kError(msg) from e
+
+    device_path, uploaded = device.upload(pipeline.library_dir(store), file, tone_info)
     _print({"profile_id": a.profile_id, "device_path": device_path, "uploaded": uploaded})
 
 
@@ -212,12 +226,22 @@ def _confirm_at_terminal(c: t3k.Candidates) -> None:
         raise ValueError("승인하지 않았다 — 아무것도 기록하지 않았다")
 
 
+def _client_id() -> str:
+    if not (client_id := os.environ.get(T3K_CLIENT_ENV)):
+        raise ValueError(f"TONE3000 client_id가 없다 — 환경 변수 {T3K_CLIENT_ENV}를 설정할 것")
+    return client_id
+
+
+def _token_path(store: Store) -> Path:
+    # --root 아래에 둔다. 기본값(local)이면 이전 경로(local/secrets/…) 그대로다
+    return store.root / "secrets" / "t3k_token.json"
+
+
 def cmd_t3k(a, store: Store) -> None:
-    import httpx  # 실제 네트워크는 사용자가 직접 돌리는 이 명령에서만 쓴다
+    import httpx  # 실제 네트워크는 사용자가 직접 돌리는 명령에서만 쓴다
 
     approvals = store.state_dir / "approvals.json"
-    # --root 아래에 둔다. 기본값(local)이면 이전 경로(local/secrets/…, local/t3k/…) 그대로다
-    token, root = store.root / "secrets" / "t3k_token.json", store.root / "t3k"
+    token, root = _token_path(store), store.root / "t3k"
     candidates = a.candidates or root / "candidates.json"
     if a.action == "approve":
         raw = candidates.read_bytes()  # 보여 준 바로 이 내용만 승인한다
@@ -225,9 +249,7 @@ def cmd_t3k(a, store: Store) -> None:
         digest = hashlib.sha256(raw).hexdigest()
         _print(t3k.approve(candidates, approvals, expected_sha256=digest).model_dump(mode="json"))
         return
-    client_id = os.environ.get(T3K_CLIENT_ENV)
-    if not client_id:
-        raise ValueError(f"TONE3000 client_id가 없다 — 환경 변수 {T3K_CLIENT_ENV}를 설정할 것")
+    client_id = _client_id()
     with httpx.Client(timeout=60) as http:
         match a.action:
             case "login":
@@ -295,7 +317,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("profile_id")
     s.set_defaults(func=cmd_capture)
 
-    s = sub.add_parser("upload", help="capture가 넘기는 캡처 파일을 Anagram(USB, WSL)에 넣는다")
+    s = sub.add_parser(
+        "upload", help="capture가 넘기는 캡처의 톤을 Anagram TONE3000 자리(USB, WSL)에 넣는다"
+    )
     s.add_argument("profile_id")
     s.set_defaults(func=cmd_upload)
 

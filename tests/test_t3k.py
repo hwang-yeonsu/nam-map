@@ -1263,3 +1263,44 @@ def test_download_cut_off_while_writing_leaves_no_model_so_a_rerun_completes(
 
     assert results == [t3k.ItemResult(tone_id=101, status="downloaded")]
     assert files_under(root) == expected_files([101])
+
+
+# ---------- 페달에 넣을 톤 객체(`upload`) ----------
+
+
+def test_pedal_tone_is_the_tone_with_its_a2_models_as_the_api_gave_them(token_path: Path) -> None:
+    api = FakeApi(TONES)
+    client, rec = make_client(api, token_path, FakeClock())
+
+    got = t3k.pedal_tone(client, 101)
+
+    # Darkglass Suite가 페달에 보내는 모양: 톤 객체 + List Models(A2) 항목을 URL까지 그대로
+    assert got == {**api.meta(101), "a2_models": api.models(101)["data"]}
+    assert [(r.url.path, dict(r.url.params)) for r in rec.requests] == [
+        ("/api/v1/tones/101", {}),
+        ("/api/v1/models", {"tone_id": "101", "page_size": "300", "architecture": "2"}),
+    ]
+
+
+def test_pedal_tone_stops_at_a_tone_the_api_does_not_have(token_path: Path) -> None:
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/tones/101"] = [httpx.Response(404)]
+    client, rec = make_client(api, token_path, FakeClock())
+
+    with pytest.raises(t3k.StatusError) as e:
+        t3k.pedal_tone(client, 101)
+
+    assert e.value.status == 404
+    assert rec.paths == ["/api/v1/tones/101"]
+
+
+def test_pedal_tone_stops_when_the_api_answers_with_another_tone(token_path: Path) -> None:
+    """페달은 받은 톤 객체의 번호로 톤을 둔다 — 톤 폴더 번호와 다르면 다른 자리에 들어간다."""
+    api = FakeApi(TONES)
+    api.overrides["/api/v1/tones/101"] = [httpx.Response(200, json={**api.meta(101), "id": 202})]
+    client, rec = make_client(api, token_path, FakeClock())
+
+    with pytest.raises(t3k.ResponseError, match=r"101.*202"):
+        t3k.pedal_tone(client, 101)
+
+    assert rec.paths == ["/api/v1/tones/101"]

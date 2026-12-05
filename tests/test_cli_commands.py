@@ -6,7 +6,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from unittest.mock import create_autospec
+from unittest.mock import ANY, create_autospec
 
 import httpx
 import numpy as np
@@ -282,18 +282,71 @@ def test_capture_hands_over_only_usable_captures(lib, capsys, case, message):
 
 def test_upload_sends_the_library_file_of_a_usable_capture(lib, capsys, monkeypatch):
     store, entries, root, _ = lib
+    monkeypatch.delenv(
+        cli.T3K_CLIENT_ENV, raising=False
+    )  # 페달에 있는 톤이면 TONE3000에 묻지 않는다
     pid = _usable(store)[0]
     e = next(e for e in entries if e.profile_id == pid)
-    put = create_autospec(device.upload, return_value=(f"{device.DEVICE_DIR}/C12.nam", True))
+    put = create_autospec(device.upload, return_value=(f"{device.DEVICE_DIR}/1/2.nam", True))
     monkeypatch.setattr(device, "upload", put)
     code, out, _ = _run(capsys, [*root, "upload", pid])
     assert code == 0
-    put.assert_called_once_with(e.path)
+    library = pipeline.library_dir(store)
+    put.assert_called_once_with(library, e.path.relative_to(library).as_posix(), ANY)
     assert json.loads(out) == {
         "profile_id": pid,
         "device_path": put.return_value[0],
         "uploaded": put.return_value[1],
     }
+
+
+def _upload_asking_tone3000(monkeypatch, tone_id: int) -> dict:
+    """페달에 없는 톤이라 `device.upload`가 TONE3000 톤 정보를 묻는다. 받은 것을 담는다."""
+    got = {}
+
+    def upload(library, file, tone_info):
+        got["tone"] = tone_info(tone_id)
+        return f"{device.DEVICE_DIR}/{file}", True
+
+    monkeypatch.setattr(device, "upload", create_autospec(device.upload, side_effect=upload))
+    return got
+
+
+def test_upload_gets_a_tone_the_pedal_lacks_from_tone3000(lib, capsys, monkeypatch):
+    store, _, root, _ = lib
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    tone = {"id": 7, "a2_models": [{"id": 70}]}
+    client_cls = create_autospec(t3k.T3kClient)
+    monkeypatch.setattr(t3k, "T3kClient", client_cls)
+    pedal_tone = create_autospec(t3k.pedal_tone, return_value=tone)
+    monkeypatch.setattr(t3k, "pedal_tone", pedal_tone)
+    got = _upload_asking_tone3000(monkeypatch, 7)
+    code, _, _ = _run(capsys, [*root, "upload", _usable(store)[0]])
+    assert (code, got) == (0, {"tone": tone})
+    # `t3k login`이 --root 아래에 둔 토큰을 쓴다(클라이언트 기본 경로가 아니다)
+    token = store.root / "secrets" / "t3k_token.json"
+    client_cls.assert_called_once_with(ANY, "cid", token_path=token)
+    pedal_tone.assert_called_once_with(client_cls.return_value, 7)
+
+
+def test_upload_needs_the_tone3000_client_id_only_to_send_a_tone(lib, capsys, monkeypatch):
+    store, _, root, _ = lib
+    monkeypatch.delenv(cli.T3K_CLIENT_ENV, raising=False)
+    _upload_asking_tone3000(monkeypatch, 7)
+    code, out, err = _run(capsys, [*root, "upload", _usable(store)[0]])
+    assert (code, out) == (1, "")
+    assert cli.T3K_CLIENT_ENV in err
+
+
+def test_upload_names_the_tone_when_tone3000_fails(lib, capsys, monkeypatch):
+    store, _, root, _ = lib
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    missing = create_autospec(t3k.pedal_tone, side_effect=t3k.StatusError(404))
+    monkeypatch.setattr(t3k, "pedal_tone", missing)
+    _upload_asking_tone3000(monkeypatch, 87448)
+    code, out, err = _run(capsys, [*root, "upload", _usable(store)[0]])
+    assert (code, out) == (1, "")
+    assert err == "오류: 페달에 없는 톤 87448의 TONE3000 정보를 받지 못했다: HTTP 404\n"
 
 
 def test_upload_refuses_what_capture_refuses_before_touching_the_pedal(lib, capsys, monkeypatch):
