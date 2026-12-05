@@ -33,6 +33,7 @@ REPORT, TAG, START, END = 64, 0x01, b"DSTART", b"DEND"
 CMD_SIZE, CHUNK = 13, 0x2000  # libfios.h CMD_SIZE·MAX_PAYLOAD_SIZE
 DIR_NAME = "neural-models-t3k"
 DEVICE_DIR = f"/data/user-files/{DIR_NAME}"
+INCOMPLETE_MARKER = ".upload-incomplete"  # 톤 폴더에 두는 표시 파일(`.nam`이 아니라 보내지 않는다)
 # Suite는 이 펌웨어부터 `open_file_receiver`를 보호 없이(다른 HID 동작과 같이) 보낸다
 MIN_FIRMWARE = (1, 13)
 LOOKUP = "get_t3k_tones_metadata_by_ids"  # 페달의 TONE3000 톤 목록(Suite TONE3000 탭)
@@ -288,6 +289,12 @@ def put_tone(
     """
     tone_id = int(tone_dir.name)
     device_path = f"{DEVICE_DIR}/{tone_id}/{model_id}.nam"
+    # 톤 정보는 받을 준비를 시킬 때 넘어간다 — 그 뒤로 멈추면 반쯤 든 톤이 '이미 있음'으로 보인다
+    recover = (
+        f"페달을 껐다 켜고, Darkglass Suite TONE3000 탭에 톤 {tone_id}이 보이면 페달에서 뺀 뒤 "
+        "다시 실행한다"
+    )
+    marker = tone_dir / INCOMPLETE_MARKER  # 전송을 시작하고 확인을 못 끝냈다는 표시
     local = _local_models(tone_dir, model_id)
     _check_firmware(hid_call(hid_fd, "fetch_firmware_version", {}, HID_TIMEOUT_S))
     try:
@@ -295,6 +302,11 @@ def put_tone(
     except AnagramError as e:
         raise AnagramError(f"{e} — 아무것도 보내지 않았다") from e
     if there is not None:
+        if marker.exists():
+            raise AnagramError(
+                f"톤 {tone_id}은 페달 목록에 있지만 지난번 전송이 끝까지 갔는지 확인되지 않았다"
+                f"(모델 파일이 없을 수 있다). {recover}"
+            )
         if model_id not in there:
             raise AnagramError(
                 f"페달에 톤 {tone_id}은 있는데 모델 {model_id}이 없다 — 톤 단위로만 넣는다. "
@@ -315,11 +327,7 @@ def put_tone(
         "timestamp": now,
         "isFirmware": False,
     }
-    # 톤 정보는 받을 준비를 시킬 때 넘어간다 — 그 뒤로 멈추면 반쯤 든 톤이 '이미 있음'으로 보인다
-    recover = (
-        f"페달을 껐다 켜고, Darkglass Suite TONE3000 탭에 톤 {tone_id}이 보이면 페달에서 뺀 뒤 "
-        "다시 실행한다"
-    )
+    marker.write_text(now, encoding="utf-8")
     try:
         reply = hid_call(hid_fd, "open_file_receiver", info, RECEIVER_TIMEOUT_S)
         if reply.get("success") != 1:
@@ -336,6 +344,7 @@ def put_tone(
     while True:
         try:
             if model_id in (pedal_models(hid_fd, tone_id) or set()):
+                marker.unlink()
                 return device_path, True
         except TimeoutError:
             pass  # 톤을 푸느라 답이 늦다 — 마감까지 다시 묻는다

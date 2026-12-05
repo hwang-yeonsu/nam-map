@@ -626,6 +626,31 @@ def test_a_transfer_that_breaks_off_says_how_to_recover(hid_factory, pty, librar
     receiver.join()
 
 
+def test_put_tone_does_not_call_a_tone_cut_off_mid_transfer_present(hid_factory, pty, library):
+    """톤 정보는 전송 전에 목록에 오른다 — 중단 뒤 목록만 믿으면 없는 파일을 가리킨다."""
+    master, path = pty
+    first = hid_factory(_pedal()[0])
+    receiver = FiosReceiver(master, reply=b"no")
+    with pytest.raises(device.AnagramError, match="껐다 켜"):
+        _put(first, path, library, ToneInfo())
+    receiver.join()
+    # 다시 실행: 페달 목록에는 그 톤이 모델째 올라 있다
+    second = hid_factory(_pedal(tones={TONE: [MODEL, SIBLING]})[0])
+    with pytest.raises(device.AnagramError, match=f"톤 {TONE}.*끝까지.*Suite"):
+        _put(second, path, library, ToneInfo())
+    assert _actions(second) == ["fetch_firmware_version", LOOKUP]
+
+
+def test_put_tone_trusts_the_list_again_once_a_send_has_finished(hid_factory, pty, library):
+    master, path = pty
+    first = hid_factory(_pedal()[0])
+    receiver = FiosReceiver(master)
+    assert _put(first, path, library, ToneInfo()) == (WANT, True)
+    receiver.join()
+    second = hid_factory(_pedal(tones={TONE: [MODEL, SIBLING]})[0])
+    assert _put(second, path, library, ToneInfo()) == (WANT, False)
+
+
 @pytest.mark.parametrize("version", ["1.12.9", "v0.99.0"])
 def test_put_tone_refuses_firmware_older_than_1_13(hid_factory, pty, library, version):
     hid = hid_factory(_pedal(version=version)[0])
