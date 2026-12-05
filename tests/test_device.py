@@ -707,6 +707,19 @@ def test_put_tone_sends_nothing_when_the_receiver_does_not_open(hid_factory, pty
     assert select.select([master], [], [], 0.2)[0] == []  # 시리얼로 아무것도 오지 않았다
 
 
+@pytest.mark.parametrize("success", [0, None])
+def test_put_tone_leaves_no_incomplete_marker_when_the_pedal_refuses_the_announce(
+    hid_factory, pty, library, success
+):
+    """거부된 announce는 페달에 톤을 올리지 않았다 — 표시가 남으면 다음 실행이 영영 거부된다."""
+    path = pty[1]
+    hid = hid_factory(_pedal(success=success)[0])
+    with pytest.raises(device.AnagramError, match="open_file_receiver"):
+        _put(hid, path, library, ToneInfo())
+    second = hid_factory(_pedal(tones={TONE: [MODEL, SIBLING]})[0])
+    assert _put(second, path, library, ToneInfo()) == (WANT, False)
+
+
 @pytest.mark.parametrize("file", ["abc/1.nam", "1/abc.nam", "1.nam", "1/2/3.nam", "1/2.wav"])
 def test_upload_refuses_a_capture_outside_the_tone3000_layout_before_touching_usb(tmp_path, file):
     with pytest.raises(ValueError, match=r"<tone_id>/<model_id>\.nam"):

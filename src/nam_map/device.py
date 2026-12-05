@@ -331,6 +331,7 @@ def put_tone(
     try:
         reply = hid_call(hid_fd, "open_file_receiver", info, RECEIVER_TIMEOUT_S)
         if reply.get("success") != 1:
+            marker.unlink()  # 거부된 announce는 톤을 올리지 않았다 — 답이 없던 경우와 다르다
             raise AnagramError(f"페달이 받을 준비를 못 했다(open_file_receiver): {reply!r}")
         fd = open_serial(serial_path)
         try:
