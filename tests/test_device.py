@@ -11,9 +11,11 @@ import math
 import os
 import select
 import socket
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -586,10 +588,10 @@ def test_find_serial_picks_the_anagram_acm_port(tmp_path):
         ([("hidraw0", (0x046D, 0xC52B), VENDOR_PAGE)], [("ttyACM0", (0x2341, 0x0043))]),
     ],
 )
-def test_finding_nothing_says_how_to_attach_the_pedal(tmp_path, hid, tty):
+def test_finding_nothing_says_which_drivers_to_load(tmp_path, hid, tty):
     sys_root = _sysfs(tmp_path, hid=hid, tty=tty)
     for find in (device.find_hidraw, device.find_serial):
-        with pytest.raises(device.AnagramError, match="usbipd attach"):
+        with pytest.raises(device.AnagramError, match="modprobe"):
             find(sys_root, tmp_path / "dev")
 
 
@@ -606,3 +608,203 @@ def test_upload_says_how_to_grant_access_to_a_locked_node(tmp_path, model, locke
         (dev_root / name).touch(mode=0o000 if name == locked else 0o600)
     with pytest.raises(device.AnagramError, match=f"{locked}.*{hint}"):
         device.upload(model, sys_root, dev_root)
+
+
+# ---- WSL에 붙이기(usbipd-win을 WSL에서 부른다) ----
+# 가짜 usbipd.exe·powershell.exe·udevadm은 진짜처럼 따로 뜨는 프로그램이다(종료 코드·출력).
+# usbipd 동작은 usbipd-win 5.3.0 소스(CommandHandlersCli.cs·Wsl.cs)를 따랐다. Anagram 항목의
+# InstanceId 꼴은 이 PC의 다른 장치 `state` 출력에서 짐작했다(페달을 꽂고 본 적은 없다).
+
+FAKE_TOOL = """\
+import json, os, sys
+from pathlib import Path
+
+env, tool, args = os.environ, Path(sys.argv[0]).name, sys.argv[1:]
+with open(env["FAKE_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps([tool, *args]) + "\\n")
+state = Path(env["FAKE_STATE"])
+s = json.loads(state.read_text(encoding="utf-8"))
+match [tool, *args]:
+    case ["usbipd.exe", "state"]:
+        print(env["FAKE_STATE_OUT"] if "FAKE_STATE_OUT" in env else json.dumps(s, indent=2), end="")
+    case ["usbipd.exe", "attach", "--wsl", "--busid", busid]:
+        d = next(d for d in s["Devices"] if d["BusId"] == busid)
+        if d["PersistedGuid"] is None:
+            sys.exit("usbipd: error: Device is not shared; "
+                     f"run 'usbipd bind --busid {busid}' as administrator first.")
+        if err := env.get("FAKE_ATTACH_ERROR"):
+            print(err)
+            sys.exit(f"usbipd: error: Failed to attach device with busid '{busid}'.")
+        d["ClientIPAddress"] = "172.20.0.1"
+        state.write_text(json.dumps(s), encoding="utf-8")
+        if sys_root := env.get("FAKE_SYS"):  # 붙으면 커널이 노드를 만든다
+            os.rename(f"{sys_root}/class-off", f"{sys_root}/class")
+    case ["powershell.exe", "-NoProfile", "-Command", command]:
+        if env.get("FAKE_UAC") != "yes":
+            sys.exit("Start-Process : This command cannot be run due to the error: "
+                     "The operation was canceled by the user.")
+        for d in s["Devices"]:
+            if f"'{d['BusId']}'" in command:
+                d["PersistedGuid"] = "8f3d2a1c-0000-4000-8000-000000000001"
+        state.write_text(json.dumps(s), encoding="utf-8")
+    case ["udevadm", "settle", *_]:
+        pass
+    case _:
+        sys.exit(f"가짜가 모르는 호출: {[tool, *args]}")
+"""
+
+
+def _usb(busid, vid_pid="2FA6&PID_2500", shared=False, attached=False) -> dict:
+    return {
+        "BusId": busid,
+        "ClientIPAddress": "172.20.0.1" if attached else None,
+        "Description": "Anagram",
+        "InstanceId": f"USB\\VID_{vid_pid}\\5&287B7902&0&4",
+        "IsForced": False,
+        "PersistedGuid": "8f3d2a1c-0000-4000-8000-000000000001" if shared else None,
+        "StubInstanceId": None,
+    }
+
+
+CAMERA = _usb("2-6", "04F2&PID_B766")
+
+
+@pytest.fixture(autouse=True)
+def no_windows(tmp_path, monkeypatch):
+    """어느 테스트도 이 PC의 진짜 usbipd·PowerShell을 부르지 않는다."""
+    monkeypatch.setattr(device, "USBIPD", tmp_path / "no-usbipd.exe")
+    monkeypatch.setenv("PATH", os.defpath)
+
+
+class FakeWindows:
+    def __init__(self, root: Path, monkeypatch):
+        self.root, self.monkeypatch = root, monkeypatch
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        tool = bin_dir / "fake_tool.py"
+        tool.write_text(f"#!{sys.executable}\n{FAKE_TOOL}", encoding="utf-8")
+        tool.chmod(0o755)
+        for name in ("usbipd.exe", "powershell.exe", "udevadm"):
+            (bin_dir / name).symlink_to(tool)
+        monkeypatch.setattr(device, "USBIPD", bin_dir / "usbipd.exe")
+        monkeypatch.setenv("PATH", f"{bin_dir}:{os.defpath}")
+        monkeypatch.setenv("FAKE_LOG", str(root / "calls.jsonl"))
+        monkeypatch.setenv("FAKE_STATE", str(root / "state.json"))
+
+    def devices(self, *devices: dict, **env: str) -> None:
+        (self.root / "state.json").write_text(json.dumps({"Devices": list(devices)}), "utf-8")
+        for k, v in env.items():
+            self.monkeypatch.setenv(f"FAKE_{k}", v)
+
+    def hidden_pedal(self, sys_root: Path) -> None:
+        """페달 노드는 attach가 성공해야 보인다."""
+        (sys_root / "class").rename(sys_root / "class-off")
+        self.monkeypatch.setenv("FAKE_SYS", str(sys_root))
+
+    def calls(self) -> list[list[str]]:
+        log = self.root / "calls.jsonl"
+        return [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+
+
+@pytest.fixture
+def win(tmp_path, monkeypatch) -> FakeWindows:
+    root = tmp_path / "win"
+    root.mkdir()
+    return FakeWindows(root, monkeypatch)
+
+
+def _pedal_sysfs(tmp_path) -> Path:
+    return _sysfs(tmp_path, hid=[("hidraw0", ANAGRAM, VENDOR_PAGE)], tty=[("ttyACM0", ANAGRAM)])
+
+
+STATE = ["usbipd.exe", "state"]
+ATTACH = ["usbipd.exe", "attach", "--wsl", "--busid", "1-4"]
+SETTLE = ["udevadm", "settle", "--timeout=10"]
+
+
+def test_attach_hands_a_shared_pedal_to_wsl(tmp_path, win):
+    sys_root = _pedal_sysfs(tmp_path)
+    win.hidden_pedal(sys_root)
+    win.devices(CAMERA, _usb("1-4", shared=True))
+    nodes = device.attach(sys_root, tmp_path / "dev")
+    assert nodes == (tmp_path / "dev" / "hidraw0", tmp_path / "dev" / "ttyACM0")
+    assert win.calls() == [STATE, ATTACH, SETTLE]
+
+
+def test_attach_asks_windows_once_to_share_the_pedal(tmp_path, win, capsys):
+    sys_root = _pedal_sysfs(tmp_path)
+    win.hidden_pedal(sys_root)
+    win.devices(_usb("1-4"), UAC="yes")
+    device.attach(sys_root, tmp_path / "dev")
+    bind = (
+        f"Start-Process -FilePath '{device.USBIPD_WIN}' -ArgumentList 'bind','--busid','1-4' "
+        "-Verb RunAs -Wait -WindowStyle Hidden"
+    )
+    assert win.calls() == [
+        STATE,
+        ["powershell.exe", "-NoProfile", "-Command", bind],
+        STATE,
+        ATTACH,
+        SETTLE,
+    ]
+    assert "관리자 확인 창" in capsys.readouterr().err
+
+
+def test_attach_stops_when_sharing_is_declined(tmp_path, win):
+    win.devices(_usb("1-4"), UAC="no")
+    with pytest.raises(device.AnagramError, match="'예'"):
+        device.attach(_pedal_sysfs(tmp_path), tmp_path / "dev")
+    assert [c[0] for c in win.calls()] == ["usbipd.exe", "powershell.exe", "usbipd.exe"]
+
+
+@pytest.mark.parametrize(
+    "devices",
+    [
+        (),  # 아무것도 안 꽂혔다
+        (CAMERA,),
+        ({**_usb("1-4", shared=True), "BusId": None},),  # 공유 등록만 남고 뽑혀 있다
+    ],
+)
+def test_attach_says_to_plug_in_a_pedal_windows_does_not_see(tmp_path, win, devices):
+    win.devices(*devices)
+    with pytest.raises(device.AnagramError, match="USB 케이블"):
+        device.attach(_pedal_sysfs(tmp_path), tmp_path / "dev")
+    assert win.calls() == [STATE]
+
+
+def test_attach_passes_on_why_usbipd_could_not_attach(tmp_path, win):
+    busy = "WSL usbip: error: Attach Request for 1-4 failed - Device busy (exported)"
+    win.devices(_usb("1-4", shared=True), ATTACH_ERROR=busy)
+    with pytest.raises(device.AnagramError) as e:
+        device.attach(_pedal_sysfs(tmp_path), tmp_path / "dev")
+    assert busy in str(e.value)
+    assert 'taskkill.exe /F /IM "Darkglass Suite.exe"' in str(e.value)
+
+
+def test_attach_says_which_drivers_to_load_when_no_node_appears(tmp_path, win, monkeypatch):
+    monkeypatch.setattr(device, "ATTACH_WAIT_S", 0)
+    win.devices(_usb("1-4", shared=True, attached=True))  # 이미 붙었는데 노드가 없다
+    with pytest.raises(device.AnagramError, match="modprobe"):
+        device.attach(_sysfs(tmp_path), tmp_path / "dev")
+    assert win.calls() == [STATE]
+
+
+@pytest.mark.parametrize("out", ["", "usbipd: error: not installed", '{"Devices": 1}', "[]"])
+def test_attach_rejects_state_it_cannot_read(tmp_path, win, out):
+    win.devices(STATE_OUT=out)
+    with pytest.raises(device.AnagramError, match="usbipd state"):
+        device.attach(_pedal_sysfs(tmp_path), tmp_path / "dev")
+
+
+def test_upload_hands_the_pedal_to_wsl_when_wsl_does_not_see_it(tmp_path, win, model, monkeypatch):
+    sys_root, dev_root = _pedal_sysfs(tmp_path), tmp_path / "dev"
+    dev_root.mkdir()
+    for name in ("hidraw0", "ttyACM0"):
+        (dev_root / name).touch(mode=0o600)
+    win.hidden_pedal(sys_root)
+    win.devices(_usb("1-4", shared=True))
+    put = mock.create_autospec(device.put_file, return_value=("/data/x/C7.nam", True))
+    monkeypatch.setattr(device, "put_file", put)
+    assert device.upload(model, sys_root, dev_root) == ("/data/x/C7.nam", True)
+    put.assert_called_once_with(mock.ANY, dev_root / "ttyACM0", model)
+    assert win.calls() == [STATE, ATTACH, SETTLE]

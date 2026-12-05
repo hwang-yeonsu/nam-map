@@ -5,6 +5,7 @@ Suite(설치 번들)가 모델을 가져올 때와 같은 순서다:
 2. 같은 기기의 USB 시리얼(CDC ACM)로 libfios 순서에 맞춰 파일을 보낸다 — 13바이트 명령
    `s 0x<크기>` → (`w 0x<n>` + 최대 0x2000바이트 → 기기 `ok`) 반복 → `q`.
 앞뒤로 HID `find_user_files`로 페달 목록을 읽어 이미 있는지와 페달이 붙인 이름을 본다.
+WSL에 페달이 안 보이면 Windows의 usbipd-win을 WSL에서 불러 붙인다(`attach`).
 
 HID 프레이밍은 anagram-tone-maker(basster6, MIT) `tools/anagram.py`의 `call()`과 바이트까지 같다
 — 기기에서 확인된 유일한 기준이다. 그 저장소는 import하지 않는다(CLAUDE.md).
@@ -15,6 +16,8 @@ import json
 import os
 import re
 import select
+import subprocess
+import sys
 import termios
 import time
 from datetime import UTC, datetime
@@ -33,11 +36,15 @@ ACK_TIMEOUT_S = 30.0  # libfios는 무한정 기다린다
 LIST_WAIT_S = 10.0  # 마지막 ok 뒤 페달이 목록에 올리기까지(모른다 — 넉넉히)
 # Python termios에 없는 Linux 값(asm-generic/termbits.h)
 IUTF8, EXTPROC = 0o040000, 0o200000
+# shortcut: usbipd-win을 winget 기본 위치에서만 찾는다 — 다른 곳에 깔았으면 이 두 값을 고친다
+USBIPD = Path("/mnt/c/Program Files/usbipd-win/usbipd.exe")
+USBIPD_WIN = r"C:\Program Files\usbipd-win\usbipd.exe"
+PEDAL_INSTANCE = f"USB\\VID_{VENDOR_ID:04X}&PID_{PRODUCT_ID:04X}\\"
+ATTACH_WAIT_S = 15.0  # usbipd attach 뒤 커널이 노드를 만들기까지(모른다 — 넉넉히)
 
 NOT_FOUND = (
     f"Anagram이 WSL에 안 보인다(USB {VENDOR_ID:04x}:{PRODUCT_ID:04x}). "
-    "Windows에서 Darkglass Suite를 끄고 `usbipd attach --wsl --busid <BUSID>`로 붙인다 "
-    "— README 'Anagram에 모델 넣기(WSL)'"
+    "드라이버가 안 올라왔으면 `sudo modprobe -a usbhid hid_generic cdc_acm` 뒤 다시 한다"
 )
 
 
@@ -312,10 +319,97 @@ def find_serial(sys_root: Path, dev_root: Path) -> Path:
     raise AnagramError(NOT_FOUND)
 
 
+# ---- WSL에 붙이기(usbipd-win을 WSL에서 부른다) ----
+
+
+def _usbipd(*args: str) -> str:
+    r = subprocess.run(
+        [USBIPD, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if r.returncode:
+        raise AnagramError(f"usbipd {args[0]} 실패: {r.stdout.strip()}")
+    return r.stdout
+
+
+def _windows_pedal() -> dict:
+    """`usbipd state`에서 Windows에 꽂힌 Anagram 항목."""
+    out = _usbipd("state")
+    try:
+        found = [
+            d
+            for d in json.loads(out)["Devices"]
+            if d["InstanceId"].upper().startswith(PEDAL_INSTANCE) and d["BusId"]
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise AnagramError(f"usbipd state 출력을 읽지 못했다({e!r}): {out[:200]!r}") from e
+    if not found:
+        raise AnagramError(
+            f"Windows에 Anagram(USB {VENDOR_ID:04x}:{PRODUCT_ID:04x})이 안 보인다 "
+            "— USB 케이블과 페달 전원을 확인한다"
+        )
+    return found[0]
+
+
+def attach(sys_root: Path, dev_root: Path) -> tuple[Path, Path]:
+    """페달을 Windows에서 WSL로 넘기고 (hidraw, ttyACM) 노드를 준다.
+
+    공유 등록(bind)은 Windows 관리자 권한이 들어, 처음 한 번 확인 창을 띄운다. 등록은 남는다.
+    """
+    pedal = _windows_pedal()
+    if pedal["PersistedGuid"] is None:
+        print(
+            "Windows 관리자 확인 창이 뜬다 "
+            "— '예'를 누르면 페달을 WSL과 공유하도록 등록한다(처음 한 번).",
+            file=sys.stderr,
+        )
+        bind = (
+            f"Start-Process -FilePath '{USBIPD_WIN}' -ArgumentList 'bind','--busid',"
+            f"'{pedal['BusId']}' -Verb RunAs -Wait -WindowStyle Hidden"
+        )
+        # 관리자 프로세스의 종료 코드는 WSL로 오지 않는다 — 결과는 state로 다시 본다
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", bind], capture_output=True, check=False
+        )
+        pedal = _windows_pedal()
+        if pedal["PersistedGuid"] is None:
+            raise AnagramError(
+                "페달을 WSL과 공유하도록 등록하지 못했다 "
+                "— Windows 관리자 확인 창에서 '예'를 눌러야 한다(처음 한 번)"
+            )
+    if pedal["ClientIPAddress"] is None:
+        try:
+            _usbipd("attach", "--wsl", "--busid", pedal["BusId"])
+        except AnagramError as e:
+            raise AnagramError(
+                f"{e}\nDarkglass Suite가 페달을 잡고 있으면 끄고 다시 한다: "
+                'taskkill.exe /F /IM "Darkglass Suite.exe"'
+            ) from e
+    deadline = time.monotonic() + ATTACH_WAIT_S
+    while True:
+        try:
+            nodes = find_hidraw(sys_root, dev_root), find_serial(sys_root, dev_root)
+            break
+        except AnagramError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+    # 노드 권한(udev 규칙·dialout)은 udev가 조금 뒤에 건다 — 그 전에 열면 권한 오류로 보인다
+    subprocess.run(["udevadm", "settle", "--timeout=10"], check=False)
+    return nodes
+
+
 def upload(
     path: Path, sys_root: Path = Path("/sys"), dev_root: Path = Path("/dev")
 ) -> tuple[str, bool]:
-    hid_path, serial_path = find_hidraw(sys_root, dev_root), find_serial(sys_root, dev_root)
+    try:
+        hid_path, serial_path = find_hidraw(sys_root, dev_root), find_serial(sys_root, dev_root)
+    except AnagramError:  # 아직 Windows 쪽에 있다
+        hid_path, serial_path = attach(sys_root, dev_root)
     # 받을 준비를 시킨 뒤에 시리얼이 안 열리면 페달이 기다린 채 남는다 — 먼저 본다
     if not os.access(serial_path, os.R_OK | os.W_OK):
         raise AnagramError(f"{serial_path}를 열 권한이 없다 — `sudo usermod -aG dialout $USER`")
