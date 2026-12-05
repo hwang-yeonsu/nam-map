@@ -134,6 +134,7 @@ def _git(*args: str) -> subprocess.CompletedProcess:
     [
         "local/t3k/neural-models-t3k/1/2.nam",
         "local/secrets/t3k_token.json",
+        "elsewhere/secrets/t3k_token.json",  # 토큰은 `--root` 아래로 간다
         "elsewhere/model.nam",
         "elsewhere/ir.wav",
         ".claude/settings.local.json",

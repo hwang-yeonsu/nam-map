@@ -5,6 +5,7 @@ import io
 import json
 import re
 import sys
+from pathlib import Path
 from unittest.mock import create_autospec
 
 import httpx
@@ -423,7 +424,7 @@ def test_t3k_login_runs_the_browser_login_with_the_client_id(
     login.assert_called_once()
     http, client_id = login.call_args.args
     assert (code, type(http), client_id) == (0, httpx.Client, "cid")
-    assert json.loads(out) == {"token": str(t3k.DEFAULT_TOKEN_PATH)}
+    assert json.loads(out) == {"token": str(tmp_path / "local" / "secrets" / "t3k_token.json")}
 
 
 def _client_made_with(t3k_net, client_id: str):
@@ -461,5 +462,51 @@ def test_t3k_download_reads_the_approvals_in_the_state_dir(capsys, tmp_path, mon
     argv = ["--root", str(store.root), "t3k", "download", "--candidates", str(cand)]
     code, out, _ = _run(capsys, argv)
     client = _client_made_with(t3k_net, "cid")
-    download.assert_called_once_with(client, cand, store.state_dir / "approvals.json")
+    approvals = store.state_dir / "approvals.json"
+    download.assert_called_once_with(client, cand, approvals, root=store.root / "t3k")
     assert (code, json.loads(out)) == (0, [])
+
+
+# 실사용 토큰·라이브러리 위치 — `--root` 없이 부르면 이전과 정확히 같아야 한다
+T3K_PATHS = {
+    "token": Path("local/secrets/t3k_token.json"),
+    "root": Path("local/t3k"),
+    "candidates": Path("local/t3k/candidates.json"),
+    "approvals": Path("local/state/approvals.json"),
+}
+
+
+@pytest.mark.parametrize(
+    ("argv", "paths"),
+    [
+        ([], T3K_PATHS),
+        (["--root", "other"], {k: Path("other", *p.parts[1:]) for k, p in T3K_PATHS.items()}),
+    ],
+    ids=["default-root", "other-root"],
+)
+def test_t3k_token_candidates_and_download_root_follow_the_root(
+    capsys, monkeypatch, t3k_net, argv, paths
+):
+    monkeypatch.setenv(cli.T3K_CLIENT_ENV, "cid")
+    for stub in t3k_net.values():
+        stub.side_effect = None
+    login, make = t3k_net["login"], t3k_net["T3kClient"]
+    search, download = t3k_net["search"], t3k_net["download"]
+    search.return_value, download.return_value = [11], []
+
+    _, out, _ = _run(capsys, [*argv, "t3k", "login"])
+    assert login.call_args.kwargs == {"token_path": paths["token"]}
+    assert json.loads(out) == {"token": str(paths["token"])}
+    _run(capsys, [*argv, "t3k", "search"])  # 작업 폴더(fixture의 tmp_path) 기준
+    written = t3k.Candidates.model_validate_json(paths["candidates"].read_text(encoding="utf-8"))
+    assert written == t3k.make_candidates("", [11], "search")
+    monkeypatch.setattr(sys, "stdin", _Terminal("승인\n"))
+    _run(capsys, [*argv, "t3k", "approve"])  # 기본 후보 파일을 승인한다
+    approvals = json.loads(paths["approvals"].read_text(encoding="utf-8"))["approvals"]
+    digest = hashlib.sha256(paths["candidates"].read_bytes()).hexdigest()
+    assert [r["candidates_sha256"] for r in approvals] == [digest]
+    _run(capsys, [*argv, "t3k", "download"])
+    download.assert_called_once_with(
+        make.return_value, paths["candidates"], paths["approvals"], root=paths["root"]
+    )
+    assert [c.kwargs for c in make.call_args_list] == [{"token_path": paths["token"]}] * 2

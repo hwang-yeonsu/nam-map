@@ -4,6 +4,7 @@
 **/.omc/*
 !/.omc/plans/
 .claude/settings.local.json
+secrets/
 __pycache__/
 .venv/
 .pytest_cache/

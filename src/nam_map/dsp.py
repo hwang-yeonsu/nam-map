@@ -1,4 +1,4 @@
-"""공용 DSP: 입력 검증, ERB 밴드, 회귀 기울기, 켑스트럼, 라우드니스, 기준 IR(U7).
+"""공용 DSP: 입력 검증, ERB 밴드, 회귀 기울기, 켑스트럼, 라우드니스, 기준 IR(라우드니스 맞춤용).
 
 스펙트럼 기반 측정은 무음(전력 0) 입력에서 값을 정의할 수 없으므로 ValueError로 멈춘다.
 """
@@ -126,7 +126,7 @@ def integrated_loudness(x: np.ndarray) -> float:
 def loudness_gain_db(
     y: np.ndarray, irs: Sequence[np.ndarray], target: float = TARGET_LUFS
 ) -> float:
-    """IR마다 (y ⊛ IR)을 target LUFS로 만드는 dB 이득을 구해 평균한다(U7)."""
+    """IR마다 (y ⊛ IR)을 target LUFS로 만드는 dB 이득을 구해 평균한다."""
     if len(irs) == 0:
         raise ValueError("loudness_gain_db: 기준 IR이 없다")
     y = check_signal(y, "y")

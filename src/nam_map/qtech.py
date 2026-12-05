@@ -1,4 +1,4 @@
-"""Q_tech: 원시 지표(ASR·R_ring·D_dyn), 시그모이드 조정, 가중 기하평균 (계획 3.4).
+"""Q_tech: 원시 지표(ASR·R_ring·D_dyn), 시그모이드 조정, 가중 기하평균.
 
 모든 지표는 낮을수록 좋다. σ_k(x) = 1/(1+exp(s_k(x−τ_k))), τ_k = 조정 분포 중앙값,
 s_k = 2·ln3 / max(IQR, IQR_FLOOR[k]). 사분위가 대칭이면 σ(p25)=0.75, σ(p75)=0.25가 정확히
@@ -33,7 +33,8 @@ COMPONENTS = {
     "r_ring": ("ring_peak_db", "silence_rms_dbfs", "dc_db"),
     "d_dyn": ("mono_violation_rate", "tail_dropout_ratio"),
 }
-WEIGHTS = {"asr": 0.35 / 0.85, "r_ring": 0.25 / 0.85, "d_dyn": 0.25 / 0.85}  # U5: E_meta 제외
+# E_meta는 뺀다: validation_esr이 있는 파일만 가점을 받으면 불공정하다(남은 가중치를 합 1로)
+WEIGHTS = {"asr": 0.35 / 0.85, "r_ring": 0.25 / 0.85, "d_dyn": 0.25 / 0.85}
 
 # IQR 바닥: 조정 분포가 한 값에 몰리면(위반율·끊김 비율은 대부분 0) IQR=0이라 s가 무한대가 된다.
 # 각 바닥은 "의미 있는 최소 변화" 폭이다. 분포가 퇴화하면 τ에서 바닥만큼 나빠질 때 σ=0.5→0.1.

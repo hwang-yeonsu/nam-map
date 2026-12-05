@@ -1,4 +1,4 @@
-"""`nam-map` 진입점(계획 3.10). 출력은 JSON(집계·결과)이고, 오류는 stderr + 종료 코드.
+"""`nam-map` 진입점. 출력은 JSON(집계·결과)이고, 오류는 stderr + 종료 코드.
 
 종료 코드: 0 성공, 1 도메인 오류(입력·상태 부족 등), 2 argparse 사용 오류.
 """
@@ -202,11 +202,14 @@ def cmd_t3k(a, store: Store) -> None:
     import httpx  # 실제 네트워크는 사용자가 직접 돌리는 이 명령에서만 쓴다
 
     approvals = store.state_dir / "approvals.json"
+    # --root 아래에 둔다. 기본값(local)이면 이전 경로(local/secrets/…, local/t3k/…) 그대로다
+    token, root = store.root / "secrets" / "t3k_token.json", store.root / "t3k"
+    candidates = a.candidates or root / "candidates.json"
     if a.action == "approve":
-        raw = a.candidates.read_bytes()  # 보여 준 바로 이 내용만 승인한다
+        raw = candidates.read_bytes()  # 보여 준 바로 이 내용만 승인한다
         _confirm_at_terminal(t3k.Candidates.model_validate_json(raw))
         digest = hashlib.sha256(raw).hexdigest()
-        _print(t3k.approve(a.candidates, approvals, expected_sha256=digest).model_dump(mode="json"))
+        _print(t3k.approve(candidates, approvals, expected_sha256=digest).model_dump(mode="json"))
         return
     client_id = os.environ.get(T3K_CLIENT_ENV)
     if not client_id:
@@ -214,18 +217,18 @@ def cmd_t3k(a, store: Store) -> None:
     with httpx.Client(timeout=60) as http:
         match a.action:
             case "login":
-                t3k.login(http, client_id)
-                _print({"token": str(t3k.DEFAULT_TOKEN_PATH)})
+                t3k.login(http, client_id, token_path=token)
+                _print({"token": str(token)})
             case "search":
-                client = t3k.T3kClient(http, client_id)
+                client = t3k.T3kClient(http, client_id, token_path=token)
                 ids = t3k.search(client, a.query, a.gear)
                 c = t3k.make_candidates(a.archetype, ids, "search")
-                a.candidates.parent.mkdir(parents=True, exist_ok=True)
-                a.candidates.write_text(c.model_dump_json(indent=2), encoding="utf-8")
+                candidates.parent.mkdir(parents=True, exist_ok=True)
+                candidates.write_text(c.model_dump_json(indent=2), encoding="utf-8")
                 _print(c.model_dump(mode="json"))
             case "download":
-                client = t3k.T3kClient(http, client_id)
-                res = t3k.download(client, a.candidates, approvals)
+                client = t3k.T3kClient(http, client_id, token_path=token)
+                res = t3k.download(client, candidates, approvals, root=root)
                 _print([r.model_dump(mode="json") for r in res])
 
 
@@ -333,7 +336,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--query", default="")
     s.add_argument("--gear", choices=["amp", "amp-cab"], default="amp")
     s.add_argument("--archetype", default="")
-    s.add_argument("--candidates", type=Path, default=Path("local/t3k/candidates.json"))
+    s.add_argument("--candidates", type=Path, default=None, help="기본 ROOT/t3k/candidates.json")
     s.set_defaults(func=cmd_t3k)
     return p
 
