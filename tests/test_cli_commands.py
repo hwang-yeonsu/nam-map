@@ -12,7 +12,13 @@ import httpx
 import numpy as np
 import pytest
 import soundfile as sf
-from pipeline_fixtures import build_library, by_name, set_qtech_raw, write_retired_leftovers
+from pipeline_fixtures import (
+    build_library,
+    by_name,
+    drop_result_inputs,
+    set_qtech_raw,
+    write_retired_leftovers,
+)
 
 from nam_map import archetypes, cli, features, gate0, pipeline, qtech, ranking, t3k
 from nam_map.store import Store
@@ -158,6 +164,21 @@ def test_tags_import_checks_the_file_against_the_library_before_writing(lib, cap
     code, _, err = _run(capsys, [*root, "tags", "import", str(tmp_path / "none.json")])
     assert (code, "none.json" in err) == (cli.EXIT_ERROR, True)
     assert store.read_state("tags") == good
+
+
+@pytest.mark.parametrize("argv", [["recommend", BLUES], ["captures"], ["tags", "import"]])
+def test_ranking_and_tagging_stop_while_captures_wait_for_evaluate(lib, capsys, tmp_path, argv):
+    # 머지 직후처럼 결과가 낡으면 빈 순위·빈 목록·엉뚱한 사유 대신 할 일을 알리고 멈춘다
+    store, _, root, _ = lib
+    pid = sorted(pipeline.qtech_defects(store, pipeline.list_profiles(store)))[0]
+    path = tmp_path / "tags.json"
+    path.write_text(json.dumps({pid: {"label": "one", "tags": [_tag("계열")]}}))
+    n = drop_result_inputs(store)
+    argv = [*argv, str(path)] if argv[0] == "tags" else argv
+    code, out, err = _run(capsys, [*root, *argv])
+    want = f"측정 안 된 포함 프로파일 {n}개 — `nam-map evaluate`를 다시 실행해야 한다"
+    assert (code, out, want in err) == (cli.EXIT_ERROR, "", True)
+    assert store.read_state("tags") is None
 
 
 def test_captures_and_merge_import_close_the_tagging_loop(lib, capsys, tmp_path):

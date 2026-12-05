@@ -1,13 +1,14 @@
-"""라이브러리 평가와 읽기 시점 판정 조립(계획 3.1~3.4, M3).
+"""라이브러리 평가와 읽기 시점 판정 조립(입력 판정·Gate 0·Q_tech).
 
 저장하는 것은 원시 측정값(results/)·조정 결과(calibration/)·평가 기록뿐이다.
 Gate 0 판정, σ, Q_tech는 저장하지 않고 호출할 때마다 현재 calibration 파일로 다시 계산한다.
 입력 판정도 매번 라이브러리를 다시 읽어(현재 labels.json 반영) 구한다.
 
-모집단(계획 3.3, M3):
+조정 모집단:
 - `gate0 calibrate`: 조정용 앰프 전용 전체(판정 전이므로 거르지 않음)
 - `qtech calibrate`: 조정용 앰프 전용 중 Gate 0 pass(needs_review 제외)
-- 순위·조정 기준은 `max_value=1.0` 서브모델(U2). Gate 0 판정도 1.0 서브모델 측정값으로 한다.
+- 두 서브모델을 다 재고, 순위·조정 기준은 `max_value=1.0` 서브모델이다.
+  Gate 0 판정도 1.0 서브모델 측정값으로 한다.
 """
 
 import json
@@ -26,11 +27,11 @@ from nam_map import stimuli as st
 from nam_map.models import Admission, AdmissionStatus
 from nam_map.nam_file import NamFile, read_nam, validate_labels
 from nam_map.split import Split, split_profiles
-from nam_map.store import Store, write_json_atomic
+from nam_map.store import REFERENCE_IRS, Store, irs_sha256, write_json_atomic
 
-RANK_MV = "1.0"  # 순위·조정 기준 서브모델 키(U2)
+RANK_MV = "1.0"  # 순위·조정 기준 서브모델 키(둘 다 재고 순위는 이것으로)
 S2_ARRAY = "s2_out_1.0"  # Gate 0 합성 양성용 S2 원출력 전체(max_value=1.0)
-REFERENCE_TONE = "82871"  # 라우드니스 기준 IR 3개(U7)
+REFERENCE_TONE = "82871"  # 대역 가중·라우드니스 정규화의 기준 IR 3개가 든 톤
 DEFAULT_IR_DIR = Path("local/t3k/irs-t3k")
 EVAL_LOG = "evaluate_log.json"  # store.root 아래: 추론 실패·실행 시간
 # shortcut: 2026-12-01 라이브러리 262개의 라우드니스 이득 중앙값(약 −14 dB)을 0 dB로 둔 고정값.
@@ -50,7 +51,7 @@ def mv_key(mv: float) -> str:
 def reference_irs(ir_dir: Path) -> list[np.ndarray]:
     paths = sorted((Path(ir_dir) / REFERENCE_TONE).glob("*.wav"))
     if not paths:
-        raise FileNotFoundError(f"기준 IR 없음: {Path(ir_dir) / REFERENCE_TONE}/*.wav (U7)")
+        raise FileNotFoundError(f"기준 IR 없음: {Path(ir_dir) / REFERENCE_TONE}/*.wav")
     return dsp.load_irs(paths)
 
 
@@ -90,6 +91,11 @@ def evaluate(
     if not paths:
         raise FileNotFoundError(f".nam 파일 없음: {library_dir}")
     irs = tuple(reference_irs(ir_dir))
+    if workers < 1:  # 지문을 적기 전에 멈춘다 — 다른 IR 지문이 측정된 결과를 미측정으로 만든다
+        raise ValueError(f"workers는 1 이상이어야 한다: {workers}")
+    # 이번에 저장하는 결과가 이 지문을 단다. 읽는 쪽도 이 값과 비교하므로 측정 전에 적는다
+    config = store.read_state("config") or {}
+    store.write_state("config", {**config, REFERENCE_IRS: irs_sha256(irs)})
     labels = store.read_state("labels") or {}
     start = time.monotonic()
     records = runner.evaluate_batch(
@@ -165,7 +171,10 @@ def _catalog_entry(path: Path, root: Path) -> NamFile:
     sig = (st_.st_mtime_ns, st_.st_size)
     hit = _CATALOG.get((path, root))
     if hit is None or hit[0] != sig:
-        hit = (sig, replace(read_nam(path, root), submodels=[]))
+        nf = replace(read_nam(path, root), submodels=[])
+        if nf.admission.status is AdmissionStatus.FAILED:
+            return nf  # 권한을 고치는 것처럼 mtime·크기가 그대로인 채 읽게 될 수 있다
+        hit = (sig, nf)
         _CATALOG[path, root] = hit
     return hit[1]
 
@@ -350,7 +359,7 @@ def gate0_decisions(store: Store) -> dict[str, str]:
 
 
 def decide_gate0(store: Store, profile_id: str, decision: str, ir_sha256: str) -> None:
-    """needs_review 항목을 사용자가 기준 IR로 듣고 pass/cab으로 정한다(계획 3.3)."""
+    """needs_review 항목을 사용자가 기준 IR로 듣고 pass/cab으로 정한다."""
     if decision not in ("pass", "cab"):
         raise ValueError(f"결정은 pass|cab: {decision!r}")
     j = _signal_judgments(store, list_profiles(store)).get(profile_id)
@@ -405,6 +414,28 @@ def calibrate_qtech(store: Store) -> qtech.Calibration:
         },
     )
     return cal
+
+
+QTECH_STALE = "기술 품질 조정이 낡았다 — 조정 뒤 캡처 구성이 바뀜"
+
+
+def qtech_stale(store: Store, profiles: Sequence[Profile]) -> bool:
+    """Q_tech 조정 뒤 그 모집단(조정용 앰프 전용 중 Gate 0 pass)이 바뀌었는가.
+
+    Gate 0 결정 하나로도 바뀐다. 예외 대신 화면·리포트가 한 줄로 알린다 — Q_tech는 서열에 쓰지
+    않는 참고값이다. 측정 안 된 캡처는 모집단 밖으로 센다. 조정이 없으면 낡을 것도 없다.
+    지금 모집단을 만들 수 없으면 낡았다고 본다.
+    """
+    meta = store.read_calibration("qtech_meta")
+    if meta is None:
+        return False
+    try:
+        side = amp_split(profiles).calibration.profile_ids
+        j = gate0_judgments(store, profiles)
+    except (ValueError, OSError):  # 앰프 전용 부족·Gate 0 조정 없음·결과 사라짐: 모집단을 못 만든다
+        return True
+    ids = sorted(pid for pid in side if pid in j and j[pid].verdict == "pass")
+    return meta["input_fingerprint"] != gate0.fingerprint(ids)
 
 
 def qtech_calibration(store: Store) -> qtech.Calibration:

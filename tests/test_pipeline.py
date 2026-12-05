@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import os
 
 import numpy as np
 import pytest
+from fixtures import a2_dict, write_nam
 from pipeline_fixtures import (
     CAB_SLOPE,
     NEAR_SLOPE,
@@ -18,6 +20,7 @@ from pipeline_fixtures import (
 
 from nam_map import gate0, pipeline, qtech
 from nam_map.models import Admission, AdmissionStatus
+from nam_map.store import REFERENCE_IRS, irs_sha256
 
 
 @pytest.fixture(scope="module")
@@ -61,6 +64,48 @@ def test_unmeasured_included_profile_is_error_not_dropped(tmp_path):
         pipeline.require_measured(profiles)
 
 
+def test_results_made_with_other_reference_irs_count_as_unmeasured(tmp_path):
+    store, entries = build_library(tmp_path)
+    # 다른 기준 IR로 evaluate를 다시 시작한 직후: config의 지문이 저장된 결과와 다르다
+    store.write_state("config", {**store.read_state("config"), REFERENCE_IRS: "a" * 64})
+    profiles = pipeline.list_profiles(store)
+    n = sum(e.spec.gear_type in ("amp", "amp_cab") for e in entries)
+    assert [p.measured for p in pipeline.included(profiles)] == [False] * n
+    with pytest.raises(ValueError, match=f"측정 안 된 포함 프로파일 {n}개"):
+        pipeline.require_measured(profiles)
+
+
+def test_evaluate_with_bad_workers_stops_before_it_records_other_reference_irs(tmp_path):
+    # 잘못된 인자로 멈춘 실행이 기준 IR 지문을 바꿔 측정된 결과를 미측정으로 만들지 않는다
+    store, entries = build_library(tmp_path)
+    config = store.read_state("config")
+    ir_dir = tmp_path / "irs"
+    _write_wav(ir_dir / pipeline.REFERENCE_TONE / "a.wav", gate0.synth_cab_responses(1)[0])
+    with pytest.raises(ValueError, match="workers는 1 이상이어야 한다: 0"):
+        pipeline.evaluate(tmp_path / "lib", store, ir_dir, workers=0)
+    n = sum(e.spec.gear_type in ("amp", "amp_cab") for e in entries)
+    assert store.read_state("config") == config
+    assert [p.measured for p in pipeline.included(pipeline.list_profiles(store))] == [True] * n
+
+
+def test_evaluate_measures_again_when_the_reference_irs_change(tmp_path):
+    lib = tmp_path / "lib"
+    amp = write_nam(lib, a2_dict(metadata={"gear_type": "amp", "gear_make": "A"}), "t1", "a.nam")
+    store = pipeline.Store(root=tmp_path / "local")
+    ir_dir = tmp_path / "irs"
+    first, second = gate0.synth_cab_responses(2)
+    _write_wav(ir_dir / pipeline.REFERENCE_TONE / "a.wav", first)
+    pipeline.evaluate(lib, store, ir_dir, workers=1)
+    _write_wav(ir_dir / pipeline.REFERENCE_TONE / "a.wav", second)  # 같은 이름, 다른 내용
+    pipeline.evaluate(lib, store, ir_dir, workers=1)
+    assert pipeline.read_eval_log(store)["measured"] == 1  # 캐시로 건너뛰지 않았다
+    want = irs_sha256(pipeline.reference_irs(ir_dir))
+    pid = hashlib.sha256(amp.read_bytes()).hexdigest()
+    saved = json.loads((store.results_dir / f"{pid}.json").read_text())
+    assert (store.read_state("config")[REFERENCE_IRS], saved[REFERENCE_IRS]) == (want, want)
+    assert [p.measured for p in pipeline.list_profiles(store)] == [True]
+
+
 def test_inference_failure_from_evaluate_log_is_failed(tmp_path):
     store, entries = build_library(tmp_path)
     pid = entries[0].profile_id
@@ -73,6 +118,22 @@ def test_inference_failure_from_evaluate_log_is_failed(tmp_path):
     pipeline.require_measured(pipeline.list_profiles(store))  # 실패는 미측정 에러가 아니다
 
 
+def test_a_save_failure_is_logged_and_listed_like_an_inference_failure(tmp_path):
+    lib = tmp_path / "lib"
+    amp = write_nam(lib, a2_dict(metadata={"gear_type": "amp", "gear_make": "A"}), "t1", "a.nam")
+    store = pipeline.Store(root=tmp_path / "local")
+    ir_dir = tmp_path / "irs"
+    _write_wav(ir_dir / pipeline.REFERENCE_TONE / "a.wav", gate0.synth_cab_responses(2)[0])
+    pid = hashlib.sha256(amp.read_bytes()).hexdigest()
+    (store.results_dir / f"{pid}.npz").mkdir(parents=True)  # 결과 자리를 막아 저장이 실패한다
+    (rec,) = pipeline.evaluate(lib, store, ir_dir, workers=1)
+    reason = rec.admission.reason
+    assert reason.startswith("저장 실패: IsADirectoryError")
+    assert pipeline.read_eval_log(store)["inference_failures"] == {pid: reason}
+    (p,) = pipeline.list_profiles(store)
+    assert (p.admission, p.measured) == (Admission.failed(reason), False)
+
+
 def test_user_label_applies_at_read_time(tmp_path):
     store, entries = build_library(tmp_path)
     pedal = by_name(entries)["pedal"]
@@ -82,8 +143,6 @@ def test_user_label_applies_at_read_time(tmp_path):
 
 
 def test_esr_flag_reads_training_metadata(tmp_path):
-    from fixtures import a2_dict, write_nam
-
     store, _ = build_library(tmp_path, specs=[], measure=False)
     lib_dir = tmp_path / "lib"
     meta = {"gear_type": "amp", "gear_make": "A", "gear_model": "B"}
@@ -115,6 +174,28 @@ def test_list_profiles_reports_an_unreadable_path_as_failed(tmp_path):
     assert by_path["dir.nam"].admission.status is AdmissionStatus.FAILED
     assert by_path["dir.nam"].admission.reason.startswith("읽기 실패: IsADirectoryError")
     assert len(by_path) == len(entries) + 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 권한과 무관하게 읽는다")
+def test_list_profiles_reads_again_a_file_that_failed_to_read(tmp_path):
+    store, entries = build_library(tmp_path)
+    amp = next(e for e in entries if e.spec.gear_type == "amp")
+
+    def listed():
+        (p,) = [p for p in pipeline.list_profiles(store) if p.path.name == amp.path.name]
+        return p
+
+    amp.path.chmod(0)
+    try:
+        assert listed().admission.reason.startswith("읽기 실패: PermissionError")
+    finally:
+        amp.path.chmod(0o644)  # 권한만 바뀐다: mtime·크기는 그대로다
+    p = listed()
+    assert (p.profile_id, p.admission, p.measured) == (
+        amp.profile_id,
+        Admission.included("amp"),
+        True,
+    )
 
 
 def test_qtech_scores_work_without_the_array_files(tmp_path):
@@ -355,6 +436,49 @@ def test_qtech_scores_reject_stale_calibration_after_gate0_change(tmp_path):
         ValueError, match="캐비넷 확인 임계값이 바뀌었다 — `nam-map qtech calibrate`"
     ):
         pipeline.qtech_scores(store, pipeline.list_profiles(store))
+
+
+def test_qtech_staleness_follows_the_calibration_population(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    names, ir = by_name(entries), "c" * 64
+
+    def stale() -> bool:
+        return pipeline.qtech_stale(store, pipeline.list_profiles(store))
+
+    assert stale() is False  # 조정 전: 낡을 조정이 없다
+    pipeline.calibrate_qtech(store)
+    assert stale() is False
+    pipeline.decide_gate0(store, names["score-cab-like"].profile_id, "pass", ir)  # 채점용 절반
+    assert stale() is False
+    pipeline.decide_gate0(store, names["cal-near"].profile_id, "pass", ir)  # 조정용 절반에 하나 더
+    assert stale() is True
+    # 낡아도 예외 없이 옛 조정으로 점수를 낸다 — 방금 pass가 된 캡처도 받는다
+    scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
+    assert names["cal-near"].profile_id in scores
+    pipeline.calibrate_qtech(store)
+    assert stale() is False
+
+
+def test_qtech_staleness_counts_an_unmeasured_capture_out_and_survives_a_too_small_split(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    cal = [e for e in entries if e.spec.gear_type == "amp" and e.side == 0]
+    passing = next(e for e in cal if e.spec.slope not in (CAB_SLOPE, NEAR_SLOPE))
+    (store.results_dir / f"{passing.profile_id}.json").unlink()  # 아직 안 잰 캡처
+    assert pipeline.qtech_stale(store, pipeline.list_profiles(store)) is True
+    for e in cal:  # 조정용 앰프 전용이 20개 아래: 지금은 조정 모집단을 만들 수 없다
+        e.path.unlink()
+    assert pipeline.qtech_stale(store, pipeline.list_profiles(store)) is True
+
+
+def test_qtech_staleness_is_an_answer_even_without_the_gate0_calibration(tmp_path):
+    store, _ = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    (store.calibration_dir / "gate0.json").unlink()  # Gate 0 판정을 낼 수 없다
+    assert pipeline.qtech_stale(store, pipeline.list_profiles(store)) is True
 
 
 def test_qtech_defects_cover_gate0_pass_and_read_the_rank_submodel(tmp_path):

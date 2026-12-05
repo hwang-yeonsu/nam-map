@@ -1,4 +1,4 @@
-"""1단계 실측 리포트(계획 §0 머지 바 3·4, §5). 집계만 내보낸다 — 모델별 점수·목록·ID 없음.
+"""1단계 실측 리포트(인수 조건 16행의 상태와 증거). 집계만 내보낸다 — 모델별 점수·목록·ID 없음.
 
 `collect`는 키 화이트리스트(REPORT_KEYS)만 담고, `render`는 인수 조건 16행마다 상태를 정확히
 하나("통과" / "미통과" / "미검증(사용자 필요)" / "폐기(사용자 결정)") 붙인다. 사용자 몫이 있는
@@ -125,6 +125,7 @@ def collect(store: Store, defects_dir: Path) -> dict:
         "qtech": {
             "calibration_profiles": qmeta.get("calibration_profiles"),
             "calibration_tones": qmeta.get("calibration_tones"),
+            "stale": pipeline.qtech_stale(store, profiles),
             "scored_profiles": len(scores),
             "quantiles": {
                 mv: _quantiles([s[mv].q for s in scores.values() if mv in s])
@@ -276,7 +277,10 @@ def _row3(d: dict) -> list[str]:
 
 
 def _last_run(inp: dict, run: dict | None) -> str:
-    head = f"포함 {inp['included']}개 측정(현재 엔진 버전 결과), 추론 실패 {inp['failed']}"
+    head = (
+        f"포함 {inp['included']}개 측정(현재 엔진 버전·자극·기준 IR 결과), "
+        f"추론 실패 {inp['failed']}"
+    )
     if run is None:
         return f"{head}; 측정 실행 시간 기록 없음(기록 도입 전 측정)"
     return (
@@ -356,7 +360,7 @@ def rows(d: dict) -> list[Row]:
             user,
             [
                 "IR 미설정 에러·기록 필드 테스트(tests/test_render.py, tests/test_web.py)",
-                "기준 IR 확정(#23: 710022/710024/710732 중 69Mars412 GRN)은 사용자",
+                "기준 IR 확정(710022/710024/710732 중 69Mars412 GRN)은 사용자",
             ],
         ),
         Row(14, "아키타입 6개 + 추가·수정", PASS, ["시드·추가·수정 테스트(test_archetypes.py)"]),
@@ -369,7 +373,7 @@ def rows(d: dict) -> list[Row]:
                 "부분 증거: 스킬 `.claude/skills/nam-map/SKILL.md`. 헤드리스 에이전트가 자연어 "
                 "요청을 스킬로 받아 `uv run nam-map archetype list`를 실행했다"
                 "(2026-11-28 실측, 읽기 전용 명령 1건, 권한 거부 0건)",
-                "사용자 몫: MCP 서버 없이 스킬+CLI로 스펙의 '스킬/MCP'를 충족하는지 확인(U11)",
+                "사용자 몫: MCP 서버 없이 스킬+CLI로 스펙의 '스킬/MCP'를 충족하는지 확인",
             ],
         ),
         Row(
@@ -410,7 +414,9 @@ def render(d: dict) -> str:
         f"- Gate 0 판정(라벨/판정): {d['gate0_verdicts']}",
         f"- Q_tech 조정: {q['calibration_profiles']}개·{q['calibration_tones']}톤, 점수 대상 "
         f"{q['scored_profiles']}개, 사분위(0.5 / 1.0 서브모델): {q['quantiles']}",
-        f"- validation_esr 보유: {d['inputs']['esr_files']}/{d['inputs']['files']}개(U5: 표시만)",
+        *([f"- {pipeline.QTECH_STALE}"] if q["stale"] else []),
+        f"- validation_esr 보유: {d['inputs']['esr_files']}/{d['inputs']['files']}개"
+        "(Q_tech에 쓰지 않고 표시만)",
         "",
         "## 행별 증거",
     ]

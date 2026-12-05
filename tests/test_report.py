@@ -1,4 +1,4 @@
-"""리포트 생성기(머지 바 3·4): 집계 키 화이트리스트, 16행 × 상태 정확히 하나, 모델별 정보 없음."""
+"""리포트 생성기: 집계 키 화이트리스트, 16행 × 상태 정확히 하나, 모델별 정보 없음."""
 
 import re
 from pathlib import Path
@@ -9,7 +9,7 @@ from pipeline_fixtures import build_library, write_retired_leftovers
 from nam_map import gate0, pipeline, report, verify
 from nam_map.models import VerificationStatus
 
-USER_ROWS = {2, 3, 10, 13, 15, 16}  # 15: 스킬/MCP 해석(U11)이 사용자 확인 대상
+USER_ROWS = {2, 3, 10, 13, 15, 16}  # 15: 스킬/MCP 해석이 사용자 확인 대상
 # 골든 거리 추천과 그 검증을 다루던 행(2026-11-30 사용자 결정으로 폐기). 번호와 제목은 그대로 둔다
 RETIRED_TITLES = {
     5: "추천 자동 검증 ≥ 70%(두 방식)",
@@ -106,7 +106,7 @@ def test_row15_cites_the_placed_skill_and_the_user_part(built):
     md = report.render(report.collect(store, tmp / "defects"))
     section = md.split("### 15.")[1].split("### 16.")[0]
     assert ".claude/skills/nam-map/SKILL.md" in section
-    assert "U11" in section
+    assert "사용자 몫: MCP 서버 없이 스킬+CLI로" in section
 
 
 def test_skill_is_placed_where_claude_code_reads_it():
@@ -120,6 +120,25 @@ def test_markdown_has_no_profile_ids_or_file_names(built):
     assert re.findall(r"[0-9a-f]{64}", md) == []
     assert [e.path.name for e in entries if e.path.name in md] == []
     assert [e.spec.tone for e in entries if f"{e.spec.tone}/" in md] == []
+
+
+def test_qtech_line_gets_a_note_once_the_calibration_set_moved(tmp_path):
+    store, entries = build_library(tmp_path)
+    irs = gate0.synth_cab_responses(4)
+    pipeline.calibrate_gate0(store, irs[:2], irs[2:])
+    pipeline.calibrate_qtech(store)
+
+    def after_the_qtech_line() -> tuple[str, int]:
+        md = report.render(report.collect(store, tmp_path / "defects"))
+        lines = md.splitlines()
+        i = next(i for i, x in enumerate(lines) if x.startswith("- Q_tech 조정: "))
+        return lines[i + 1], md.count(pipeline.QTECH_STALE)
+
+    assert after_the_qtech_line()[1] == 0
+    assert after_the_qtech_line()[0].startswith("- validation_esr 보유: ")
+    used = pipeline.qtech_calibration_ids(store, pipeline.list_profiles(store))[0]
+    next(e for e in entries if e.profile_id == used).path.unlink()  # 조정에 쓴 캡처가 빠졌다
+    assert after_the_qtech_line() == (f"- {pipeline.QTECH_STALE}", 1)
 
 
 @pytest.mark.parametrize(("overall", "want"), [(0.95, "통과"), (0.94, "미통과"), (None, "미통과")])

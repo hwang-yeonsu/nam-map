@@ -4,6 +4,7 @@
 측정값은 프로파일마다 서로 달라(인덱스 i로 오프셋) 측정값 집합 = 프로파일 집합으로 비교할 수 있다.
 """
 
+import json
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -13,7 +14,7 @@ from fixtures import a2_dict, write_nam
 
 from nam_map import stimuli as st
 from nam_map.split import split_of
-from nam_map.store import Store, write_json_atomic
+from nam_map.store import REFERENCE_IRS, Store, write_json_atomic
 
 PASS_SLOPE, PASS_CEP = -3.0, 2.0
 CAB_SLOPE = -40.0
@@ -143,6 +144,16 @@ def write_gate0_thresholds(store: Store, **overrides: float) -> dict:
 
 def by_name(entries: list[Entry]) -> dict[str, Entry]:
     return {e.spec.name: e for e in entries}
+
+
+def drop_result_inputs(store: Store) -> int:
+    """결과를 측정 입력 필드가 생기기 전 모양으로 되돌린다(엔진 수정을 머지한 직후). 되돌린 수."""
+    paths = sorted(store.results_dir.glob("*.json"))
+    for p in paths:
+        meta = json.loads(p.read_text(encoding="utf-8"))
+        del meta["stimuli_sha256"], meta[REFERENCE_IRS]
+        write_json_atomic(p, meta)
+    return len(paths)
 
 
 def set_qtech_raw(store: Store, profile_id: str, mv: str = "1.0", **over: float) -> None:
