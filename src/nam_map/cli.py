@@ -140,22 +140,29 @@ def cmd_archetype(a, store: Store) -> None:
     _print(archetypes.get(store, a.name).model_dump(mode="json"))
 
 
+def _measured_defects(store: Store) -> dict[str, tuple[str, ...]]:
+    # 측정 안 된 캡처는 순위·태그 대상에서 조용히 빠진다 — 빈 결과 대신 멈춘다
+    profiles = pipeline.list_profiles(store)
+    pipeline.require_measured(profiles)
+    return pipeline.qtech_defects(store, profiles)
+
+
 def cmd_tags(a, store: Store) -> None:
-    defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
+    defects = _measured_defects(store)
     data = json.loads(a.file.read_text(encoding="utf-8"))
     n = ranking.import_tags(store, data, defects, merge=a.merge)
     _print({"captures": n})
 
 
 def cmd_captures(a, store: Store) -> None:
-    defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
+    defects = _measured_defects(store)
     _print(ranking.captures(store, defects, untagged=a.untagged))
 
 
 def cmd_recommend(a, store: Store) -> None:
     if a.top is not None and a.top < 1:
         raise ValueError(f"--top은 1 이상이어야 한다: {a.top}")
-    defects = pipeline.qtech_defects(store, pipeline.list_profiles(store))
+    defects = _measured_defects(store)
     out = asdict(ranking.rank(store, a.archetype, defects))
     _print({**out, "rows": out["rows"][: a.top]})
 

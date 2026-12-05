@@ -1,4 +1,4 @@
-"""서브모델 로드·추론과 배치 평가(계획 3.1)."""
+"""서브모델 로드·추론과 배치 평가."""
 
 import multiprocessing
 import time
@@ -34,8 +34,9 @@ WORKER_DIED = (
     "워커 비정상 종료(메모리 부족 등) — 같은 창의 파일 중 하나가 원인일 수 있다. "
     "다시 실행하면 재시도한다"
 )
+FILE_CHANGED = "판정 뒤 파일이 바뀌었다 — 다시 실행하면 새 내용을 판정·측정한다"
 # 측정 단계 실패 사유의 접두사. 평가 기록(`inference_failures`)에 남기는 대상이다.
-MEASURE_FAILURE_PREFIXES = ("추론 실패", "워커 비정상 종료")
+MEASURE_FAILURE_PREFIXES = ("추론 실패", "워커 비정상 종료", "저장 실패")
 
 # 포함 판정을 받은 파일 하나를 측정한다: (스칼라, 배열).
 # 워커에서 돌므로 pickle 가능한 최상위 함수(또는 그 partial)여야 한다.
@@ -66,7 +67,7 @@ def run_stimuli(model: torch.nn.Module, stimuli: Mapping[str, np.ndarray]) -> di
 class BatchRecord:
     file: NamFile  # submodels는 비운다(메모리)
     admission: Admission  # 측정 중 예외가 나면 failed("추론 실패: …")
-    cached: bool  # 같은 hash·엔진 버전 결과가 있어 측정을 건너뜀
+    cached: bool  # 같은 hash·측정 입력(엔진 버전·자극·기준 IR)의 결과가 있어 측정을 건너뜀
 
 
 def _init_worker() -> None:
@@ -92,17 +93,18 @@ def evaluate_batch(
     """모든 파일을 판정하고, 포함된 파일 중 캐시가 없는 것만 프로세스 풀에서 측정해 저장한다.
 
     실패는 캐시하지 않는다(다음 실행에서 다시 시도). 결과는 `paths` 순서.
+    가중치는 워커에 넘길 때 파일을 다시 읽어 얻는다 — 판정 뒤 내용이 바뀐 파일은 재지 않는다.
     """
     if workers < 1:
         raise ValueError(f"workers는 1 이상이어야 한다: {workers}")
     records: list[BatchRecord] = []
-    todo: list[tuple[int, NamFile]] = []
+    todo: list[int] = []  # 인덱스만: 파일 수만큼 가중치를 들고 있지 않는다
     for i, path in enumerate(paths):
         nf = read_nam(path, root, labels)
         hit = nf.admission.status is AdmissionStatus.INCLUDED and store.has_result(nf.profile_id)
         records.append(BatchRecord(replace(nf, submodels=[]), nf.admission, hit))
         if nf.admission.status is AdmissionStatus.INCLUDED and not hit:
-            todo.append((i, nf))
+            todo.append(i)
     if not todo:
         return records
 
@@ -110,14 +112,17 @@ def evaluate_batch(
     next_beat = start + heartbeat_s
     n_done = n_failed = 0
 
-    def finish(i: int, nf: NamFile, out: Any) -> None:
+    def finish(i: int, out: Any) -> None:
         nonlocal n_done, n_failed
         n_done += 1
+        if not isinstance(out, str):
+            try:
+                store.save_result(records[i].file.profile_id, *out)
+            except OSError as e:  # 디스크 가득 참·권한 등: 그 파일만 실패, 배치는 잇는다
+                out = f"저장 실패: {type(e).__name__}: {e}"
         if isinstance(out, str):
             n_failed += 1
             records[i] = replace(records[i], admission=Admission.failed(out))
-        else:
-            store.save_result(nf.profile_id, *out)
 
     # fork는 부모가 이미 torch를 쓴 뒤라 멈출 수 있어 spawn을 쓴다
     ctx = multiprocessing.get_context("spawn")
@@ -127,30 +132,34 @@ def evaluate_batch(
         n_workers = min(workers, len(queue))
         with ProcessPoolExecutor(n_workers, ctx, _init_worker) as pool:
             # 워커 수만큼만 제출한다: 워커가 죽으면 그 창만 의심 대상, 나머지는 새 풀에서 잇는다
-            pending: dict[Future, tuple[int, NamFile]] = {}
+            pending: dict[Future, int] = {}
             while (queue or pending) and not broken:
                 while queue and len(pending) < n_workers:
-                    i, nf = queue.popleft()
+                    i = queue.popleft()
+                    nf = read_nam(paths[i], root, labels)
+                    if nf.profile_id != records[i].file.profile_id:  # 내용 hash가 다르다
+                        finish(i, FILE_CHANGED)
+                        continue
                     try:
-                        pending[pool.submit(_measure_one, measure, nf)] = (i, nf)
+                        pending[pool.submit(_measure_one, measure, nf)] = i
                     except BrokenExecutor:  # 결과를 처리하는 사이 다른 워커가 죽었다
                         broken = True
                         if pending:
-                            queue.appendleft((i, nf))  # 이 파일은 죄가 없다 — 새 풀에서 다시
+                            queue.appendleft(i)  # 이 파일은 죄가 없다 — 새 풀에서 다시
                         else:
-                            finish(i, nf, WORKER_DIED)  # 풀이 시작부터 깨졌다: 무한 반복 방지
+                            finish(i, WORKER_DIED)  # 풀이 시작부터 깨졌다: 무한 반복 방지
                         break
                 timeout = max(0.0, next_beat - time.monotonic())
                 done, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
                 for fut in done:
-                    i, nf = pending.pop(fut)
+                    i = pending.pop(fut)
                     try:
                         out = fut.result()
                     except BrokenExecutor:
                         broken, out = True, WORKER_DIED
                     except Exception as e:  # 결과 pickle 실패 등: 그 파일만 실패
                         out = f"추론 실패: {type(e).__name__}: {e}"
-                    finish(i, nf, out)
+                    finish(i, out)
                 if time.monotonic() >= next_beat:
                     print(
                         f"[heartbeat] {time.monotonic() - start:.0f}s elapsed, "
@@ -158,6 +167,6 @@ def evaluate_batch(
                         flush=True,
                     )
                     next_beat = time.monotonic() + heartbeat_s
-            for i, nf in pending.values():  # 깨진 풀의 같은 창
-                finish(i, nf, WORKER_DIED)
+            for i in pending.values():  # 깨진 풀의 같은 창
+                finish(i, WORKER_DIED)
     return records
