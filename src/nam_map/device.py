@@ -41,7 +41,9 @@ HID_TIMEOUT_S = 20.0  # anagram-tone-maker 기본값
 LOOKUP_TIMEOUT_S = 30.0  # Suite의 get_t3k_tones_metadata_by_ids 대기
 RECEIVER_TIMEOUT_S = 15.0  # Suite의 open_file_receiver 대기
 ACK_TIMEOUT_S = 30.0  # libfios는 무한정 기다린다
-LIST_WAIT_S = 30.0  # 마지막 ok 뒤 페달이 zip을 풀어 목록에 올리기까지(모른다 — 넉넉히)
+# 마지막 ok 뒤 페달이 zip을 풀어 목록에 올리기까지(모른다 — 넉넉히).
+# 늦은 답(LOOKUP_TIMEOUT_S) 뒤에도 한 번 더 물을 수 있게 그 두 배 이상
+LIST_WAIT_S = 60.0
 # Python termios에 없는 Linux 값(asm-generic/termbits.h)
 IUTF8, EXTPROC = 0o040000, 0o200000
 # shortcut: usbipd-win을 winget 기본 위치에서만 찾는다 — 다른 곳에 깔았으면 이 두 값을 고친다

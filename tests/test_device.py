@@ -513,6 +513,11 @@ def test_put_tone_says_the_tone_went_when_it_cannot_read_the_list_afterwards(
     assert _actions(hid) == ["fetch_firmware_version", LOOKUP, "open_file_receiver", LOOKUP]
 
 
+def test_the_list_wait_leaves_room_to_ask_again_after_one_slow_answer():
+    """늦은 답 하나가 마감을 다 쓰면 아래 테스트의 '다시 묻기'가 실제 값에서는 일어나지 않는다."""
+    assert device.LIST_WAIT_S >= 2 * device.LOOKUP_TIMEOUT_S
+
+
 def test_put_tone_keeps_asking_while_the_pedal_is_slow_after_the_send(
     hid_factory, pty, library, monkeypatch
 ):
