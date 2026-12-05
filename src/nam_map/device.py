@@ -323,17 +323,22 @@ def find_serial(sys_root: Path, dev_root: Path) -> Path:
 
 
 def _usbipd(*args: str) -> str:
-    r = subprocess.run(
-        [USBIPD, *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
+    try:
+        r = subprocess.run(
+            [USBIPD, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except FileNotFoundError as e:
+        raise AnagramError(
+            f"{USBIPD}가 없다 — Windows에 usbipd-win을 설치한다(`winget install usbipd`)"
+        ) from e
     if r.returncode:
-        raise AnagramError(f"usbipd {args[0]} 실패: {r.stdout.strip()}")
-    return r.stdout
+        raise AnagramError(f"usbipd {args[0]} 실패: {(r.stdout + r.stderr).strip()}")
+    return r.stdout  # state의 JSON — stderr 경고가 섞이지 않게 따로 읽는다
 
 
 def _windows_pedal() -> dict:
@@ -392,15 +397,16 @@ def attach(sys_root: Path, dev_root: Path) -> tuple[Path, Path]:
     deadline = time.monotonic() + ATTACH_WAIT_S
     while True:
         try:
-            nodes = find_hidraw(sys_root, dev_root), find_serial(sys_root, dev_root)
+            find_hidraw(sys_root, dev_root), find_serial(sys_root, dev_root)
             break
         except AnagramError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.5)
-    # 노드 권한(udev 규칙·dialout)은 udev가 조금 뒤에 건다 — 그 전에 열면 권한 오류로 보인다
+    # udev가 남은 인터페이스를 올리고 노드 권한(udev 규칙·dialout)을 걸 때까지 기다린 뒤 다시 찾는다
+    # — 먼저 고르면 제조사 인터페이스가 아닌 hidraw를 잡거나 권한 오류로 보인다
     subprocess.run(["udevadm", "settle", "--timeout=10"], check=False)
-    return nodes
+    return find_hidraw(sys_root, dev_root), find_serial(sys_root, dev_root)
 
 
 def upload(

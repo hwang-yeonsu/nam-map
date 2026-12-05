@@ -626,6 +626,8 @@ state = Path(env["FAKE_STATE"])
 s = json.loads(state.read_text(encoding="utf-8"))
 match [tool, *args]:
     case ["usbipd.exe", "state"]:
+        if warn := env.get("FAKE_STDERR"):  # WSL 상호 운용이 stderr에 남기는 경고 같은 것
+            print(warn, file=sys.stderr)
         print(env["FAKE_STATE_OUT"] if "FAKE_STATE_OUT" in env else json.dumps(s, indent=2), end="")
     case ["usbipd.exe", "attach", "--wsl", "--busid", busid]:
         d = next(d for d in s["Devices"] if d["BusId"] == busid)
@@ -808,3 +810,49 @@ def test_upload_hands_the_pedal_to_wsl_when_wsl_does_not_see_it(tmp_path, win, m
     assert device.upload(model, sys_root, dev_root) == ("/data/x/C7.nam", True)
     put.assert_called_once_with(mock.ANY, dev_root / "ttyACM0", model)
     assert win.calls() == [STATE, ATTACH, SETTLE]
+
+
+def test_attach_reads_state_past_a_warning_on_stderr(tmp_path, win):
+    sys_root = _pedal_sysfs(tmp_path)
+    win.hidden_pedal(sys_root)
+    win.devices(_usb("1-4", shared=True), STDERR="<3>WSL (123) ERROR: UtilTranslatePathList")
+    assert device.attach(sys_root, tmp_path / "dev")[1] == tmp_path / "dev" / "ttyACM0"
+
+
+def test_attach_says_to_install_usbipd_when_it_is_missing(tmp_path):
+    with pytest.raises(device.AnagramError, match="winget install usbipd"):
+        device.attach(_pedal_sysfs(tmp_path), tmp_path / "dev")
+
+
+def test_attach_waits_for_nodes_the_kernel_makes_after_usbipd_returns(tmp_path, win):
+    sys_root = _pedal_sysfs(tmp_path)
+    (sys_root / "class").rename(sys_root / "class-off")  # 가짜 attach는 노드를 만들지 않는다
+    win.devices(_usb("1-4", shared=True))
+    later = threading.Timer(0.6, (sys_root / "class-off").rename, [sys_root / "class"])
+    later.start()
+    try:
+        assert device.attach(sys_root, tmp_path / "dev")[0] == tmp_path / "dev" / "hidraw0"
+    finally:
+        later.join()
+
+
+def test_attach_looks_the_nodes_up_again_once_udev_has_settled(tmp_path, win, monkeypatch):
+    """제조사 인터페이스가 늦게 올라와도 그것을 고른다."""
+    sys_root = _sysfs(
+        tmp_path, hid=[("hidraw0", ANAGRAM, GENERIC_PAGE)], tty=[("ttyACM0", ANAGRAM)]
+    )
+    win.devices(_usb("1-4", shared=True, attached=True))
+    real_run = device.subprocess.run
+
+    def run(args, **kw):
+        if args[0] == "udevadm":  # settle 동안 남은 인터페이스가 등록된다
+            _sysfs(tmp_path / "late", hid=[("hidraw1", ANAGRAM, VENDOR_PAGE)])
+            late = tmp_path / "late" / "sys"
+            (sys_root / "class" / "hidraw" / "hidraw1").mkdir()
+            (sys_root / "class" / "hidraw" / "hidraw1" / "device").symlink_to(
+                late / "devices" / "hid" / "hidraw1"
+            )
+        return real_run(args, **kw)
+
+    monkeypatch.setattr(device.subprocess, "run", run)
+    assert device.attach(sys_root, tmp_path / "dev")[0] == tmp_path / "dev" / "hidraw1"
