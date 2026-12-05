@@ -1,4 +1,4 @@
-"""Gate 0 1회 채점과 결함 주입 회귀(계획 3.3~3.5)."""
+"""Gate 0 1회 채점과 결함 주입 회귀."""
 
 import json
 from collections.abc import Sequence

@@ -279,7 +279,7 @@ def test_qtech_calibrate_input_is_calibration_half_gate0_pass(tmp_path, monkeypa
 
 def test_qtech_calibrate_requires_gate0_calibration(tmp_path):
     store, _ = build_library(tmp_path)
-    with pytest.raises(ValueError, match="gate0 calibrate"):
+    with pytest.raises(ValueError, match="캐비넷 확인 조정 없음 — `nam-map gate0 calibrate`"):
         pipeline.calibrate_qtech(store)
 
 
@@ -304,7 +304,7 @@ def test_user_gate0_decision_resolves_only_needs_review(tmp_path):
     ir = "c" * 64
     pipeline.decide_gate0(store, near, "pass", ir)
     pipeline.decide_gate0(store, near, "cab", ir)  # 마지막 결정이 남는다
-    with pytest.raises(ValueError, match="needs_review"):
+    with pytest.raises(ValueError, match="캐비넷 확인 필요 항목이 아니다"):
         pipeline.decide_gate0(store, hit, "pass", ir)
     with pytest.raises(ValueError, match=r"결정은 pass\|cab"):
         pipeline.decide_gate0(store, near, "maybe", ir)
@@ -351,7 +351,9 @@ def test_qtech_scores_reject_stale_calibration_after_gate0_change(tmp_path):
     write_gate0_thresholds(store)
     pipeline.calibrate_qtech(store)
     write_gate0_thresholds(store, theta_slope=-25.0)
-    with pytest.raises(ValueError, match="qtech calibrate"):
+    with pytest.raises(
+        ValueError, match="캐비넷 확인 임계값이 바뀌었다 — `nam-map qtech calibrate`"
+    ):
         pipeline.qtech_scores(store, pipeline.list_profiles(store))
 
 
@@ -412,7 +414,7 @@ def test_usable_qtech_needs_the_qtech_calibration_and_is_empty_when_all_are_flag
     store, _ = build_library(tmp_path)
     write_gate0_thresholds(store)
     profiles = pipeline.list_profiles(store)
-    with pytest.raises(ValueError, match="qtech calibrate"):
+    with pytest.raises(ValueError, match="기술 품질 조정 없음 — `nam-map qtech calibrate`"):
         pipeline.usable_qtech(store, profiles)
     pipeline.calibrate_qtech(store)
     for pid in pipeline.qtech_defects(store, profiles):

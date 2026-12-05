@@ -1,4 +1,4 @@
-"""도메인 타입(계획 3.1). 이후 이정표가 필드를 늘린다."""
+"""도메인 타입."""
 
 from enum import StrEnum
 from typing import Annotated, Literal, Self
@@ -9,7 +9,7 @@ Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 MaxValue = Annotated[float, Field(gt=0.0, le=1.0)]
 # 입력 판정을 통과한 라벨. pedal/studio는 제외되므로 여기 없다.
 IncludedLabel = Literal["amp", "amp_cab"]
-# 사용자가 labels.json으로 지정할 수 있는 라벨(계획 3.2)
+# 사용자가 labels.json으로 지정할 수 있는 라벨
 UserLabel = Literal["amp", "amp_cab", "pedal"]
 
 
@@ -76,7 +76,7 @@ class Archetype(_Frozen):
     def _unique_term_labels(self) -> Self:
         labels = [t.label for t in self.signature]
         if len(set(labels)) != len(labels):
-            raise ValueError(f"같은 이름의 서명 항목이 둘 이상이다: {sorted(labels)}")
+            raise ValueError(f"같은 이름의 소리 특징 항목이 둘 이상이다: {sorted(labels)}")
         return self
 
 

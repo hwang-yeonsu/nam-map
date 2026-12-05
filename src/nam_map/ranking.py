@@ -99,6 +99,7 @@ class Strip:
 class Spread:
     tiers: dict[str, str | None]  # 결함 없는 Gate 0 통과 캡처 → 이 아키타입 등급(태그 없음 None)
     strips: list[Strip]  # 서명 항목마다
+    nowhere: frozenset[str]  # 태그 없음 중 어느 아키타입에도 태그가 없는 캡처
 
 
 def _power_db(db: np.ndarray) -> float:
@@ -138,7 +139,7 @@ def set_signature(store: Store, name: str, data: Any) -> None:
     terms = _TERMS.validate_python(data)
     for t in terms:
         if t.descriptor not in DESCRIPTORS:
-            raise ValueError(f"없는 기술값: {t.descriptor!r} (있는 것: {list(DESCRIPTORS)})")
+            raise ValueError(f"없는 측정값: {t.descriptor!r} (있는 것: {list(DESCRIPTORS)})")
     archetypes.set_signature(store, name, terms)
 
 
@@ -169,7 +170,7 @@ def _candidates(
 
 def _signature(a: Archetype) -> list[Term]:
     if unknown := [t.descriptor for t in a.signature if t.descriptor not in DESCRIPTORS]:
-        raise ValueError(f"{a.name} 서명의 없는 기술값: {', '.join(map(repr, unknown))}")
+        raise ValueError(f"{a.name} 소리 특징의 없는 측정값: {', '.join(map(repr, unknown))}")
     return list(a.signature)
 
 
@@ -235,7 +236,9 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
 def spread(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Spread:
     """서명 항목마다 결함 없는 Gate 0 통과 캡처 전부의 값과 이 아키타입 등급(띠 그림 재료)."""
     terms = _signature(archetypes.get(store, name))
-    tier = {pid: tag.tier for pid, _, tag in _candidates(store, defects)[0][name]}
+    found = _candidates(store, defects)[0]
+    tier = {pid: tag.tier for pid, _, tag in found[name]}
+    tagged = {pid for c in found.values() for pid, _, _ in c}
     tiers: dict[str, str | None] = {
         pid: tier.get(pid) for pid in sorted(defects) if not defects[pid]
     }
@@ -250,7 +253,7 @@ def spread(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Spr
             diff = np.subtract.outer(core, none)
             lead = float(100 * (np.sum(diff > 0) + 0.5 * np.sum(diff == 0)) / diff.size)
         strips.append(Strip(t.label, t.descriptor, values, lead))
-    return Spread(tiers, strips)
+    return Spread(tiers, strips, frozenset(pid for pid in tiers if pid not in tagged))
 
 
 @dataclass(frozen=True)
@@ -265,7 +268,7 @@ def ridges(
 ) -> Ridges:
     """리지라인 재료: 한 기술값의 분포를 전체·아키타입별·태그 없음으로 나눈다(서열과 무관)."""
     if descriptor not in DESCRIPTORS:
-        raise ValueError(f"없는 기술값: {descriptor!r} (있는 것: {list(DESCRIPTORS)})")
+        raise ValueError(f"없는 측정값: {descriptor!r} (있는 것: {list(DESCRIPTORS)})")
     if not tiers or not set(tiers) <= set(TIERS):
         raise ValueError(f"등급은 {TIERS} 중 하나 이상이어야 한다: {list(tiers)}")
     value = {

@@ -314,6 +314,7 @@ def test_spread_places_every_sound_capture_by_its_tier_on_each_term(lib):
             family: ("f", [_tag("계열")]),
             weak: ("w", [_tag("약함")]),
             other: ("o", [_tag("핵심", archetype="Blues_EoB_Vocal")]),  # 이 아키타입에는 태그 없음
+            ids[6]: ("n", []),  # 어느 아키타입에도 안 맞는다고 본 캡처
             bad: ("b", [_tag("핵심")]),  # 결함 캡처는 띠에 없다
         },
     )
@@ -322,7 +323,9 @@ def test_spread_places_every_sound_capture_by_its_tier_on_each_term(lib):
     tier = {core: "핵심", ids[5]: "핵심", family: "계열", weak: "약함"}
     sp = ranking.spread(store, M80, defects)
     assert sp.tiers == {p: tier.get(p) for p in sound}
-    assert (bad in sound, other in sound) == (False, True)
+    assert (bad in sound, other in sound, ids[6] in sound) == (False, True, True)
+    # 태그 없음 중 어느 아키타입에도 태그가 없는 것(빈 목록·태그 파일에 없는 캡처)
+    assert sp.nowhere == frozenset(p for p in sound if p not in tier and p != other)
     signature = archetypes.get(store, M80).signature
     assert [(s.label, s.descriptor) for s in sp.strips] == [
         (t.label, t.descriptor) for t in signature
@@ -347,11 +350,11 @@ def test_spread_has_no_core_lead_without_core_or_untagged_captures(lib, everyone
 @pytest.mark.parametrize(
     ("data", "message"),
     [
-        (_signature(("no_such", "high")), "없는 기술값: 'no_such'"),
+        (_signature(("no_such", "high")), "없는 측정값: 'no_such'"),
         ([{"label": "x", "descriptor": "air", "prefer": "up"}], "prefer"),
         ([{"label": "", "descriptor": "air", "prefer": "high"}], "label"),
         ([{"label": "x", "descriptor": "air", "prefer": "high", "weight": 2}], "weight"),
-        (_signature(("air", "high")) * 2, "같은 이름의 서명 항목"),
+        (_signature(("air", "high")) * 2, "같은 이름의 소리 특징 항목"),
         ({"label": "x"}, "list"),
     ],
 )
@@ -368,7 +371,7 @@ def test_rank_rejects_a_stored_signature_naming_an_unknown_descriptor(lib):
     store.write_state("archetypes", [{"name": M80, "description": "d", "signature": bad}])
     _write(store, {ids[0]: ("a", [_tag("계열")])})
     for f in (ranking.rank, ranking.spread):
-        with pytest.raises(ValueError, match=f"{M80} 서명의 없는 기술값: 'gone'"):
+        with pytest.raises(ValueError, match=f"{M80} 소리 특징의 없는 측정값: 'gone'"):
             f(store, M80, _defects(store))
 
 
@@ -420,7 +423,7 @@ def test_ridges_split_sound_captures_by_archetype_and_chosen_tiers(lib):
 @pytest.mark.parametrize(
     ("descriptor", "tiers", "message"),
     [
-        ("no_such", ("핵심",), "없는 기술값: 'no_such'"),
+        ("no_such", ("핵심",), "없는 측정값: 'no_such'"),
         ("upmid", (), "등급"),
         ("upmid", ("최고",), "등급"),
     ],

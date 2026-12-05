@@ -1,4 +1,4 @@
-"""아키타입 6개 시드, 추가·수정, 골든 지정(계획 3.1, #14)."""
+"""아키타입 6개 시드, 추가·수정, 골든 지정(#14)."""
 
 import hashlib
 
@@ -52,7 +52,7 @@ def test_seed_signatures_are_pinned():
     }
     assert got == {
         "Clean_Glassy_Funk": [
-            ("전 구간 저왜율", "thd_max", "low"),
+            ("세게 쳐도 왜곡 적음", "thd_max", "low"),
             ("300~600 Hz 딥", "lowmid", "low"),
             ("초고역 낮음", "air", "low"),
         ],
@@ -71,7 +71,7 @@ def test_seed_signatures_are_pinned():
         ],
         "90s_Prog_Thrash_Tight": [
             ("홀수차 배음 우세", "even_odd-10", "low"),
-            ("빠른 팜뮤트 감쇠", "palm_low", "low"),
+            ("팜뮤트 저음이 빨리 끊김", "palm_low", "low"),
             ("750 Hz 스쿱", "mid750", "low"),
         ],
         "Modern_Djent_Surgical": [
@@ -130,7 +130,9 @@ def test_set_golden_requires_reference_ir_and_library_profile(lib, tmp_path):
         archetypes.set_golden(store, "Blues_EoB_Vocal", e.profile_id)
     _with_ir(store, tmp_path)
     for bad in ("b" * 64, names["cal-near"].profile_id, names["cab-hit"].profile_id):
-        with pytest.raises(ValueError, match="Gate 0 pass"):  # 미측정·needs_review·amp_cab
+        with pytest.raises(
+            ValueError, match="캐비넷 확인에서 앰프 전용으로 판정된"
+        ):  # 미측정·needs_review·amp_cab
             archetypes.set_golden(store, "Blues_EoB_Vocal", bad)
     with pytest.raises(ValueError, match="없는"):
         archetypes.set_golden(store, "Nope", e.profile_id)
@@ -157,3 +159,10 @@ def test_set_golden_rejects_a_defect_capture_and_names_the_metrics(lib, tmp_path
 def test_get_unknown_is_error(store):
     with pytest.raises(ValueError, match="없는 아키타입"):
         archetypes.get(store, "Nope")
+
+
+def test_seed_descriptions_name_the_reference_amp_in_plain_words():
+    # 2026-12-05 사용자 결정: 화면 용어는 일반어로('앵커' → '기준 앰프')
+    assert [a.description.split(" — ")[1].split(": ")[0] for a in archetypes.seeds()] == [
+        "기준 앰프"
+    ] * len(archetypes.SEED_NAMES)

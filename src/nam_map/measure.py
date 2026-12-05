@@ -1,6 +1,6 @@
 """측정 오케스트레이션: 모델 호출 → 자극별 출력 → 원시 측정값.
 
-출력 사전 구조(M4가 특징을 여기서 더 꺼낸다):
+출력 사전 구조(특징 추출 `features.py`가 여기서 더 꺼낸다):
     outputs: dict[str, np.ndarray]
       키 = OUTPUT_NAMES(= stimuli.build_stimuli() 순서): s1_<f0>, s2, s3, feat_sine_<dB>,
       feat_noise_<dB>. 값 = float32, 길이 = 해당 자극 길이.
@@ -41,7 +41,7 @@ def measure_outputs(
     gain_db: float | None = None,
     with_features: bool = True,
 ) -> dict:
-    """출력 사전 → 원시 측정값. gain_db가 없으면 S3 ⊛ 기준 IR로 구한다(U7)."""
+    """출력 사전 → 원시 측정값. gain_db가 없으면 S3 ⊛ 기준 IR로 구한다."""
     if gain_db is None:
         if not irs:
             raise ValueError("measure_outputs: 라우드니스 이득을 구할 기준 IR이 없다")

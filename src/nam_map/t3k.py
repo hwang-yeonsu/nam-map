@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import secrets
+import sys
 import time
 import webbrowser
 from collections import deque
@@ -42,6 +43,7 @@ REDIRECTS = (301, 302, 303, 307, 308)
 RATE_LIMIT_MAX = 90  # 공식 한도 100/분보다 여유를 둔다
 RATE_LIMIT_WINDOW_S = 60.0
 MAX_429_RETRIES = 3
+MAX_RETRY_AFTER_S = 120  # 분당 한도라 보통 1분 안에 풀린다 — 그보다 훨씬 길면 기다리지 않는다
 MAX_ERROR_RETRIES = 3  # 5xx·전송 오류. 대기는 RETRY_BACKOFF_S × 2^n
 RETRY_BACKOFF_S = 2.0
 MAX_CANDIDATES = 20
@@ -50,6 +52,7 @@ PARTNER_ONLY = "파트너 전용"
 DEFAULT_TOKEN_PATH = Path("local/secrets/t3k_token.json")
 DEFAULT_ROOT = Path("local/t3k")
 DEFAULT_LOGIN_PORT = 8976  # 가정(문서 미확인): 앱에 등록한 루프백 리디렉트 포트
+LOGIN_TIMEOUT_S = 600.0  # 사람이 주소를 브라우저로 옮겨 로그인할 시간
 
 Gear = Literal["amp", "amp-cab"]
 
@@ -210,8 +213,13 @@ def login(
     token_path: Path = DEFAULT_TOKEN_PATH,
     port: int = DEFAULT_LOGIN_PORT,
     open_browser: Callable[[str], Any] = webbrowser.open,
+    timeout_s: float = LOGIN_TIMEOUT_S,
 ) -> Token:
-    """브라우저 로그인 → 127.0.0.1 루프백으로 code 수신 → 토큰 교환. 사람이 직접 돌린다."""
+    """브라우저 로그인 → 127.0.0.1 루프백으로 code 수신 → 토큰 교환. 사람이 직접 돌린다.
+
+    이 로그인의 state를 가진 콜백만 받는다 — 다른 요청은 400을 받고 대기는 이어진다.
+    `timeout_s` 안에 콜백이 오지 않으면 AuthError.
+    """
     verifier, challenge = make_pkce_pair()
     state = secrets.token_urlsafe(16)
     redirect_uri = f"http://127.0.0.1:{port}/callback"
@@ -219,23 +227,34 @@ def login(
 
     class Callback(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            query = parse_qs(urlsplit(self.path).query)
-            received.update({k: v[0] for k, v in query.items()})
-            self.send_response(200)
+            query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            ours = query.get("state") == state and bool(query.keys() & {"code", "error"})
+            if ours:
+                received.update(query)
+            self.send_response(200 if ours else 400)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
-            self.wfile.write("로그인 처리됨. 이 창을 닫아도 됩니다.".encode())
+            text = "로그인 처리됨. 이 창을 닫아도 됩니다." if ours else "이 로그인의 콜백이 아니다."
+            self.wfile.write(text.encode())
 
         def log_message(self, *args: Any) -> None:
             pass
 
-    # shortcut: 시간 제한 없이 콜백을 기다린다, 무인 실행이 필요해지면 deadline 추가
+    url = authorization_url(client_id, redirect_uri, challenge, state)
+    deadline = time.monotonic() + timeout_s
+    # shortcut: 연결만 열고 보내지 않는 요청은 deadline을 넘겨 붙잡는다,
+    # 브라우저가 그렇게 막히는 일이 보이면 Callback.timeout을 둘 것
     with HTTPServer(("127.0.0.1", port), Callback) as server:
-        open_browser(authorization_url(client_id, redirect_uri, challenge, state))
-        while not received.keys() & {"code", "error"}:
+        # 포트를 잡은 뒤에 찍는다(먼저 찍으면 콜백이 그 포트의 다른 프로세스로 갈 수 있다).
+        # 브라우저가 열리지 않아도(WSL 등) 복사해 열 수 있게 한 줄로
+        print(f"브라우저에서 이 주소를 열어 로그인하세요:\n{url}", file=sys.stderr, flush=True)
+        open_browser(url)
+        while not received:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise AuthError(f"로그인 콜백을 {timeout_s:g}초 안에 받지 못했다")
+            server.timeout = left
             server.handle_request()
-    if received.get("state") != state:
-        raise AuthError("OAuth state 불일치")
     if "code" not in received:
         raise AuthError(f"인가 거부: {received.get('error')}")
     return exchange_code(http, client_id, received["code"], verifier, redirect_uri, token_path)
@@ -280,6 +299,10 @@ def _retry_after(resp: httpx.Response) -> int:
         raise StatusError(429, "429 응답에 Retry-After 없음")
     if not re.fullmatch(r"[0-9]+", value):
         raise StatusError(429, f"429 응답의 Retry-After 해석 불가: {value!r}")
+    if int(value) > MAX_RETRY_AFTER_S:
+        raise StatusError(
+            429, f"429 응답의 Retry-After {value}초가 상한 {MAX_RETRY_AFTER_S}초를 넘는다"
+        )
     return int(value)
 
 
@@ -302,11 +325,16 @@ class T3kClient:
         self._token: Token | None = None
 
     def _send(self, url: str, params: dict[str, str] | None) -> httpx.Response:
+        target = httpx.URL(url)
+        if target.scheme != "https":  # 토큰·서명 주소를 평문으로 보내지 않는다
+            raise ValueError(
+                f"https가 아닌 주소에는 보내지 않는다: {target.scheme}://{target.host}"
+            )
         if self._token is None:
             self._token = load_token(self._token_path)
-        # 토큰은 API 호스트에만 보낸다(model_url이 다른 호스트일 수 있음)
+        # 토큰은 API 호스트에만 보낸다(리디렉트한 파일 호스트에는 보내지 않는다)
         headers = {}
-        if httpx.URL(url).host == API_HOST:
+        if target.host == API_HOST:
             headers["Authorization"] = f"Bearer {self._token.access_token}"
         self._limiter.acquire()
         return self._http.get(url, params=params, headers=headers)
@@ -453,6 +481,15 @@ def _strip_urls(value: Any) -> Any:
 
 
 def _model_bytes(client: T3kClient, model_url: str) -> bytes:
+    """model_url은 API 호스트의 https 주소여야 한다(실계정 관측) — 아니면 요청하지 않는다."""
+    try:
+        target = httpx.URL(model_url)
+    except httpx.InvalidURL:
+        raise ResponseError("model_url을 해석할 수 없다") from None
+    if target.scheme != "https" or target.host != API_HOST:
+        raise ResponseError(
+            f"model_url이 https://{API_HOST}이 아니다: {target.scheme}://{target.host}"
+        )
     content = client.get(model_url, follow=True).content
     if not content:
         raise ResponseError("모델 본문이 비어 있다")
@@ -460,6 +497,10 @@ def _model_bytes(client: T3kClient, model_url: str) -> bytes:
 
 
 def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
+    tone_dir = root / "neural-models-t3k" / str(tone_id)
+    # 같은 경로의 .nam이 바뀌면 프로파일 ID(sha256)가 바뀌어 저장된 결과·태그·결정이 고아가 된다
+    if any(tone_dir.glob("*.nam")):
+        return ItemResult(tone_id=tone_id, status="failed", reason="이미 받은 톤 — 덮어쓰지 않는다")
     try:
         resp = client.get(f"{API_BASE}{TONE_PATH.format(tone_id=tone_id)}")
         meta = _parse(resp, ToneMeta)
@@ -479,16 +520,19 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
     except (ResponseError, NetworkError) as exc:
         return ItemResult(tone_id=tone_id, status="failed", reason=str(exc))
     # 전부 받은 뒤에만 쓴다: 실패한 톤은 파일을 남기지 않는다
-    tone_dir = root / "neural-models-t3k" / str(tone_id)
     tone_dir.mkdir(parents=True, exist_ok=True)
+    # 모델은 .part로 쓰고 마지막에 이름을 바꾼다 — 쓰다 끊긴 톤에 .nam이 남으면 위 검사에 걸려
+    # 다시 받을 수 없다(.part는 라이브러리 목록 `*.nam`에도 잡히지 않는다)
     for model_id, content in models.items():
-        (tone_dir / f"{model_id}.nam").write_bytes(content)
+        (tone_dir / f"{model_id}.nam.part").write_bytes(content)
     tone_json = json.dumps(_strip_urls(resp.json()), ensure_ascii=False, indent=2)
     (tone_dir / "tone.json").write_text(tone_json, encoding="utf-8")
     # 의미 등급의 판정 재료(`nam-map captures`): 채널·세팅·앞단 페달이 모델 이름에 있다
     names_json = json.dumps(names, ensure_ascii=False, indent=2)
     (tone_dir / "models.json").write_text(names_json, encoding="utf-8")
     (tone_dir / "license.txt").write_text(meta.license, encoding="utf-8")
+    for model_id in models:
+        (tone_dir / f"{model_id}.nam.part").replace(tone_dir / f"{model_id}.nam")
     return ItemResult(tone_id=tone_id, status="downloaded")
 
 
