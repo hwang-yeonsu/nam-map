@@ -3,16 +3,20 @@
 - HID: SOCK_SEQPACKET 소켓 쌍 — hidraw처럼 쓰기 한 번이 보고서 하나다.
 - 시리얼: 의사 터미널(pty) — 실제 tty라 termios 설정이 그대로 걸린다.
 - 받는 쪽: libfios `_fios_receive_thread`(Suite 번들에 든 C 소스)의 순서를 따른다.
-- 페달 파일 목록: Suite 번들 모의 목록의 항목 모양(`file_name`·`original_file_name`).
+- 페달 TONE3000 톤 목록: Suite가 읽는 `get_t3k_tones_metadata_by_ids` 답의 모양
+  (`t3k_tone_id`·`models[].t3k_model_id`).
 """
 
+import io
 import json
 import math
 import os
+import random
 import select
 import socket
 import sys
 import threading
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -50,7 +54,10 @@ def _frame_reports(obj: dict) -> list[bytes]:
 
 
 class FakeHid:
-    """요청 프레임을 다 받으면 handlers[action](payload)로 답한다. 모르는 동작은 답하지 않는다."""
+    """요청 프레임을 다 받으면 handlers[action](payload)로 답한다.
+
+    모르는 동작이거나 handler가 None을 주면 답하지 않는다(말없는 페달).
+    """
 
     def __init__(self, handlers: dict):
         self.handlers = handlers
@@ -74,8 +81,9 @@ class FakeHid:
             req = json.loads(acc[acc.index(b"DSTART") + 6 : acc.index(b"DEND")])
             acc = b""
             self.requests.append(req)
-            if (handler := self.handlers.get(req["action"])) is not None:
-                for r in _frame_reports({"action": req["action"], "payload": handler(req)}):
+            handler = self.handlers.get(req["action"])
+            if handler is not None and (payload := handler(req)) is not None:
+                for r in _frame_reports({"action": req["action"], "payload": payload}):
                     self.dev.send(r)
 
     def close(self) -> None:
@@ -297,208 +305,381 @@ def test_send_file_times_out_when_the_pedal_goes_quiet(pty):
     receiver.join()
 
 
-# ---- 한 파일 넣기 ----
+# ---- 톤 넣기(TONE3000 자리) ----
 
-PAGE = 2  # 가짜 페달의 목록 쪽 크기(진짜 크기는 모른다 — 여러 쪽을 넘기게 작게 둔다)
+TONE, MODEL, SIBLING = 123, 456789, 456790
+WANT = f"/data/user-files/neural-models-t3k/{TONE}/{MODEL}.nam"
+LOOKUP = "get_t3k_tones_metadata_by_ids"
 
 
-def _entry(i: int, original: str, size: int = 10000) -> dict:
-    """Suite 번들 모의 목록의 항목 모양. 페달은 받은 파일 이름을 `C<n>`으로 바꾼다."""
+def _pedal_tone(tone_id: int, model_ids) -> dict:
+    """Suite TONE3000 탭이 읽는 페달 쪽 톤 메타데이터(`t3k_tone_id`, `models[].t3k_model_id`)."""
     return {
-        "id": i,
-        "name": Path(original).stem,
-        "category": "Amps",
-        "file_name": f"C{i}.nam",
-        "dir_name": "neural-models",
-        "file_size": size,
-        "tags": [],
-        "uris": [],
-        "gain": 0,
-        "original_file_name": original,
+        "id": 900 + tone_id,
+        "t3k_tone_id": tone_id,
+        "models": [
+            {"id": 9000 + m, "t3k_model_id": m, "t3k_tone_metadata_id": 900 + tone_id, "visible": 1}
+            for m in model_ids
+        ],
     }
 
 
-def _pedal(version="1.19.0", success=1, files=(), register=True, clamp=False, late=0):
-    """(handlers, 페달 목록). register=False면 받고도 목록에 올리지 않는다. clamp=True면
-    끝을 넘는 쪽에 빈 목록 대신 마지막 쪽을 다시 준다. late=n이면 받은 파일이 목록을 n번
-    처음부터 읽은 뒤에야 나온다(덩어리마다 ok를 먼저 보내고 쓰는 libfios 수신기처럼)."""
-    store, pending = list(files), []
+def _pedal(
+    version="1.19.0", capabilities=("t3k", "t3k-v2"), success=1, tones=(), register=True, late=0
+):
+    """(handlers, 페달 톤 {tone_id: [model_id]}). register=False면 받고도 목록에 올리지 않는다.
+    late=n이면 받은 톤이 목록을 n번 더 읽은 뒤에야 나온다(덩어리마다 ok를 먼저 보내고 쓰는 libfios
+    수신기처럼)."""
+    store, pending, calls = dict(tones), [], []
 
-    calls = []
-
-    def page(req):
+    def lookup(req):
         calls.append(1)
         assert len(calls) < 100, "목록 읽기가 끝나지 않는다"  # 멈추지 않는 루프를 실패로 바꾼다
-        if pending and req["payload"]["pageNum"] == 1:
+        if pending:
             if pending[0] == 0:
-                store.append(pending.pop())
+                store[pending[1]] = pending[2]
                 pending.clear()
             else:
                 pending[0] -= 1
-        n, last = req["payload"]["pageNum"], max(1, math.ceil(len(store) / PAGE))
-        n = min(n, last) if clamp else n
-        return {"data": store[(n - 1) * PAGE : n * PAGE]}
+        ids = req["payload"]["t3k_ids"]
+        return {"success": 1, "data": [_pedal_tone(t, store[t]) for t in ids if t in store]}
 
     def receive(req):
         if success == 1 and register:
-            info = req["payload"]
-            pending[:] = [late, _entry(len(store) + 1, info["fileName"], info["fileSize"])]
+            tone = req["payload"]["t3k_tone"]
+            pending[:] = [late, tone["id"], [m["id"] for m in tone["a2_models"]]]
         return {"success": success}
 
     handlers = {
-        "fetch_firmware_version": lambda req: {"data": {"version": version}},
-        "find_user_files": page,
+        "fetch_firmware_version": lambda req: {
+            "data": {"version": version, "capabilities": list(capabilities)}
+        },
+        LOOKUP: lookup,
         "open_file_receiver": receive,
     }
     return handlers, store
 
 
-def _listing(n: int) -> list[str]:
-    """n개가 든 목록을 빈 쪽이 나올 때까지 읽는 요청들."""
-    return ["find_user_files"] * (math.ceil(n / PAGE) + 1)
+def _api_tone(tone_id: int, model_ids) -> dict:
+    """TONE3000 톤 상세 + List Models(A2) 항목(`t3k.pedal_tone`의 모양). 비ASCII 글자가 든다."""
+    return {
+        "id": tone_id,
+        "title": "Plexi — 크런치",
+        "description": "설명 ✓",
+        "a2_models_count": len(model_ids),
+        "a2_models": [
+            {
+                "id": m,
+                "tone_id": tone_id,
+                "name": f"model {m}",
+                "model_url": f"https://www.tone3000.com/api/v1/models/{m}/download/x.nam",
+            }
+            for m in model_ids
+        ],
+    }
+
+
+class ToneInfo:
+    """페달에 없는 톤을 보낼 때만 부르는 TONE3000 조회. 물은 톤을 적는다."""
+
+    def __init__(self, model_ids=(MODEL, SIBLING)):
+        self.model_ids, self.calls = model_ids, []
+
+    def __call__(self, tone_id: int) -> dict:
+        self.calls.append(tone_id)
+        return _api_tone(tone_id, self.model_ids)
 
 
 @pytest.fixture
-def model(tmp_path) -> Path:
-    path = tmp_path / "lib" / "123" / "456789.nam"
-    path.parent.mkdir(parents=True)
-    path.write_bytes(bytes(range(256)) * 40)  # 두 덩어리
-    return path
+def library(tmp_path) -> Path:
+    """TONE3000 라이브러리: `<tone_id>/<model_id>.nam`과 nam-map이 톤 폴더에 쓰는 파일."""
+    tone = tmp_path / "lib" / str(TONE)
+    tone.mkdir(parents=True)
+    for m in (MODEL, SIBLING):
+        (tone / f"{m}.nam").write_bytes(random.Random(m).randbytes(6000))  # zip이 두 덩어리
+    for name in ("tone.json", "models.json", "license.txt"):
+        (tone / name).write_text("{}", encoding="utf-8")
+    return tmp_path / "lib"
 
 
-OTHERS = [_entry(i, f"other{i}.nam") for i in (1, 2, 3)]
+def _put(hid, serial_path, library, tone_info):
+    return device.put_tone(hid.host.fileno(), serial_path, library / str(TONE), MODEL, tone_info)
 
 
-def test_put_file_opens_a_receiver_sends_the_file_and_returns_the_pedals_name(
-    hid_factory, pty, model
-):
+def _unzip(data: bytes) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return {i.filename: z.read(i) for i in z.infolist()}
+
+
+def _actions(hid) -> list[str]:
+    return [r["action"] for r in hid.requests]
+
+
+def test_put_tone_sends_the_tone_folder_zipped_with_suites_t3k_fields(hid_factory, pty, library):
     master, path = pty
-    handlers, store = _pedal(files=OTHERS)
-    hid = hid_factory(handlers)
+    hid = hid_factory(_pedal(tones={7: [70]})[0])
     receiver = FiosReceiver(master)
-    got = device.put_file(hid.host.fileno(), path, model)
+    info = ToneInfo()
+    assert _put(hid, path, library, info) == (WANT, True)
     receiver.join()
-    (new,) = [f for f in store if f["original_file_name"] == model.name]
-    assert got == (f"/data/user-files/neural-models/{new['file_name']}", True)
-    assert receiver.data == model.read_bytes()
-    assert [r["action"] for r in hid.requests] == [
-        "fetch_firmware_version",
-        *_listing(len(OTHERS)),
-        "open_file_receiver",
-        *_listing(len(OTHERS) + 1),
-    ]
+    tone_dir = library / str(TONE)
+    # Suite처럼 폴더 없이 루트에 모델만 — nam-map의 tone.json·models.json·license.txt는 뺀다
+    assert _unzip(receiver.data) == {p.name: p.read_bytes() for p in tone_dir.glob("*.nam")}
+    assert _actions(hid) == ["fetch_firmware_version", LOOKUP, "open_file_receiver", LOOKUP]
+    assert [r["payload"] for r in hid.requests if r["action"] == LOOKUP] == [
+        {"t3k_ids": [TONE]}
+    ] * 2
     sent = next(r["payload"] for r in hid.requests if r["action"] == "open_file_receiver")
-    # Suite가 파일을 가져올 때 보내는 값 그대로(설치 번들의 가져오기 처리)
-    assert {k: v for k, v in sent.items() if k not in ("createdAt", "updatedAt")} == {
-        "fileName": model.name,
-        "fileSize": model.stat().st_size,
-        "filePath": str(model),
-        "dirName": "neural-models",
-        "name": model.stem,
-        "category": "Amps",
-        "tags": [],
-        "uris": [],
-        "gain": 0,
+    # Darkglass Suite 6.10.0이 TONE3000 톤을 보낼 때의 값(isFirmware는 Suite main이 붙인다)
+    assert {k: v for k, v in sent.items() if k != "timestamp"} == {
+        "filePath": f"{tone_dir}.zip",
+        "fileName": f"{TONE}.zip",
+        "name": f"{TONE}.zip",
+        "isT3k": True,
+        "dirName": "neural-models-t3k",
+        "t3k_tone": _api_tone(TONE, (MODEL, SIBLING)),
         "isFirmware": False,
     }
-    assert sent["createdAt"] == sent["updatedAt"]
-    assert sent["createdAt"].endswith("Z")
-    assert datetime.fromisoformat(sent["createdAt"]).utcoffset().total_seconds() == 0
-    assert {"pageNum": 1, "selectedDir": "neural-models"} in [r["payload"] for r in hid.requests]
+    assert sent["timestamp"].endswith("Z")
+    assert datetime.fromisoformat(sent["timestamp"]).utcoffset().total_seconds() == 0
+    assert info.calls == [TONE]
 
 
-def test_put_file_leaves_a_model_already_on_the_pedal_alone(hid_factory, pty, model):
+def test_put_tone_leaves_a_tone_already_on_the_pedal_alone(hid_factory, pty, library):
     master, path = pty
-    there = _entry(7, model.name, model.stat().st_size)
-    handlers, store = _pedal(files=[*OTHERS, there])
-    hid = hid_factory(handlers)
-    got = device.put_file(hid.host.fileno(), path, model)
-    assert got == (f"/data/user-files/neural-models/{there['file_name']}", False)
-    assert [r["action"] for r in hid.requests] == [
-        "fetch_firmware_version",
-        *_listing(len(store)),
-    ]
+    hid = hid_factory(_pedal(tones={TONE: [111, MODEL]})[0])
+    info = ToneInfo()
+    assert _put(hid, path, library, info) == (WANT, False)
+    assert _actions(hid) == ["fetch_firmware_version", LOOKUP]
+    assert info.calls == []  # TONE3000에 묻지 않는다
     assert select.select([master], [], [], 0.2)[0] == []  # 시리얼로 아무것도 오지 않았다
 
 
-def test_put_file_refuses_a_same_named_model_of_another_size(hid_factory, pty, model):
-    handlers, _ = _pedal(files=[_entry(7, model.name, model.stat().st_size - 1)])
-    hid = hid_factory(handlers)
-    with pytest.raises(device.AnagramError, match=r"크기.*지운"):
-        device.put_file(hid.host.fileno(), pty[1], model)
-    assert "open_file_receiver" not in [r["action"] for r in hid.requests]
-
-
-def test_put_file_waits_for_the_pedal_to_list_the_file(hid_factory, pty, model):
+def test_put_tone_will_not_resend_a_tone_the_pedal_has_without_this_model(
+    hid_factory, pty, library
+):
     master, path = pty
-    handlers, store = _pedal(files=OTHERS, late=2)
-    hid = hid_factory(handlers)
-    receiver = FiosReceiver(master)
-    got = device.put_file(hid.host.fileno(), path, model)
-    receiver.join()
-    assert got == (f"/data/user-files/neural-models/{store[-1]['file_name']}", True)
-    assert store[-1]["original_file_name"] == model.name
-
-
-def test_put_file_stops_listing_when_the_pedal_repeats_its_last_page(hid_factory, pty, model):
-    master, path = pty
-    handlers, store = _pedal(files=OTHERS, clamp=True)
-    hid = hid_factory(handlers)
-    receiver = FiosReceiver(master)
-    got = device.put_file(hid.host.fileno(), path, model)
-    receiver.join()
-    assert got == (f"/data/user-files/neural-models/{store[-1]['file_name']}", True)
-
-
-def test_put_file_fails_when_the_sent_file_does_not_show_up(hid_factory, pty, model, monkeypatch):
-    monkeypatch.setattr(device, "LIST_WAIT_S", 0)
-    master, path = pty
-    handlers, _ = _pedal(files=OTHERS, register=False)
-    hid = hid_factory(handlers)
-    receiver = FiosReceiver(master)
-    with pytest.raises(device.AnagramError, match=f"{model.name}.*목록"):
-        device.put_file(hid.host.fileno(), path, model)
-    receiver.join()
+    hid = hid_factory(_pedal(tones={TONE: [SIBLING]})[0])
+    info = ToneInfo()
+    with pytest.raises(device.AnagramError, match=f"{TONE}.*{MODEL}.*Suite"):
+        _put(hid, path, library, info)
+    assert _actions(hid) == ["fetch_firmware_version", LOOKUP]
+    assert info.calls == []
+    assert select.select([master], [], [], 0.2)[0] == []
 
 
 @pytest.mark.parametrize(
     "reply",
-    [{"data": "x"}, {}, {"data": [{"id": 1}]}, {"data": [7]}],
+    [
+        {},  # payload 없음
+        {"success": 0, "data": []},
+        {"success": 1, "data": {}},
+        {"success": 1, "data": ["x"]},
+        {"success": 1, "data": [{"t3k_tone_id": str(TONE), "models": []}]},  # 번호가 문자열
+        {"success": 1, "data": [{"t3k_tone_id": TONE}]},  # 모델 목록 없음
+        {"success": 1, "data": [{"t3k_tone_id": TONE, "models": [{"id": 1}]}]},
+        {"success": 1, "data": [_pedal_tone(7, [70])]},  # 묻지 않은 톤 — 거르지 않고 자른 목록?
+    ],
 )
-def test_put_file_rejects_a_file_list_it_cannot_read(hid_factory, pty, model, reply):
-    handlers, _ = _pedal()
-    handlers["find_user_files"] = lambda req: reply
-    hid = hid_factory(handlers)
-    with pytest.raises(device.AnagramError, match="목록"):
-        device.put_file(hid.host.fileno(), pty[1], model)
-
-
-def test_a_transfer_that_breaks_off_says_how_to_recover(hid_factory, pty, model):
+def test_put_tone_sends_nothing_when_it_cannot_read_the_pedals_tones(
+    hid_factory, pty, library, reply
+):
+    """잘못 읽어 '없음'으로 보면 페달에 있는 톤을 로컬 톤으로 덮어쓴다."""
     master, path = pty
     handlers, _ = _pedal()
+    handlers[LOOKUP] = lambda req: reply
     hid = hid_factory(handlers)
-    receiver = FiosReceiver(master, reply=b"no")
-    with pytest.raises(device.AnagramError, match=r"껐다 켜.*지운"):
-        device.put_file(hid.host.fileno(), path, model)
+    info = ToneInfo()
+    with pytest.raises(device.AnagramError, match=r"TONE3000 톤 목록.*보내지 않았다"):
+        _put(hid, path, library, info)
+    assert _actions(hid) == ["fetch_firmware_version", LOOKUP]
+    assert info.calls == []
+    assert select.select([master], [], [], 0.2)[0] == []
+
+
+def test_put_tone_says_the_tone_went_when_it_cannot_read_the_list_afterwards(
+    hid_factory, pty, library
+):
+    """보낸 뒤의 이상한 답을 '보내지 않았다'로 말하면 사용자가 반쯤 든 톤을 두고 다시 보낸다."""
+    master, path = pty
+    handlers, _ = _pedal()
+    replies = iter([{"success": 1, "data": []}, {"success": 0}])
+    handlers[LOOKUP] = lambda req: next(replies)
+    hid = hid_factory(handlers)
+    receiver = FiosReceiver(master)
+    with pytest.raises(device.AnagramError, match=f"톤 {TONE}을 모두 보낸 뒤.*TONE3000 톤 목록"):
+        _put(hid, path, library, ToneInfo())
     receiver.join()
+    assert _actions(hid) == ["fetch_firmware_version", LOOKUP, "open_file_receiver", LOOKUP]
+
+
+def test_the_list_wait_leaves_room_to_ask_again_after_one_slow_answer():
+    """늦은 답 하나가 마감을 다 쓰면 아래 테스트의 '다시 묻기'가 실제 값에서는 일어나지 않는다."""
+    assert device.LIST_WAIT_S >= 2 * device.LOOKUP_TIMEOUT_S
+
+
+def test_put_tone_keeps_asking_while_the_pedal_is_slow_after_the_send(
+    hid_factory, pty, library, monkeypatch
+):
+    """톤을 푸느라 목록 답이 늦는 것은 실패가 아니다 — 마감까지 다시 묻는다."""
+    monkeypatch.setattr(device, "LOOKUP_TIMEOUT_S", 0.1)
+    master, path = pty
+    handlers, _ = _pedal()
+    answer, quiet = handlers[LOOKUP], iter([False, True])  # 보낸 뒤 첫 물음에만 답하지 않는다
+    handlers[LOOKUP] = lambda req: None if next(quiet, False) else answer(req)
+    hid = hid_factory(handlers)
+    receiver = FiosReceiver(master)
+    assert _put(hid, path, library, ToneInfo()) == (WANT, True)
+    receiver.join()
+    assert _actions(hid) == ["fetch_firmware_version", LOOKUP, "open_file_receiver"] + [LOOKUP] * 2
+
+
+def test_put_tone_says_how_to_recover_when_the_receiver_goes_quiet(
+    hid_factory, pty, library, monkeypatch
+):
+    """톤 정보는 받을 준비를 시킬 때 넘어간다 — 페달이 그 톤을 반쯤 든 채로 둘 수 있다."""
+    monkeypatch.setattr(device, "RECEIVER_TIMEOUT_S", 0.1)
+    master, path = pty
+    handlers, _ = _pedal()
+    handlers["open_file_receiver"] = lambda req: None
+    hid = hid_factory(handlers)
+    with pytest.raises(device.AnagramError, match=f"껐다 켜.*TONE3000 탭에 톤 {TONE}"):
+        _put(hid, path, library, ToneInfo())
+    assert select.select([master], [], [], 0.2)[0] == []
+
+
+def test_put_tone_sends_and_lists_only_the_models_in_the_tone_folder(hid_factory, pty, library):
+    """라이브러리에서 뺀 모델은 TONE3000에 있어도 보내지 않고 목록에서도 뺀다(사용자 결정 12-05)."""
+    master, path = pty
+    (library / str(TONE) / f"{SIBLING}.nam").unlink()
+    hid = hid_factory(_pedal()[0])
+    receiver = FiosReceiver(master)
+    on_tone3000 = (SIBLING, MODEL, 456791)
+    assert _put(hid, path, library, ToneInfo(on_tone3000)) == (WANT, True)
+    receiver.join()
+    assert list(_unzip(receiver.data)) == [f"{MODEL}.nam"]
+    sent = next(r["payload"] for r in hid.requests if r["action"] == "open_file_receiver")
+    api = _api_tone(TONE, on_tone3000)
+    assert sent["t3k_tone"] == {
+        **api,
+        "a2_models": [m for m in api["a2_models"] if m["id"] == MODEL],
+    }
+
+
+def test_put_tone_refuses_a_local_model_tone3000_does_not_list(hid_factory, pty, library):
+    master, path = pty
+    hid = hid_factory(_pedal()[0])
+    with pytest.raises(ValueError, match=f"{SIBLING}"):
+        _put(hid, path, library, ToneInfo((MODEL,)))
+    assert _actions(hid) == ["fetch_firmware_version", LOOKUP]
+    assert select.select([master], [], [], 0.2)[0] == []
+
+
+def test_put_tone_sends_nothing_when_the_model_file_is_missing(hid_factory, pty, library):
+    """그대로 보내면 이 모델 없이 톤이 페달에 들어가고, 톤 단위라 다시 넣을 수도 없다."""
+    master, path = pty
+    (library / str(TONE) / f"{MODEL}.nam").unlink()
+    hid = hid_factory(_pedal()[0])
+    info = ToneInfo()
+    with pytest.raises(FileNotFoundError, match=f"{MODEL}\\.nam"):
+        _put(hid, path, library, info)
+    assert _actions(hid) == []
+    assert info.calls == []
+    assert select.select([master], [], [], 0.2)[0] == []
+
+
+def test_put_tone_refuses_a_model_file_not_named_by_its_tone3000_number(hid_factory, pty, library):
+    master, path = pty
+    (library / str(TONE) / "my take.nam").write_bytes(b"x")
+    hid = hid_factory(_pedal()[0])
+    with pytest.raises(ValueError, match=r"번호가 아닌.*my take\.nam"):
+        _put(hid, path, library, ToneInfo())
+    assert _actions(hid) == []
+    assert select.select([master], [], [], 0.2)[0] == []
+
+
+def test_put_tone_waits_for_the_pedal_to_list_the_sent_tone(hid_factory, pty, library):
+    master, path = pty
+    hid = hid_factory(_pedal(late=2)[0])
+    receiver = FiosReceiver(master)
+    assert _put(hid, path, library, ToneInfo()) == (WANT, True)
+    receiver.join()
+    assert _actions(hid) == ["fetch_firmware_version", LOOKUP, "open_file_receiver"] + [LOOKUP] * 3
+
+
+def test_put_tone_fails_when_the_sent_tone_does_not_show_up(hid_factory, pty, library, monkeypatch):
+    monkeypatch.setattr(device, "LIST_WAIT_S", 0)
+    master, path = pty
+    hid = hid_factory(_pedal(register=False)[0])
+    receiver = FiosReceiver(master)
+    with pytest.raises(device.AnagramError, match=f"{TONE}.*다시 실행"):
+        _put(hid, path, library, ToneInfo())
+    receiver.join()
+
+
+def test_a_transfer_that_breaks_off_says_how_to_recover(hid_factory, pty, library):
+    master, path = pty
+    hid = hid_factory(_pedal()[0])
+    receiver = FiosReceiver(master, reply=b"no")
+    with pytest.raises(device.AnagramError, match=r"껐다 켜.*TONE3000"):
+        _put(hid, path, library, ToneInfo())
+    receiver.join()
+
+
+def test_put_tone_does_not_call_a_tone_cut_off_mid_transfer_present(hid_factory, pty, library):
+    """톤 정보는 전송 전에 목록에 오른다 — 중단 뒤 목록만 믿으면 없는 파일을 가리킨다."""
+    master, path = pty
+    first = hid_factory(_pedal()[0])
+    receiver = FiosReceiver(master, reply=b"no")
+    with pytest.raises(device.AnagramError, match="껐다 켜"):
+        _put(first, path, library, ToneInfo())
+    receiver.join()
+    # 다시 실행: 페달 목록에는 그 톤이 모델째 올라 있다
+    second = hid_factory(_pedal(tones={TONE: [MODEL, SIBLING]})[0])
+    with pytest.raises(device.AnagramError, match=f"톤 {TONE}.*끝까지.*Suite"):
+        _put(second, path, library, ToneInfo())
+    assert _actions(second) == ["fetch_firmware_version", LOOKUP]
+
+
+def test_put_tone_trusts_the_list_again_once_a_send_has_finished(hid_factory, pty, library):
+    master, path = pty
+    first = hid_factory(_pedal()[0])
+    receiver = FiosReceiver(master)
+    assert _put(first, path, library, ToneInfo()) == (WANT, True)
+    receiver.join()
+    second = hid_factory(_pedal(tones={TONE: [MODEL, SIBLING]})[0])
+    assert _put(second, path, library, ToneInfo()) == (WANT, False)
 
 
 @pytest.mark.parametrize("version", ["1.12.9", "v0.99.0"])
-def test_put_file_refuses_firmware_older_than_1_13(hid_factory, pty, model, version):
+def test_put_tone_refuses_firmware_older_than_1_13(hid_factory, pty, library, version):
     hid = hid_factory(_pedal(version=version)[0])
     with pytest.raises(device.AnagramError, match=f"{version}.*1\\.13"):
-        device.put_file(hid.host.fileno(), pty[1], model)
-    assert [r["action"] for r in hid.requests] == ["fetch_firmware_version"]
+        _put(hid, pty[1], library, ToneInfo())
+    assert _actions(hid) == ["fetch_firmware_version"]
 
 
 @pytest.mark.parametrize("version", ["v1.13.0", "1.20.0", "2.0"])
-def test_put_file_accepts_firmware_from_1_13(hid_factory, pty, model, version):
+def test_put_tone_accepts_firmware_from_1_13(hid_factory, pty, library, version):
     master, path = pty
     hid = hid_factory(_pedal(version=version)[0])
     receiver = FiosReceiver(master)
-    device.put_file(hid.host.fileno(), path, model)
+    assert _put(hid, path, library, ToneInfo()) == (WANT, True)
     receiver.join()
-    assert receiver.data == model.read_bytes()
+
+
+@pytest.mark.parametrize("capabilities", [None, [], ["t3k"], "t3k-v2"])
+def test_put_tone_refuses_firmware_without_the_t3k_v2_capability(
+    hid_factory, pty, library, capabilities
+):
+    """Suite는 기기 능력 `t3k-v2`가 있어야 페달의 TONE3000 톤 목록을 읽는다."""
+    data = {"version": "1.19.0"} | ({} if capabilities is None else {"capabilities": capabilities})
+    handlers, _ = _pedal()
+    handlers["fetch_firmware_version"] = lambda req: {"data": data}
+    hid = hid_factory(handlers)
+    with pytest.raises(device.AnagramError, match="t3k-v2"):
+        _put(hid, pty[1], library, ToneInfo())
+    assert _actions(hid) == ["fetch_firmware_version"]
 
 
 @pytest.mark.parametrize(
@@ -509,19 +690,40 @@ def test_put_file_accepts_firmware_from_1_13(hid_factory, pty, model, version):
         ({}, "펌웨어"),
     ],
 )
-def test_put_file_rejects_a_firmware_reply_it_cannot_read(hid_factory, pty, model, reply, message):
+def test_put_tone_rejects_a_firmware_reply_it_cannot_read(
+    hid_factory, pty, library, reply, message
+):
     hid = hid_factory({"fetch_firmware_version": lambda req: reply})
     with pytest.raises(device.AnagramError, match=message):
-        device.put_file(hid.host.fileno(), pty[1], model)
+        _put(hid, pty[1], library, ToneInfo())
 
 
 @pytest.mark.parametrize("success", [0, None])
-def test_put_file_sends_nothing_when_the_receiver_does_not_open(hid_factory, pty, model, success):
+def test_put_tone_sends_nothing_when_the_receiver_does_not_open(hid_factory, pty, library, success):
     master, path = pty
     hid = hid_factory(_pedal(success=success)[0])
     with pytest.raises(device.AnagramError, match="open_file_receiver"):
-        device.put_file(hid.host.fileno(), path, model)
+        _put(hid, path, library, ToneInfo())
     assert select.select([master], [], [], 0.2)[0] == []  # 시리얼로 아무것도 오지 않았다
+
+
+@pytest.mark.parametrize("success", [0, None])
+def test_put_tone_leaves_no_incomplete_marker_when_the_pedal_refuses_the_announce(
+    hid_factory, pty, library, success
+):
+    """거부된 announce는 페달에 톤을 올리지 않았다 — 표시가 남으면 다음 실행이 영영 거부된다."""
+    path = pty[1]
+    hid = hid_factory(_pedal(success=success)[0])
+    with pytest.raises(device.AnagramError, match="open_file_receiver"):
+        _put(hid, path, library, ToneInfo())
+    second = hid_factory(_pedal(tones={TONE: [MODEL, SIBLING]})[0])
+    assert _put(second, path, library, ToneInfo()) == (WANT, False)
+
+
+@pytest.mark.parametrize("file", ["abc/1.nam", "1/abc.nam", "1.nam", "1/2/3.nam", "1/2.wav"])
+def test_upload_refuses_a_capture_outside_the_tone3000_layout_before_touching_usb(tmp_path, file):
+    with pytest.raises(ValueError, match=r"<tone_id>/<model_id>\.nam"):
+        device.upload(tmp_path / "lib", file, ToneInfo(), tmp_path / "sys", tmp_path / "dev")
 
 
 # ---- 기기 찾기(sysfs) ----
@@ -600,14 +802,14 @@ def test_finding_nothing_says_which_drivers_to_load(tmp_path, hid, tty):
     [("hidraw0", "udev"), ("ttyACM0", "dialout")],
 )
 @pytest.mark.skipif(os.geteuid() == 0, reason="root는 권한 비트를 무시한다")
-def test_upload_says_how_to_grant_access_to_a_locked_node(tmp_path, model, locked, hint):
+def test_upload_says_how_to_grant_access_to_a_locked_node(tmp_path, library, locked, hint):
     sys_root = _sysfs(tmp_path, hid=[("hidraw0", ANAGRAM, VENDOR_PAGE)], tty=[("ttyACM0", ANAGRAM)])
     dev_root = tmp_path / "dev"
     dev_root.mkdir()
     for name in ("hidraw0", "ttyACM0"):
         (dev_root / name).touch(mode=0o000 if name == locked else 0o600)
     with pytest.raises(device.AnagramError, match=f"{locked}.*{hint}"):
-        device.upload(model, sys_root, dev_root)
+        device.upload(library, f"{TONE}/{MODEL}.nam", ToneInfo(), sys_root, dev_root)
 
 
 # ---- WSL에 붙이기(usbipd-win을 WSL에서 부른다) ----
@@ -798,17 +1000,23 @@ def test_attach_rejects_state_it_cannot_read(tmp_path, win, out):
         device.attach(_pedal_sysfs(tmp_path), tmp_path / "dev")
 
 
-def test_upload_hands_the_pedal_to_wsl_when_wsl_does_not_see_it(tmp_path, win, model, monkeypatch):
+def test_upload_hands_the_pedal_to_wsl_when_wsl_does_not_see_it(
+    tmp_path, win, library, monkeypatch
+):
     sys_root, dev_root = _pedal_sysfs(tmp_path), tmp_path / "dev"
     dev_root.mkdir()
     for name in ("hidraw0", "ttyACM0"):
         (dev_root / name).touch(mode=0o600)
     win.hidden_pedal(sys_root)
     win.devices(_usb("1-4", shared=True))
-    put = mock.create_autospec(device.put_file, return_value=("/data/x/C7.nam", True))
-    monkeypatch.setattr(device, "put_file", put)
-    assert device.upload(model, sys_root, dev_root) == ("/data/x/C7.nam", True)
-    put.assert_called_once_with(mock.ANY, dev_root / "ttyACM0", model)
+    put = mock.create_autospec(device.put_tone, return_value=(WANT, True))
+    monkeypatch.setattr(device, "put_tone", put)
+    info = ToneInfo()
+    assert device.upload(library, f"{TONE}/{MODEL}.nam", info, sys_root, dev_root) == (
+        WANT,
+        True,
+    )
+    put.assert_called_once_with(mock.ANY, dev_root / "ttyACM0", library / str(TONE), MODEL, info)
     assert win.calls() == [STATE, ATTACH, SETTLE]
 
 

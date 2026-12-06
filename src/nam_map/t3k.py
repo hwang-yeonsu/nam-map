@@ -496,6 +496,36 @@ def _model_bytes(client: T3kClient, model_url: str) -> bytes:
     return content
 
 
+def _a2_models(client: T3kClient, tone_id: int) -> tuple[ModelPage, list[dict[str, Any]]]:
+    """톤의 A2 모델 목록(List Models). (검증한 쪽, 응답 항목 그대로).
+
+    톤 상세에는 모델 목록이 없다 — 따로 받는다. A2만(문서 기본값을 명시).
+    """
+    params = {"tone_id": str(tone_id), "page_size": str(MODELS_PAGE_SIZE), "architecture": "2"}
+    resp = client.get(f"{API_BASE}{MODELS_PATH}", params=params)
+    page = _parse(resp, ModelPage)
+    if page.total_pages > 1:
+        # shortcut: 한 쪽만 받는다, 모델이 300개를 넘는 톤이 나오면 쪽을 따라 돌 것
+        raise ResponseError(
+            f"모델 목록이 {page.total_pages}쪽이다 — 한 쪽({MODELS_PAGE_SIZE}개)만 받는다"
+        )
+    return page, resp.json()["data"]
+
+
+def pedal_tone(client: T3kClient, tone_id: int) -> dict[str, Any]:
+    """페달에 톤을 넣을 때 함께 보내는 TONE3000 톤 객체(`t3k_tone`).
+
+    Darkglass Suite 6.10.0은 TONE3000 톤 객체에 List Models(A2) 항목을 `a2_models`로 붙여 보낸다.
+    페달이 어느 필드를 쓰는지 몰라 응답을 URL까지 그대로 넘긴다(로컬 `tone.json`은 URL을 지웠다).
+    """
+    resp = client.get(f"{API_BASE}{TONE_PATH.format(tone_id=tone_id)}")
+    # 페달은 이 객체의 번호로 톤을 둔다 — 톤 폴더 번호와 다르면 다른 자리에 들어간다
+    if (got := _parse(resp, ToneSummary).id) != tone_id:
+        raise ResponseError(f"톤 {tone_id}을 물었는데 TONE3000이 다른 톤({got})을 줬다")
+    _, models = _a2_models(client, tone_id)
+    return {**resp.json(), "a2_models": models}
+
+
 def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
     tone_dir = root / "neural-models-t3k" / str(tone_id)
     # 같은 경로의 .nam이 바뀌면 프로파일 ID(sha256)가 바뀌어 저장된 결과·태그·결정이 고아가 된다
@@ -504,14 +534,7 @@ def _download_tone(client: T3kClient, tone_id: int, root: Path) -> ItemResult:
     try:
         resp = client.get(f"{API_BASE}{TONE_PATH.format(tone_id=tone_id)}")
         meta = _parse(resp, ToneMeta)
-        # 톤 상세에는 모델 목록이 없다 — List Models로 따로 받는다. A2만(문서 기본값을 명시)
-        params = {"tone_id": str(tone_id), "page_size": str(MODELS_PAGE_SIZE), "architecture": "2"}
-        page = _parse(client.get(f"{API_BASE}{MODELS_PATH}", params=params), ModelPage)
-        if page.total_pages > 1:
-            # shortcut: 한 쪽만 받는다, 모델이 300개를 넘는 톤이 나오면 쪽을 따라 돌 것
-            raise ResponseError(
-                f"모델 목록이 {page.total_pages}쪽이다 — 한 쪽({MODELS_PAGE_SIZE}개)만 받는다"
-            )
+        page, _ = _a2_models(client, tone_id)
         models = {m.id: _model_bytes(client, m.model_url) for m in page.data}
         names = {str(m.id): m.name for m in page.data}
     except StatusError as exc:

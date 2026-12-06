@@ -21,11 +21,13 @@ uv run nam-map serve
 
 ## Anagram에 모델 넣기(WSL)
 
-`uv run nam-map upload <profile_id>`는 `capture`가 넘기는 캡처 파일을 페달의 `neural-models`에 넣는다. Darkglass Suite가 쓰는 순서(HID `open_file_receiver` → USB 시리얼 전송)를 따랐고, 페달에서는 아직 돌려 보지 않았다(미검증). 첫 실행은 버려도 되는 캡처로 한다.
+`uv run nam-map upload <profile_id>`는 `capture`가 넘기는 캡처의 TONE3000 톤을 페달의 TONE3000 자리에 넣는다. 기기의 TONE3000 NAM Loader 블록이 모델을 읽는 곳이다. Darkglass Suite 6.10.0이 TONE3000 탭에서 톤을 보내는 순서(HID로 페달의 톤 목록 확인 → `open_file_receiver` → USB 시리얼로 `<tone_id>.zip` 전송 → 목록 재확인)를 따랐고, 페달에서는 아직 돌려 보지 않았다(미검증). 톤 전체를 보내므로(큰 톤은 20 MB가 넘는다) 첫 전송은 페달에 없는 작은 톤으로 한다. Suite로 이미 넣은 톤의 캡처는 아무것도 보내지 않고 경로만 받으니, 그것으로 먼저 해 보면 페달 목록 읽기를 확인할 수 있다.
 
-- 출력 `device_path`는 페달이 붙인 이름이다(`/data/user-files/neural-models/C56.nam` 꼴). 프리셋은 이 경로를 가리킨다(Neural Amp·Pedal 블록이 A2 캡처를 여기서 읽는지는 첫 실행에서 확인).
-- 같은 원래 파일 이름·크기가 페달에 이미 있으면 다시 넣지 않고 그 경로를 준다(`uploaded: false`). 이름만 같고 크기가 다르면 거절한다.
-- 전송이 중간에 멈추면 페달을 껐다 켜고, 반쯤 받은 항목이 남았으면 페달에서 지운 뒤 다시 한다.
+- 출력 `device_path`는 `/data/user-files/neural-models-t3k/<tone_id>/<model_id>.nam`이다. 프리셋의 TONE3000 NAM Loader 블록은 이 경로를 가리킨다.
+- 톤 단위로 넣는다. 페달에 그 톤이 이미 있으면(Suite로 넣은 톤 포함) 보내지 않고 경로를 준다(`uploaded: false`). 톤은 있는데 그 모델이 없으면 거절한다 — Suite TONE3000 탭에서 그 톤을 페달에서 뺀(Unsync) 뒤 다시 한다.
+- 페달에 없는 톤은 TONE3000 API에서 톤 정보(A2 모델 목록)를 받아 함께 보낸다. 환경 변수 `T3K_CLIENT_ID`와 `t3k login` 토큰이 필요하다. 라이브러리에서 뺀 모델은 보내지 않고 목록에서도 뺀다.
+- 펌웨어 1.13 이상, 기기 능력 `t3k-v2`가 있어야 한다.
+- 보내는 중이나 보낸 뒤 확인에서 멈추면 페달을 껐다 켜고, Suite TONE3000 탭에 그 톤이 보이면 뺀 뒤 다시 한다(톤 정보는 전송 전에 넘어가 반쯤 든 톤이 '이미 있음'으로 보일 수 있다).
 - anagram-tone-maker(MCP 포함)와 동시에 쓰지 않는다 — 같은 HID 노드를 쓴다.
 
 처음 한 번:
