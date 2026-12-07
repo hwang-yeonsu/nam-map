@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
+from html.parser import HTMLParser
 
 import numpy as np
 import pyloudnorm as pyln
@@ -915,6 +916,23 @@ def test_page_is_one_offline_file(app):
     ] * len(_review_ids(store))
 
 
+def test_long_tab_rows_and_messages_stay_on_screen():
+    wide, narrow = web._STYLE.split("@media (max-width:900px){")
+    # 아키타입 탭: 넓은 화면은 줄을 바꾸고, 좁은 화면은 한 줄로 두고 옆으로 민다
+    assert re.findall(r"\.tabs\{([^}]*)\}", wide) == [
+        "display:flex;flex-wrap:wrap;gap:4px;margin-bottom:24px"
+    ]
+    assert re.findall(r"\.tabs\{([^}]*)\}", narrow) == ["flex-wrap:nowrap;overflow-x:auto"]
+    # 공백 없는 긴 사유도 알림 상자 안에서 줄을 바꾼다
+    (toast,) = re.findall(r"\.toast\{([^}]*)\}", wide)
+    assert "overflow-wrap:anywhere" in toast.split(";")
+    # 좁은 화면의 단추 줄은 순위 번호가 있는 줄에서만 이름 칸에 맞춰 들인다
+    assert re.findall(r"((?:\.rk~)?\.acts)\{margin-left:(\w+)\}", narrow) == [
+        (".acts", "0"),
+        (".rk~.acts", "40px"),
+    ]
+
+
 def test_players_ask_for_no_sound_until_one_is_pressed(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
@@ -1004,6 +1022,85 @@ def test_pages_name_every_capture_by_tone_title_and_capture_name(app):
     ]
     full = _rows(_get(base + ALL_TAB)[2].decode())
     assert [(pid, name) for pid, _, name, _, _ in full] == [(pid, names[pid]) for pid in usable]
+
+
+class _Parsed(HTMLParser):
+    """글자 조각(앞뒤 공백 뺌)과 (태그, 속성, 값). 엔티티는 풀린다.
+
+    이스케이프되지 않은 꺾쇠는 태그로 읽혀 글자에서 빠지고, 따옴표는 속성 값을 끊는다.
+    """
+
+    def __init__(self, html):
+        super().__init__(convert_charrefs=True)
+        self.texts: list[str] = []
+        self.attrs: list[tuple[str, str, str | None]] = []
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        self.attrs += [(tag, k, v) for k, v in attrs]
+
+    def handle_data(self, data):
+        if data.strip():
+            self.texts.append(data.strip())
+
+
+def test_capture_names_from_tone3000_and_tags_stay_text_on_every_screen(app):
+    """톤 제목·캡처 이름(TONE3000)과 태그 이름(에이전트)은 바깥 글자다.
+
+    꺾쇠·따옴표·&가 어느 화면에서든 글자와 속성 값으로 그대로 보인다.
+    """
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    by_id = {p.profile_id: p for p in pipeline.list_profiles(store)}
+    review, usable = _review_ids(store), _ids(store)
+    raw = "<i>\"x\" & 'y'</i>"
+    picks = [by_id[review[0]], by_id[usable[0]]]
+    for folder in {p.path.parent for p in picks}:
+        (folder / "tone.json").write_text(json.dumps({"title": raw, "id": 7}))
+        stems = [p.path.stem for p in picks if p.path.parent == folder]
+        (folder / "models.json").write_text(json.dumps({s: f"{raw} #{s}" for s in stems}))
+    tagged = usable[1]
+    store.write_state("tags", {tagged: {"label": f"{raw} tag", "tags": [_tag(BLUES, "계열")]}})
+    names = ranking.display_names(store, list(by_id.values()))
+    assert [names[pid] for pid in (review[0], usable[0], tagged)] == [
+        *(f"{raw} / {raw} #{p.path.stem}" for p in picks),
+        f"{raw} tag",
+    ]
+    # 톤 제목은 그 폴더의 캡처 모두에 붙는다
+    hostile = [pid for pid in by_id if raw in names[pid]]
+    root = pipeline.library_dir(store)
+
+    def file_of(pid):
+        return by_id[pid].path.relative_to(root).as_posix()
+
+    def players(ids):
+        return [
+            (tag, attr, value)
+            for pid in ids
+            for tag, attr, value in [
+                ("button", "data-name", names[pid]),
+                ("button", "aria-label", f"재생: {names[pid]}"),
+            ]
+        ]
+
+    on_review = [pid for pid in review if pid in hostile]
+    on_usable = [pid for pid in usable if pid in hostile]
+    want = {
+        "/": (
+            hostile,
+            [("tr", "data-name", f"{names[pid]} {file_of(pid)}".lower()) for pid in hostile],
+        ),
+        "/gate0": (on_review, players(on_review)),
+        ALL_TAB: (on_usable, players(on_usable)),
+        # 서열 표 줄과 후보 줄에 한 번씩
+        BLUES_TAB: ([tagged, tagged], players([tagged])),
+    }
+    for url, (texts, attrs) in want.items():
+        page = _Parsed(_get(base + url)[2].decode())
+        assert (
+            Counter(t for t in page.texts if raw in t),
+            Counter(a for a in page.attrs if a[2] and raw.lower() in a[2].lower()),
+        ) == (Counter(names[pid] for pid in texts), Counter(attrs)), url
 
 
 def _gate0(base, query=""):
