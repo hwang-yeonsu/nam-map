@@ -337,6 +337,31 @@ def _names(tone_dir: Path) -> tuple[str | None, dict[str, str]]:
     return title, _read_names(tone_dir / "models.json", _MODEL_NAMES.validate_json) or {}
 
 
+def display_names(store: Store, profiles: Sequence[pipeline.Profile]) -> dict[str, str]:
+    """캡처마다 사람에게 보일 이름 — 화면과 CLI가 같은 이름을 쓴다.
+
+    태그의 이름(에이전트가 톤·모델 이름을 확인해 단 것)이 먼저다. 태그가 없으면 '톤 제목 / 캡처
+    이름'이고, 캡처 이름은 models.json → `.nam` metadata의 name → 파일 이름 순으로 찾는다. 톤
+    제목이 없으면 캡처 이름만. `.nam`의 gear_make·gear_model은 캡처와 맞지 않는 일이 많아 쓰지
+    않는다.
+    """
+    tags = load_tags(store)
+    named = {d: _names(d) for d in {p.path.parent for p in profiles}}
+
+    def clean(s: object) -> str:
+        return " ".join(str(s).split())
+
+    out = {}
+    for p in profiles:
+        if p.profile_id in tags:
+            out[p.profile_id] = tags[p.profile_id].label
+            continue
+        title, names = named[p.path.parent]
+        model = clean(names.get(p.path.stem) or p.metadata.get("name") or "") or p.path.stem
+        out[p.profile_id] = f"{clean(title)} / {model}" if title and clean(title) else model
+    return out
+
+
 def captures(
     store: Store, defects: Mapping[str, Sequence[str]], untagged: bool = False
 ) -> list[dict]:

@@ -110,7 +110,9 @@ def cmd_features(a, store: Store) -> None:
 
 
 def cmd_capture(a, store: Store) -> None:
-    _print(pipeline.capture_info(store, a.profile_id))
+    info = pipeline.capture_info(store, a.profile_id)  # 넘길 수 없는 캡처는 여기서 거절된다
+    p = next(p for p in pipeline.list_profiles(store) if p.profile_id == a.profile_id)
+    _print({"name": ranking.display_names(store, [p])[a.profile_id], **info})
 
 
 def cmd_upload(a, store: Store) -> None:
