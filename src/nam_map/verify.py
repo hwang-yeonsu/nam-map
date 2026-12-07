@@ -176,7 +176,8 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
     if not saved_path.exists():
         return None
     saved = json.loads(saved_path.read_text(encoding="utf-8"))
-    cal = pipeline.qtech_calibration(store)
+    profiles = pipeline.list_profiles(store)
+    cal = pipeline.qtech_calibration(store, profiles)
     results = Store(root=Path(out_dir))
     hits: dict[str, list[bool]] = {k: [] for k in ("alias", "ring", "gate")}
     line: dict[str, list[bool]] = {v.name: [] for v in defects.VARIANTS}
@@ -191,7 +192,6 @@ def defect_rates(store: Store, out_dir: Path) -> dict | None:
             hits[kind].append(qtech.score(r["variants"][name], cal).log_q < q0)
             line[name].append(LINE_METRIC[kind] in qtech.defects(r["variants"][name]))
     flat = [h for hs in hits.values() for h in hs]
-    profiles = pipeline.list_profiles(store)
 
     def rate(h: list[bool]) -> float:
         return sum(h) / len(h) if h else float("nan")

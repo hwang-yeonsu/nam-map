@@ -427,18 +427,35 @@ def test_qtech_scores_recompute_and_only_gate0_pass(tmp_path):
     assert s2[first]["1.0"].q < s1[first]["1.0"].q
 
 
-def test_qtech_scores_reject_stale_calibration_after_gate0_change(tmp_path):
+def _calibration_files(store):
+    return {n: store.read_calibration(n) for n in ("qtech", "qtech_meta")}
+
+
+def test_qtech_scores_recalibrate_after_a_gate0_threshold_change(tmp_path):
     store, _ = build_library(tmp_path)
     write_gate0_thresholds(store)
     pipeline.calibrate_qtech(store)
     write_gate0_thresholds(store, theta_slope=-25.0)
-    with pytest.raises(
-        ValueError, match="캐비넷 확인 임계값이 바뀌었다 — `nam-map qtech calibrate`"
-    ):
+    new_fp = pipeline.thresholds_fingerprint(pipeline.gate0_thresholds(store))
+    pipeline.qtech_scores(store, pipeline.list_profiles(store))  # 예외 없이 다시 조정한다
+    got = _calibration_files(store)
+    assert got["qtech_meta"]["gate0_fingerprint"] == new_fp
+    pipeline.calibrate_qtech(store)  # 같은 데이터로 손수 다시 조정한 것과 같다
+    assert got == _calibration_files(store)
+
+
+def test_qtech_scores_refuse_a_threshold_change_they_cannot_recalibrate_for(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
+    pipeline.calibrate_qtech(store)
+    write_gate0_thresholds(store, theta_slope=-25.0)
+    amp = next(e for e in entries if e.spec.gear_type == "amp")
+    (store.results_dir / f"{amp.profile_id}.json").unlink()  # 측정 안 된 캡처: 다시 조정할 수 없다
+    with pytest.raises(ValueError, match="캐비넷 확인 임계값이 바뀌었다"):
         pipeline.qtech_scores(store, pipeline.list_profiles(store))
 
 
-def test_qtech_staleness_follows_the_calibration_population(tmp_path):
+def test_qtech_scores_recalibrate_once_the_calibration_population_moved(tmp_path):
     store, entries = build_library(tmp_path)
     write_gate0_thresholds(store)
     names, ir = by_name(entries), "c" * 64
@@ -448,16 +465,33 @@ def test_qtech_staleness_follows_the_calibration_population(tmp_path):
 
     assert stale() is False  # 조정 전: 낡을 조정이 없다
     pipeline.calibrate_qtech(store)
+    before = store.read_calibration("qtech_meta")["calibration_profiles"]
     assert stale() is False
     pipeline.decide_gate0(store, names["score-cab-like"].profile_id, "pass", ir)  # 채점용 절반
     assert stale() is False
     pipeline.decide_gate0(store, names["cal-near"].profile_id, "pass", ir)  # 조정용 절반에 하나 더
     assert stale() is True
-    # 낡아도 예외 없이 옛 조정으로 점수를 낸다 — 방금 pass가 된 캡처도 받는다
+    # 점수를 낼 때 지금 모집단으로 다시 조정한다 — 방금 pass가 된 캡처도 조정에 든다
     scores = pipeline.qtech_scores(store, pipeline.list_profiles(store))
     assert names["cal-near"].profile_id in scores
+    assert (stale(), store.read_calibration("qtech_meta")["calibration_profiles"]) == (
+        False,
+        before + 1,
+    )
+
+
+def test_qtech_scores_keep_the_old_calibration_while_a_capture_is_unmeasured(tmp_path):
+    store, entries = build_library(tmp_path)
+    write_gate0_thresholds(store)
     pipeline.calibrate_qtech(store)
-    assert stale() is False
+    saved = _calibration_files(store)
+    cal = [e for e in entries if e.spec.gear_type == "amp" and e.side == 0]
+    passing = next(e for e in cal if e.spec.slope not in (CAB_SLOPE, NEAR_SLOPE))
+    (store.results_dir / f"{passing.profile_id}.json").unlink()  # 아직 안 잰 캡처
+    profiles = pipeline.list_profiles(store)
+    scores = pipeline.qtech_scores(store, profiles)  # 다시 조정할 수 없다 — 옛 조정으로 낸다
+    assert (passing.profile_id in scores, _calibration_files(store)) == (False, saved)
+    assert pipeline.qtech_stale(store, profiles) is True
 
 
 def test_qtech_staleness_counts_an_unmeasured_capture_out_and_survives_a_too_small_split(tmp_path):

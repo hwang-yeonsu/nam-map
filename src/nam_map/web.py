@@ -20,8 +20,10 @@
 import hashlib
 import html
 import math
+import time
 import traceback
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from contextlib import suppress
 from http import HTTPStatus
@@ -50,6 +52,7 @@ REF_DIR = "gate0_reference"
 REF_LABELS = {"amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
 REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
 LISTEN_MV = 1.0  # 화면의 재생과 피크 표시가 같은 서브모델을 본다
+PRERENDER_IDLE = "소리 미리 만들기: 새로 0개, 실패 0개"
 IR_NOTE = (
     '<p class="note">이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다.</p>'
     '<p class="note">‘작게 들림’은 한 번 재생한 소리에만 붙는다(새로고침하면 보인다).</p>'
@@ -413,6 +416,67 @@ def _refs(store: Store) -> tuple[dict[str, list[Path]], Path | None]:
     files = {k: sorted(p for p in (base / k).glob("*.nam") if p.is_file()) for k in REF_LABELS}
     irs = sorted(p for p in (base / "cab_ir").glob("*.wav") if p.is_file())
     return files, irs[0] if irs else None
+
+
+def prerender(store: Store, log: Callable[[str], None] = print) -> int:
+    """화면의 모든 재생기 소리를 클립마다 미리 만든다(이미 있으면 건너뛴다). 새로 만든 수를 낸다.
+
+    재생기가 있는 것: 캐비넷 확인이 pass·확인 필요인 라이브러리 캡처와 기준 예시(합성 포함).
+    재생 주소와 같은 `render.render`를 부르므로 캐시 키가 같고, 재생 기록은 남기지 않는다.
+    한 소리가 실패해도 계속하고, 같은 사유는 한 줄로 모아 끝에 적는다.
+    """
+    try:
+        clips = list(render.di_clips(store))
+        if not clips or render.render_inputs(store, clips[0]) is None:
+            log("소리 미리 만들기: 기준 IR·클립 없음")
+            return 0
+        profiles = pipeline.list_profiles(store)
+        judg = pipeline.gate0_judgments(store, profiles)
+    except (ValueError, OSError) as e:  # 설정 파일이 바뀜·Gate 0 조정 없음: 다음 번에 다시 본다
+        log(f"소리 미리 만들기: 시작 못 함 — {e}")
+        return 0
+    playable = [
+        p
+        for p in profiles
+        if p.profile_id in judg and judg[p.profile_id].verdict in ("pass", "needs_review")
+    ]
+    jobs: list[tuple[Path, str, Path | None]] = [(p.path, p.profile_id, None) for p in playable]
+    made, failed = 0, Counter[str]()
+    refs, cab_ir = _refs(store)
+    cab_sha = None if cab_ir is None else hashlib.sha256(cab_ir.read_bytes()).hexdigest()
+    for kind, paths in refs.items():
+        for path in paths:
+            try:
+                pid = read_nam(path, path.parent).profile_id
+            except (ValueError, OSError) as e:  # 읽지 못한 예시는 화면도 '예시 없음'이다
+                failed[str(e)] += 1
+                continue
+            jobs.append((path, pid, None))
+            if kind == "amp" and cab_ir is not None:
+                jobs.append((path, pid, cab_ir))
+    last = time.monotonic()
+    for clip in clips:
+        try:
+            di_sha, ir_sha = cast(tuple[str, str], render.render_inputs(store, clip))
+        except (ValueError, OSError) as e:
+            failed[f"{clip}: {e}"] += 1
+            continue
+        for path, pid, extra in jobs:
+            extra_sha = None if extra is None else cab_sha
+            if render.cached(store, pid, LISTEN_MV, di_sha, ir_sha, extra_sha) is not None:
+                continue
+            try:
+                render.render(path, LISTEN_MV, store, profile_id=pid, clip=clip, extra_ir=extra)
+                made += 1
+            except Exception as e:  # 한 소리의 실패가 나머지를 막지 않게 사유만 모은다
+                failed[str(e)] += 1
+            if time.monotonic() - last >= 60:  # 오래 걸리는 첫 실행의 진행 표시
+                log(f"소리 미리 만들기: {clip} · 새로 {made}개, 실패 {sum(failed.values())}개")
+                last = time.monotonic()
+    for reason, n in failed.items():
+        log(f"소리 미리 만들기 실패 {n}개: {reason}")
+    log(f"소리 미리 만들기: 새로 {made}개, 실패 {sum(failed.values())}개")  # 0·0 = PRERENDER_IDLE
+    return made
 
 
 def _ref_player(label: str, kind: str, index: int, cab: int, clip: str | None, note: str) -> str:

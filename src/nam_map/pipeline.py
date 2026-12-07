@@ -416,15 +416,15 @@ def calibrate_qtech(store: Store) -> qtech.Calibration:
     return cal
 
 
-QTECH_STALE = "기술 품질 조정이 낡았다 — 조정 뒤 캡처 구성이 바뀜"
+QTECH_STALE = "기술 품질 조정을 지금 캡처 구성으로 다시 하지 못했다(측정 안 된 캡처 등) — 옛 기준"
 
 
 def qtech_stale(store: Store, profiles: Sequence[Profile]) -> bool:
     """Q_tech 조정 뒤 그 모집단(조정용 앰프 전용 중 Gate 0 pass)이 바뀌었는가.
 
-    Gate 0 결정 하나로도 바뀐다. 예외 대신 화면·리포트가 한 줄로 알린다 — Q_tech는 서열에 쓰지
-    않는 참고값이다. 측정 안 된 캡처는 모집단 밖으로 센다. 조정이 없으면 낡을 것도 없다.
-    지금 모집단을 만들 수 없으면 낡았다고 본다.
+    Gate 0 결정 하나로도 바뀐다. 점수를 낼 때(`qtech_calibration`) 다시 조정하므로, 그 뒤에도
+    참이면 다시 조정할 수 없는 상태다 — 화면·리포트가 한 줄로 알린다. 측정 안 된 캡처는 모집단
+    밖으로 센다. 조정이 없으면 낡을 것도 없다. 지금 모집단을 만들 수 없으면 낡았다고 본다.
     """
     meta = store.read_calibration("qtech_meta")
     if meta is None:
@@ -438,15 +438,23 @@ def qtech_stale(store: Store, profiles: Sequence[Profile]) -> bool:
     return meta["input_fingerprint"] != gate0.fingerprint(ids)
 
 
-def qtech_calibration(store: Store) -> qtech.Calibration:
-    """현재 Q_tech 조정. Gate 0를 다시 조정한 뒤라면 모집단이 달라졌으므로 에러."""
+def qtech_calibration(store: Store, profiles: Sequence[Profile]) -> qtech.Calibration:
+    """현재 Q_tech 조정. 조정 뒤 모집단이나 Gate 0 임계값이 바뀌었으면 지금 데이터로 다시 조정한다
+    (결정적 계산이라 옛 값을 둘 까닭이 없다). 다시 조정할 수 없으면(측정 안 된 캡처 등) 모집단만
+    바뀐 때는 옛 조정을 쓰고(`qtech_stale`가 알린다), 임계값이 바뀐 때는 에러다."""
     meta = store.read_calibration("qtech_meta")
     if meta is None:
         raise ValueError("기술 품질 조정 없음 — `nam-map qtech calibrate`를 먼저 실행해야 한다")
-    if meta["gate0_fingerprint"] != thresholds_fingerprint(gate0_thresholds(store)):
-        raise ValueError(
-            "캐비넷 확인 임계값이 바뀌었다 — `nam-map qtech calibrate`를 다시 실행해야 한다"
-        )
+    moved = meta["gate0_fingerprint"] != thresholds_fingerprint(gate0_thresholds(store))
+    if moved or qtech_stale(store, profiles):
+        try:
+            return calibrate_qtech(store)
+        except ValueError:
+            if moved:
+                raise ValueError(
+                    "캐비넷 확인 임계값이 바뀌었다 — 측정 안 된 캡처가 있어 기술 품질을 다시 "
+                    "조정할 수 없다(`nam-map evaluate` 뒤 `nam-map qtech calibrate`)"
+                ) from None
     return qtech.load_calibration(store.calibration_dir / "qtech.json")
 
 
@@ -454,7 +462,7 @@ def qtech_scores(
     store: Store, profiles: Sequence[Profile]
 ) -> dict[str, dict[str, qtech.QtechScore]]:
     """Gate 0 pass 프로파일만, 서브모델별 Q_tech(순위는 RANK_MV 기준)."""
-    cal = qtech_calibration(store)
+    cal = qtech_calibration(store, profiles)
     j = gate0_judgments(store, profiles)
     out = {}
     for pid, d in j.items():

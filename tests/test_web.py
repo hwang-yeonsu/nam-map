@@ -233,13 +233,16 @@ def _qtech_stale_notes(base):
     return [(status, body.decode().count(pipeline.QTECH_STALE)) for status, _, body in got]
 
 
-def test_qtech_pages_say_so_after_a_gate0_decision_moved_the_calibration_set(app):
+def test_qtech_pages_recalibrate_after_a_gate0_decision_moved_the_calibration_set(app):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
     assert _qtech_stale_notes(base) == [(200, 0), (200, 0)]
+    before = store.read_calibration("qtech_meta")["calibration_profiles"]
     pid = by_name(entries)["cal-near"].profile_id  # 조정용 절반의 확인 필요 캡처
     assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
-    assert _qtech_stale_notes(base) == [(200, 1), (200, 1)]
+    # 화면을 여는 것이 지금 구성으로 다시 조정한다 — 낡았다는 줄 대신 새 조정이 남는다
+    assert _qtech_stale_notes(base) == [(200, 0), (200, 0)]
+    assert store.read_calibration("qtech_meta")["calibration_profiles"] == before + 1
 
 
 def test_qtech_pages_stay_up_while_a_calibration_capture_is_not_measured(app):
@@ -2098,6 +2101,60 @@ def test_the_peak_mark_follows_the_chosen_clip(app, monkeypatch):
         for q in ("&di=riff", "")
     ]
     assert marks == [[f"{db:.1f}"], []]  # 기본 클립 페이지에는 그 클립의 렌더가 없다
+
+
+def _playable(store):
+    """화면에 재생기가 있는 라이브러리 캡처: 포함된 것 중 캐비넷 확인 pass·확인 필요."""
+    profiles = pipeline.list_profiles(store)
+    judg = pipeline.gate0_judgments(store, profiles)
+    keep = ("pass", "needs_review")
+    return [p for p in profiles if p.profile_id in judg and judg[p.profile_id].verdict in keep]
+
+
+def test_prerender_makes_every_player_sound_for_every_clip_once(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    paths = _write_refs(store)
+    monkeypatch.setattr(runner, "run", _sparse)  # 피크가 넘쳐 '작게 들림'이 붙는 소리
+    log = []
+    playable = _playable(store)
+    n_refs = 2 * len(REF_META["amp"]) + len(REF_META["amp_cab"])  # 앰프 전용은 합성도 있다
+    clips = list(render.di_clips(store))
+    assert web.prerender(store, log.append) == (len(playable) + n_refs) * len(clips)
+    for clip in clips:
+        di_sha, ir_sha = render.render_inputs(store, clip)
+        assert [True] * len(playable) == [
+            render.cached(store, p.profile_id, 1.0, di_sha, ir_sha) is not None for p in playable
+        ]
+        amp = read_nam(paths["amp", "a_plexi.nam"], paths["amp", "a_plexi.nam"].parent)
+        cab = _sha(paths["cab_ir", "a_cab.wav"])
+        assert render.cached(store, amp.profile_id, 1.0, di_sha, ir_sha, cab) is not None
+    # 이미 있는 소리는 다시 만들지 않고, 재생 기록을 남기지 않는다
+    assert (web.prerender(store, log.append), store.read_state("listening")) == (0, None)
+    assert log[-1] == "소리 미리 만들기: 새로 0개, 실패 0개"
+    # 미리 만든 뒤에는 한 번도 재생하지 않은 캡처에도 '작게 들림'이 붙는다
+    html = _get(base + "/gate0")[2].decode()
+    assert len(re.findall(PEAK_NOTE, html)) == len(_review_ids(store)) + n_refs
+
+
+def test_prerender_skips_a_broken_clip_and_keeps_going(app, monkeypatch):
+    store, _, _, tmp_path = app
+    _configure_audio(store, tmp_path)
+    (store.root / "di").mkdir()
+    (store.root / "di" / "junk.wav").write_bytes(b"not audio")
+    monkeypatch.setattr(runner, "run", lambda model, x: x)
+    log = []
+    n = len(_playable(store))
+    assert web.prerender(store, log.append) == n  # 기본 클립은 다 만든다
+    assert log[-1] == f"소리 미리 만들기: 새로 {n}개, 실패 {n}개"
+    assert len([line for line in log if "junk.wav" in line]) == 1  # 같은 사유는 한 줄로 모은다
+
+
+def test_prerender_without_a_reference_ir_does_nothing(app):
+    store, *_ = app
+    log = []
+    assert (web.prerender(store, log.append), log) == (0, ["소리 미리 만들기: 기준 IR·클립 없음"])
 
 
 @pytest.mark.parametrize("change", ["ir-rewritten", "di-deleted"])
