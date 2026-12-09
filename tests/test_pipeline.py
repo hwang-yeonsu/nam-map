@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+from dataclasses import replace
+from functools import partial
 
 import numpy as np
 import pytest
@@ -18,8 +20,9 @@ from pipeline_fixtures import (
     write_gate0_thresholds,
 )
 
-from nam_map import gate0, pipeline, qtech
+from nam_map import gate0, measure, pipeline, qtech, runner
 from nam_map.models import Admission, AdmissionStatus
+from nam_map.nam_file import read_nam
 from nam_map.store import REFERENCE_IRS, irs_sha256
 
 
@@ -625,3 +628,36 @@ def test_a_broken_link_in_the_library_is_a_failed_file_not_a_crash(tmp_path):
     assert len(profiles) == len(entries) + 1  # 다른 캡처는 그대로 읽힌다
     adm = profiles[link].admission
     assert (adm.status, adm.reason.split(":")[0]) == (AdmissionStatus.FAILED, "읽기 실패")
+
+
+# ---- 입력 기준 맞춤 ----
+
+
+def _nam_file(root, **metadata):
+    data = a2_dict(metadata={"gear_type": "amp", **metadata})
+    return read_nam(write_nam(root, data, "t1", "a.nam"), root)
+
+
+def test_measure_file_matches_only_the_features_to_the_reference_input_level(tmp_path):
+    irs = gate0.synth_cab_responses(1)
+    level = 18.0
+    plain, _ = pipeline.measure_file(irs, _nam_file(tmp_path / "plain"))
+    nf = _nam_file(tmp_path / "level", input_level_dbu=level)
+    got, _ = pipeline.measure_file(irs, nf)
+    delta = measure.INPUT_REF_DBU - level
+    assert (plain["input_delta_db"], got["input_delta_db"]) == (None, delta)
+    assert [pipeline.mv_key(mv) for mv, _ in nf.submodels] == sorted(got["submodels"])
+    for mv, model in nf.submodels:
+        key = pipeline.mv_key(mv)
+        run = partial(runner.run, runner.load_submodel(model))
+        rest = {k: v for k, v in plain["submodels"][key].items() if k != "features"}
+        want = {**rest, "features": measure.matched_features(run, irs, delta)}
+        assert got["submodels"][key] == want
+        assert want["features"] != plain["submodels"][key]["features"]
+
+
+@pytest.mark.parametrize("bad", ["12", float("nan"), float("inf"), True, [12.0]])
+def test_measure_file_rejects_an_input_level_that_is_not_a_finite_number(tmp_path, bad):
+    nf = replace(_nam_file(tmp_path), metadata={"gear_type": "amp", "input_level_dbu": bad})
+    with pytest.raises(ValueError, match="input_level_dbu"):
+        pipeline.measure_file(gate0.synth_cab_responses(1), nf)

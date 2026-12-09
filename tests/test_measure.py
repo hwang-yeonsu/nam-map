@@ -7,7 +7,7 @@ import pytest
 from scipy.signal import butter, sosfilt
 
 from nam_map import defects as df
-from nam_map import features, gate0, measure, qtech
+from nam_map import dsp, features, gate0, measure, qtech
 from nam_map import stimuli as st
 
 FS = st.FS
@@ -222,3 +222,31 @@ def test_neutralizing_target_metric_drops_regression_below_95(
     rates = _regression_rates(library_measurements, library_variants, NEUTRALIZE[kind])
     assert rates[kind] < 0.95
     assert math.isfinite(rates[kind])
+
+
+# ---- 입력 기준 맞춤 ----
+
+
+@pytest.mark.parametrize("delta_db", [-10.9, 5.5])
+def test_matched_features_are_those_of_a_model_with_the_input_gain_built_in(delta_db):
+    run = LIBRARY["tanh1.5"]
+    g = np.float32(10 ** (delta_db / 20))
+    boosted = measure.run_stimuli(lambda x: run(x * g))
+    want = features.extract(boosted, dsp.loudness_gain_db(boosted["s3"], IRS))
+    assert measure.matched_features(run, IRS, delta_db) == want
+
+
+def test_matched_features_without_a_shift_are_the_plain_features(library_measurements):
+    got = measure.matched_features(LIBRARY["tanh1.5"], IRS, 0.0)
+    assert got == library_measurements["tanh1.5"]["features"]
+
+
+def test_matched_features_run_only_the_feature_stimuli():
+    lengths = []
+
+    def run(x):
+        lengths.append(len(x))
+        return np.tanh(x).astype(np.float32)
+
+    measure.matched_features(run, IRS, 3.0)
+    assert sorted(lengths) == sorted(len(STIMS[k].signal) for k in features.FEATURE_STIMULI)

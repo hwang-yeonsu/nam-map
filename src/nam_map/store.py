@@ -18,7 +18,7 @@ from nam_map import stimuli as st
 
 # 측정 코드가 바뀌면 올린다(tests/test_store.py가 측정 출력을 고정값으로 묶어 둔다).
 # 자극·기준 IR은 내용 지문으로 따로 비교한다. 결과를 만든 입력 하나라도 지금과 다르면 다시 측정한다.
-ENGINE_VERSION = "1"
+ENGINE_VERSION = "2"  # 2: 입력 기준이 적힌 캡처의 소리 특징을 12 dBu에 맞춰 잰다
 # 기준 IR 지문: evaluate가 측정 전에 config에 적고, 결과 메타에 같은 이름으로 남는다
 REFERENCE_IRS = "reference_irs_sha256"
 _INPUT_NAMES = {"engine_version": "엔진 버전", "stimuli_sha256": "자극", REFERENCE_IRS: "기준 IR"}
