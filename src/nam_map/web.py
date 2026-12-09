@@ -1134,11 +1134,14 @@ def _ridgeline(r: ranking.Ridges, axis_name: str) -> str:
         )
     axis_y = _RIDGE_TOP + len(rows) * _RIDGE_RH + 18
     marks = np.linspace(lo, hi, 5) if hi > lo else np.array([lo])
+    # 오른쪽 끝 숫자는 끝을 맞춘다 — 가운데 맞춤이면 긴 숫자가 그림 밖으로 나가 잘린다
+    last = len(marks) - 1 if len(marks) > 1 else -1
     axis = "".join(
         f'<rect class="grid" x="{x(float(m)) - 0.3:.1f}" y="{_RIDGE_TOP}" width="0.6" '
         f'height="{axis_y - 10 - _RIDGE_TOP}"/>'
-        f'<text x="{x(float(m))}" y="{axis_y}" text-anchor="middle">{m:.1f}</text>'
-        for m in marks
+        f'<text x="{x(float(m))}" y="{axis_y}" '
+        f'text-anchor="{"end" if i == last else "middle"}">{m:.1f}</text>'
+        for i, m in enumerate(marks)
     )
     title = (
         f'<text class="axis-title" x="{(_RIDGE_X0 + _RIDGE_X1) / 2}" y="{axis_y + 16}" '

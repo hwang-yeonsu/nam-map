@@ -473,6 +473,21 @@ def test_ridgeline_survives_a_subnormal_bandwidth():
     assert re.findall(r'<g class="(ridge[^"]*)">', svg) == ["ridge ridge-all", "ridge"]
 
 
+def test_ridgeline_axis_numbers_stay_inside_the_picture():
+    hi = 100.0  # 가장 넓은 숫자가 오른쪽 끝에 온다
+    svg = web._ridgeline(ranking.Ridges(everyone=[-4.2, hi], rows={}, untagged=[]), "x")
+    (width,) = map(float, re.findall(r'viewBox="0 0 ([\d.]+) ', svg))
+    (size,) = map(float, re.findall(r"\.ridges text\{[^}]*font-size:([\d.]+)px", web._STYLE))
+    marks = re.findall(r'<text x="([\d.]+)" y="[\d.]+" text-anchor="(\w+)">(-?[\d.]+)</text>', svg)
+    assert [t for *_, t in marks] == [f"{m:.1f}" for m in np.linspace(-4.2, hi, 5)]
+    # 숫자 폭은 한 글자 0.6em으로 어림한다. 숫자마다 양 끝이 그림 안에 든다
+    share = {"start": 0.0, "middle": 0.5, "end": 1.0}
+    for x, anchor, text in marks:
+        w = 0.6 * size * len(text)
+        left = float(x) - share[anchor] * w
+        assert (left >= 0, left + w <= width) == (True, True), (x, anchor, text)
+
+
 @pytest.mark.parametrize(
     ("name", "shown"),
     [
