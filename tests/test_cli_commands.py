@@ -232,7 +232,7 @@ def test_capture_prints_what_a_preset_needs(lib, capsys):
     pid = _usable(store)[0]
     e = next(e for e in entries if e.profile_id == pid)
     scalars, arrays = store.load_result(pid)
-    gains = {"0.5": -25.43, "1.0": -2.06}  # 서브모델마다 다르게 — 키가 섞이면 드러난다
+    gains = {"0.5": -25.43, "1.0": -2.06}  # 서브모델마다 다르게 — 이득을 쓰면 드러난다
     for mv, g in gains.items():
         scalars["submodels"][mv]["loudness_gain_db"] = g
     store.save_result(pid, scalars, arrays)
@@ -248,12 +248,9 @@ def test_capture_prints_what_a_preset_needs(lib, capsys):
         "name": "Twin Pack / Twin Vibrato 4",
         "file": e.path.relative_to(pipeline.library_dir(store)).as_posix(),
         "gear": {k: meta.get(k) for k in ("gear_type", "gear_make", "gear_model", "tone_type")},
-        "output_trim_db": {
-            mv: round(g - pipeline.OUTPUT_REF_GAIN_DB, 1) for mv, g in gains.items()
-        },
+        # 크기 맞춤은 프리셋 쪽 몫이다(2026-12-10 사용자): 라우드니스와 상관없이 블록 기본값 0 dB
+        "output_trim_db": dict.fromkeys(gains, 0.0),
     }
-    # 더 큰 소리(맞추는 이득이 더 낮은 쪽)가 더 낮은 Output을 받는다
-    assert got["output_trim_db"]["0.5"] < got["output_trim_db"]["1.0"]
 
 
 @pytest.mark.parametrize(
