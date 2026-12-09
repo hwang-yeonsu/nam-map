@@ -231,7 +231,10 @@ def render(
     models = dict(nf.submodels)
     if max_value not in models:
         raise ValueError(f"max_value={max_value} 서브모델 없음 (있는 값: {sorted(models)})")
-    gain_db = measure.input_delta_db(nf.metadata) or 0.0  # 입력 기준이 없으면 DI 그대로
+    try:
+        gain_db = measure.input_delta_db(nf.metadata) or 0.0  # 입력 기준이 없으면 DI 그대로
+    except ValueError as e:
+        raise ValueError(f"렌더 불가({profile_path}): {e}") from e
 
     di, di_sr = _read_mono(di_path, "DI")
     if di_sr != SAMPLE_RATE:  # `set-di`를 거치지 않은 클립도 있다 — 리샘플하지 않고 거부

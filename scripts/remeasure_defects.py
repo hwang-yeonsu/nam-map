@@ -25,7 +25,7 @@ def remeasure(
         raise ValueError(
             f"고정 세트 캡처가 라이브러리에 없다(되돌려 놓거나 사용자에게 묻는다): {missing}"
         )
-    return runner.evaluate_batch(
+    records = runner.evaluate_batch(
         [by_id[pid] for pid in ids],
         pipeline.library_dir(store),
         Store(root=out),
@@ -33,6 +33,12 @@ def remeasure(
         store.read_state("labels") or {},
         workers,
     )
+    excluded = AdmissionStatus.EXCLUDED
+    if left := [r.file.profile_id for r in records if r.admission.status is excluded]:
+        raise ValueError(
+            f"고정 세트 캡처가 측정 대상에서 빠졌다(라벨 등 — 사용자에게 묻는다): {left}"
+        )
+    return records
 
 
 def main() -> None:

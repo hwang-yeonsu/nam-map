@@ -76,10 +76,11 @@ def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
         "palm_low": "dyn_60-250Hz_palm_decay_log10tau",
         "palm_upmid": "dyn_1000-4000Hz_palm_decay_log10tau",
         "palm_high": "dyn_4000-12000Hz_palm_decay_log10tau",
-        "touch_chord": "touch_chord_centroid_shift",
     }
     for i, name in enumerate(direct.values()):
         v[IX[name]] = -1.5 + 0.25 * i
+    # 1 dB 세게 칠 때 소리 중심이 한 옥타브 내려가면(−1 oct/dB) 주파수가 절반: −50 %/dB
+    v[IX["touch_chord_centroid_shift"]] = -1.0
     v[LIN] = 3.0  # 평탄한 응답: 음량이 어떻든 모양은 0이다
     d = ranking.descriptors(v)
     n = len(features.HARM_ORDERS)
@@ -90,6 +91,7 @@ def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
     # 모든 배음이 같은 크기면 짝·홀 차이는 개수 차이뿐이다
     assert (d["even_odd-20"], d["even_odd-10"]) == pytest.approx((10 * np.log10(even / odd),) * 2)
     assert {k: d[k] for k in direct} == {k: float(v[IX[n]]) for k, n in direct.items()}
+    assert d["touch_chord"] == pytest.approx(-50.0)
     assert {k: d[k] for k in BANDS} == pytest.approx(dict.fromkeys(BANDS, 0.0))
     # 둘 이상을 섞던 서명 항목이 기술값 하나가 된다
     assert d["thd_max"] == max(d[f"thd{lv}"] for lv in levels)
@@ -97,7 +99,7 @@ def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
     assert d["even_odd_avg"] == pytest.approx((d["even_odd-20"] + d["even_odd-10"]) / 2)
     harm = [f"thd{lv}" for lv in levels] + ["thd_max", "drive_slope"]
     eo = ["even_odd-20", "even_odd-10", "even_odd_avg"]
-    assert sorted(ranking.DESCRIPTORS) == sorted([*harm, *eo, *direct, *BANDS])
+    assert sorted(ranking.DESCRIPTORS) == sorted([*harm, *eo, *direct, "touch_chord", *BANDS])
 
 
 @pytest.mark.parametrize("band", sorted(BANDS))
