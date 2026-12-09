@@ -123,6 +123,32 @@ def test_the_skill_names_the_tone3000_client_id_variable():
     assert f"`{cli.T3K_CLIENT_ENV}`" in _command_section()
 
 
+RUNBOOK = ROOT / "docs" / "runbook.md"
+
+
+def _versions() -> list[str]:
+    """캐시를 무효로 만드는 버전 상수(`모듈.이름_VERSION`)."""
+    return sorted(
+        f"{module}.{name}"
+        for module, text in _sources().items()
+        for name in re.findall(r"^([A-Z_]+_VERSION)\s*[:=]", text, re.M)
+    )
+
+
+def test_version_constants_are_found():
+    assert {"store.ENGINE_VERSION", "render.RENDER_VERSION"} <= set(_versions())
+
+
+@pytest.mark.parametrize("version", _versions())
+def test_the_runbook_says_what_to_do_when_a_version_goes_up(version):
+    assert f"`{version}`" in RUNBOOK.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("doc", [ROOT / "CLAUDE.md", SKILL])
+def test_the_agent_docs_point_to_the_runbook(doc):
+    assert "`docs/runbook.md`" in doc.read_text(encoding="utf-8")
+
+
 def _git(*args: str) -> subprocess.CompletedProcess:
     """저장소의 규칙만 본다 — 사용자 전역 ignore(~/.config/git/ignore)는 끈다."""
     cmd = ["git", "-C", str(ROOT), "-c", "core.excludesFile=/dev/null", *args]
