@@ -396,14 +396,15 @@ def test_a_capture_is_driven_as_hard_as_the_measurement_drives_it(
 
 @pytest.mark.parametrize("level", ["loud", True], ids=["text", "bool"])
 def test_an_unusable_input_level_is_an_error(store, ready, tmp_path, level):
-    with pytest.raises(ValueError, match="input_level_dbu"):
+    # prerender는 오류를 메시지로 묶어 로그에 남긴다 — 어느 파일인지 메시지에 있어야 한다
+    with pytest.raises(ValueError, match=r"leveled\.nam.*input_level_dbu"):
         render_profile(_leveled(tmp_path, level), 1.0, store)
     assert list((store.root / RENDER_DIR).glob("*.json")) == []
 
 
-# 렌더 계산(입력 맞춤·IR·라우드니스 맞춤·피크 축소)이 RENDER_VERSION을 올리지 않은 채 바뀌면
-# 옛 소리가 캐시로 남는다. torch 없는 러너로 만든 소리를 묶는다.
-# 값을 바꿀 때는 RENDER_VERSION도 올린다
+# 렌더 계산이 RENDER_VERSION을 올리지 않은 채 바뀌면 옛 소리가 캐시로 남는다. torch 없는 러너로
+# 만든 소리의 기본 경로(입력 맞춤·기준 IR·라우드니스 맞춤)를 묶는다 — 피크 축소·추가 IR 경로는
+# 이 값으로 묶이지 않는다. 값을 바꿀 때는 RENDER_VERSION도 올린다
 PINNED_RENDER = {
     2: {
         "loudness_lufs": -25.000000000000004,
