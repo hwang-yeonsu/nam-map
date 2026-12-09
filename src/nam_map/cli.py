@@ -220,11 +220,16 @@ def cmd_prerender(a, store: Store) -> None:
     web.prerender(store, _say)
 
 
+def _say_unless_idle(message: str) -> None:
+    if message != web.PRERENDER_IDLE:
+        _say(message)
+
+
 def _keep_rendered(store: Store) -> None:
     """서버가 도는 동안 새 캡처·클립의 재생 소리를 채운다(할 일이 없던 회차는 적지 않는다)."""
     while True:
         try:
-            web.prerender(store, lambda m: m == web.PRERENDER_IDLE or _say(m))
+            web.prerender(store, _say_unless_idle)
         except Exception:  # 다음 회차에 다시 본다 — 서버는 계속 뜬다
             traceback.print_exc()
         time.sleep(PRERENDER_EVERY)
