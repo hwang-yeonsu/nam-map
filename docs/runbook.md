@@ -23,7 +23,7 @@
 ## 2. 캡처
 
 ### 더했다(`t3k download` 또는 손으로)
-1. 수동: `evaluate local/t3k/neural-models-t3k --ir-dir <절대경로>/local/t3k/irs-t3k`. 끝나기 전에는 화면에 '측정 전'이고 `captures`·`tags import`·`recommend`가 멈춘다.
+1. 수동: `evaluate local/t3k/neural-models-t3k`(`--ir-dir` 기본값 `local/t3k/irs-t3k`가 측정 IR 폴더다). 끝나기 전에는 화면에 '측정 전'이고 `captures`·`tags import`·`recommend`가 멈춘다.
 2. 자동: 캐비넷 확인 판정(지금 기준). 수동(사람): 확인 필요 캡처를 `/gate0`에서 듣고 정한다.
 3. 자동: 기술 품질 기준이 다음 화면 요청에서 다시 맞춰진다.
 4. 자동: `serve`가 5분 안에 재생 소리를 만든다(서버가 없으면 `prerender`).
@@ -54,7 +54,7 @@
 6. 문서: 스킬 2-1절(측정값 뜻), `CLAUDE.md` '미검증 가정 1'(엔진 실측)이 맞는지 본다.
 
 ### 측정 IR(톤 82871 폴더)을 바꿨다
-1. 수동: 전체 `evaluate`. 늘 같은 `--ir-dir`을 준다 — 다른 폴더를 주면 모든 결과가 낡는다.
+1. 수동: 전체 `evaluate`(기본 `--ir-dir`로). 결과에 적히는 IR 지문은 그 폴더 톤 82871 파일의 내용이라, 내용이 다른 폴더를 주면 그 뒤 모든 결과가 다시 낡는다.
 2. 수동: `qtech calibrate`(라우드니스 이득이 IR로 정해진다). 사용자에게 `gate0 calibrate`가 필요하다고 알린다.
 3. 수동: `local/defects/results`를 백업 폴더로 옮기고 `scripts/remeasure_defects.py`(결함 쪽은 IR 변화를 감지하지 않는다, #47).
 
@@ -75,7 +75,7 @@
 
 ### 태그를 바꿨다
 1. 수동(사용자 동의): `state/tags.json` 백업 → `tags import <file> --merge`. 자동: 다음 요청부터 반영된다.
-2. 태그를 읽는 검정 도구(`local/tools/design_doc_fair_test.py`)는 결과가 바뀔 수 있다 — 서명 판단에 쓰고 있으면 다시 돌린다.
+2. 태그·앰프 이름을 읽는 로컬 검정 도구(`local/tools/`)는 결과가 바뀔 수 있다 — 서명 판단에 쓰고 있으면 다시 돌린다. `design_doc_fair_test.py`는 앰프 표(12-05 규칙)에 없는 2026-12-09 톤에서 멈춘다(KeyError). 고치려면 먼저 사용자와 정한다.
 
 ## 5. 재생
 
