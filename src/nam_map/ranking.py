@@ -127,7 +127,8 @@ def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
     out["palm_low"] = float(f[_IX["dyn_60-250Hz_palm_decay_log10tau"]])
     out["palm_upmid"] = float(f[_IX["dyn_1000-4000Hz_palm_decay_log10tau"]])
     out["palm_high"] = float(f[_IX["dyn_4000-12000Hz_palm_decay_log10tau"]])
-    out["touch_chord"] = float(f[_IX["touch_chord_centroid_shift"]])  # 세게 칠수록 밝아지는 정도
+    # 1 dB 세게 칠 때 소리 중심(스펙트럼 중심)이 바뀌는 %. 음수면 세게 칠수록 어두워진다
+    out["touch_chord"] = 100 * (2 ** float(f[_IX["touch_chord_centroid_shift"]]) - 1)
     lin = f[features.BLOCKS["lin"]]
     shape = lin - _band(lin, *_SHAPE_REF_HZ)
     return out | {name: _band(shape, lo, hi) for name, (lo, hi) in _BANDS_HZ.items()}

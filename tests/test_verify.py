@@ -237,6 +237,17 @@ def test_remeasuring_stops_when_a_fixed_capture_left_the_library(calibrated, tmp
     assert [p.name for p in out.iterdir()] == [verify.NORMAL_SET]  # 아무것도 재지 않았다
 
 
+def test_remeasuring_stops_when_a_fixed_capture_is_no_longer_measured(calibrated, tmp_path):
+    store, _ = calibrated
+    out = tmp_path / "defects"
+    verify.run_defects(store, "scoring", out, fake_defect_measure, workers=1)
+    fixed = json.loads((out / verify.NORMAL_SET).read_text(encoding="utf-8"))["profile_ids"]
+    # 라벨을 페달로 바꾸면 측정 대상에서 빠진다 — 고정 세트에 빈 곳이 생기니 조용히 넘기지 않는다
+    store.write_state("labels", {**(store.read_state("labels") or {}), fixed[0]: "pedal"})
+    with pytest.raises(ValueError, match=f"측정 대상에서 빠졌다.*{fixed[0]}"):
+        _remeasure_script().remeasure(store, out, fake_defect_measure, workers=1)
+
+
 def test_defect_rates_missing_results_counted(calibrated, tmp_path):
     store, _ = calibrated
     out = tmp_path / "defects"
