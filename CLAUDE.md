@@ -17,9 +17,10 @@
 - 에이전트가 실측할 수 없는 항목(사람 청취 — 골든 표시·Gate 0 확인 필요 청취, TONE3000 실계정 OAuth·검색·다운로드)은 리포트에 **"미검증(사용자 필요)"**으로 남기고 통과로 주장하지 않는다. (2026-12-01: 폐기된 청취 순위상관·블라인드 청취를 이 목록에서 뺐다.)
 
 ## 로컬 실측 데이터 — `local/` (gitignore, 커밋·푸시 금지)
-- `local/t3k/neural-models-t3k/<tone_id>/<model_id>.nam` — 494개, 48톤(2026-12-01 집계). 처음 428개는 사용자가 Darkglass Suite로 받은 TONE3000 캐시의 로컬 복사본이고, 나머지는 2026-11-29 사용자 승인으로 TONE3000 Favorites에서 받았다. 2026-11-30 사용자 지시로 부적합 앰프 캡처 31개를 뺐다(파일은 `local/archive/backup/` 아래 `removed/`).
+- `local/t3k/neural-models-t3k/<tone_id>/<model_id>.nam` — 870개, 104톤(2026-12-10 집계). 처음 428개는 사용자가 Darkglass Suite로 받은 TONE3000 캐시의 로컬 복사본이고, 2026-11-29에는 사용자 승인으로 TONE3000 Favorites에서 더 받았다. 2026-11-30 사용자 지시로 부적합 앰프 캡처 31개를 뺐다(파일은 `local/archive/backup/` 아래 `removed/`). 그 뒤로도 사용자가 그때마다 승인한 톤을 받았다(예: 2026-12-09 서명 확인용 32톤 229개).
   - 전부 `architecture: "SlimmableContainer"`(A2), `version: "0.7.0"`, `sample_rate: 48000`.
-  - `metadata.gear_type`: amp 246 · pedal 222 · amp_cab 16 · studio 10. metadata 키: date, gain, gear_make, gear_model, gear_type, loudness, tone_type.
+  - `metadata.gear_type`: amp 607 · pedal 234 · amp_cab 17 · studio 10 · 없음 2. 거의 모든 파일에 있는 metadata 키: date, gain, gear_make, gear_model, gear_type, loudness, tone_type. 입력 기준 `input_level_dbu`가 적힌 파일 377개.
+  - 캡처를 더하거나 빼면 이 집계를 새 날짜로 다시 센다(`docs/runbook.md` 2절).
 - `local/t3k/irs-t3k/<tone_id>/<model_id>.wav` — 11개.
   - 톤 82871(TJ3 Gen 3 IR Pack): 710022 · 710024 · 710732 (48 kHz, mono, 24-bit, 24000 샘플). 기존 프리셋 캐비넷 블록이 쓰는 파일은 710732.
   - ID → IR 이름 매핑은 로컬 파일(zip 목록·Suite 설정·WAV 헤더)에는 없고 TONE3000 공개 톤 페이지(https://www.tone3000.com/tones/82871)에 있다(2026-11-28 확인): 710732 = `TJ3 69Mars412 GRN 121-545`(마샬 4x12 그린백), 710024 = `TJ3 70ORNG412 H30 121-545`, 710022 = `TJ3 66AC30 SLVR 121-545`. 근거는 모델 ID 일치다(바이트 대조는 못 했다). 사용자가 710732를 기준 IR로 지정했다(`local/state`).
@@ -38,8 +39,9 @@
 ## 규칙
 - 실측은 `local/` 데이터로만 한다. **TONE3000에서 모델·IR을 내려받는 것은 사용자가 그때 승인한 톤만이다**(사용자 승인 전 다운로드 금지 인수 조건 + 약관). 2026-11-29에 사용자 승인으로 Gate 0 기준 예시와 Favorites를 받았다 — 그 승인은 그 건에 한한다. 일괄 수집은 하지 않는다. TONE3000 클라이언트는 실제 API의 실패 의미를 따르는 목으로 테스트한다.
 - 모델·IR·모델별 측정 결과는 `local/` 아래에만 쓴다. 커밋하는 리포트와 PR 본문에는 집계 수치만 넣는다(모델별 점수·목록 금지).
-- Gate 0: 로컬 amp_cab 16개는 스펙의 채점 세트(실제 풀리그 약 50개)가 아니다 — 예비 실측으로만 보고한다. 앰프 전용 조정용/채점용 분할은 임계값 조정 **전에** 결정적으로(예: content hash) 고정하고, 채점용은 조정에 쓰지 않는다.
+- Gate 0: 로컬 amp_cab 캡처(2026-12-10 17개)는 스펙의 채점 세트(실제 풀리그 약 50개)가 아니다 — 예비 실측으로만 보고한다. 앰프 전용 조정용/채점용 분할은 임계값 조정 **전에** 결정적으로(예: content hash) 고정하고, 채점용은 조정에 쓰지 않는다.
 - 오디오 테스트 픽스처는 코드로 합성한다(`*.nam`·`*.wav`는 gitignore 대상).
+- 캡처·아키타입·태그·서명·측정·재생 계산이 바뀌면 `docs/runbook.md`의 그 절을 따라 뒤따르는 일까지 한다.
 
 ## 헤드리스 세션 규칙
 - 서브에이전트(Agent 도구)는 `run_in_background: false`로만 띄운다. 병렬이 필요하면 한 메시지에 Agent 호출을 여러 개 넣는다. 헤드리스(`claude -p`) 세션은 턴이 끝나는 순간 종료되고, 돌던 백그라운드 에이전트도 함께 죽는다. 2026-11-28 autopilot 1회차가 M3·M4 에이전트를 백그라운드로 띄운 채 "완료 알림이 오면 이어서 하겠다"로 턴을 끝내, 그 작업이 미완성으로 남았다.

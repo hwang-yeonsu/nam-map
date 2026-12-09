@@ -7,6 +7,8 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 
 엔진은 `uv run nam-map …` CLI다. 엔진 안에는 LLM 호출이 없다 — 자연어 해석은 이 스킬(에이전트) 몫이고, 엔진에는 정해진 하위 명령과 인자만 넘긴다.
 
+캡처·아키타입·태그·서명·측정·재생 계산을 바꾼 뒤 따라 해야 할 일은 `docs/runbook.md`에 있다.
+
 ## 1. 자연어 → 아키타입
 
 | 요청에 나오는 말(예) | 아키타입 |
@@ -29,15 +31,15 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 | 조정(순서 고정) | `gate0 calibrate` → `qtech calibrate`. `gate0 calibrate`는 사용자가 정한 뒤에만 실행한다(3절) |
 | 캐비넷 확인(Gate 0) 채점·결정 | `gate0 score`(채점 세트 1회 채점 — 사용자가 정한 뒤에만, 한 번만). `gate0 decide <hash> --decision pass\|cab`(확인 필요 결정 — 화면의 버튼과 같다. 사람이 듣고 정한다) |
 | 라벨·특징 | `label <hash> amp\|amp_cab\|pedal`(gear_type 대신 쓸 사용자 라벨). `features <hash>`(max_value=1.0 특징 JSON) |
-| 결함 회귀(결함 검사의 검증) | `defects run` |
+| 결함 회귀(결함 검사의 검증) | `defects run`. 측정 코드가 바뀐 뒤 고정 세트가 지금 규칙과 달라 멈추면 `uv run python scripts/remeasure_defects.py`(기록된 고정 세트를 그대로 다시 잰다, #47) |
 | 추천(요구사항 기준 순위) | `recommend <아키타입> [--top N]`(JSON: `archetype`·`terms`·`stale`·`rows[{rank, profile_id, label, tier, fit, term_pct, why, defects, golden}]`, `term_pct` = `terms` 순서의 항목별 후보 중 위치(%)). 화면은 추천(`/archetypes`)의 아키타입 탭. 순위 = 의미 등급 → 소리 점수(그 아키타입 소리 특징 항목의 후보 중 위치(%) 평균). 등급의 저장 값은 `핵심` > `계열` > `약함`이고 화면에는 기준 앰프 > 같은 계열 > 일부만 맞음으로 보인다. 등급은 에이전트가 판정해 넣는다(6절) |
 | 아키타입 관리 | `archetype list` · `archetype add <이름> <설명>`(사용자가 동의한 뒤에만, 1절) · `archetype edit <이름> <설명>`(설명 수정) |
 | 의미 등급 재료·입력 | `captures [--untagged]` → `tags import <file> [--merge]`(6절) |
-| 소리 특징 | `archetype signature <아키타입> '<JSON>'` — `[{"label": 보이는 이름, "descriptor": 측정값, "prefer": "high"|"low"}]`(통째로 바꾼다, `[]`이면 점수 없음). 새 아키타입은 소리 특징을 달아야 소리 점수가 나온다. 시드 여섯 개는 설계서 §4.3 서명(소리 특징)을 갖고 시작한다(Funk air·Plexi drive_slope·Djent palm_low는 2026-12-02 실측 방향으로 뒤집었다). 측정값은 2-1절. 소리 특징은 사용자에게 보여 주고 동의를 받은 뒤 넣는다. `label`은 일반어로 쓴다(음악 용어는 괜찮다 — 화면이 측정값마다 들어 보는 법을 호버로 보인다) |
+| 소리 특징 | `archetype signature <아키타입> '<JSON>'` — `[{"label": 보이는 이름, "descriptor": 측정값, "prefer": "high"|"low"}]`(통째로 바꾼다, `[]`이면 점수 없음). 새 아키타입은 소리 특징을 달아야 소리 점수가 나온다. 시드 여섯 개는 설계서 §4.3 서명(소리 특징)을 갖고 시작한다(Funk air·Plexi drive_slope·Djent palm_low는 2026-12-02 실측 방향으로 뒤집었다. 2026-12-09 재확인으로 Clean air는 다시 high로 되돌리고 Clean `palm_upmid`·Djent `palm_high`·`touch_chord`를 더했다). 측정값은 2-1절. 서명을 바꾸는 순서는 `docs/runbook.md` 4절. 소리 특징은 사용자에게 보여 주고 동의를 받은 뒤 넣는다. `label`은 일반어로 쓴다(음악 용어는 괜찮다 — 화면이 측정값마다 들어 보는 법을 호버로 보인다) |
 | 프리셋에 넘길 캡처 정보 | `capture <profile_id>`(JSON: `name`·`profile_id`·`file`·`gear`·`output_trim_db`). 캐비넷 확인에서 앰프 전용(pass)이 아니거나 결함 캡처면 오류다. 5절 |
 | 페달에 모델 넣기 | `upload <profile_id>`(JSON: `profile_id`·`device_path`·`uploaded`). `capture`가 넘기는 캡처의 TONE3000 톤을 페달의 TONE3000 자리에 넣는다. `device_path`는 `/data/user-files/neural-models-t3k/<tone_id>/<model_id>.nam`. 톤이 페달에 이미 있으면 보내지 않고 `uploaded: false`, 톤은 있는데 그 모델이 없으면 오류다(Suite TONE3000 탭에서 그 톤을 빼야 한다). 페달에 없는 톤을 보낼 때만 `T3K_CLIENT_ID`와 `t3k login` 토큰이 필요하다. 사용자가 요청할 때만, 페달을 USB로 꽂은 채로. WSL에 안 보이면 `upload`가 usbipd-win으로 붙인다(처음 한 번 Windows 관리자 확인 창, Suite가 잡고 있으면 실패 — README 'Anagram에 모델 넣기(WSL)'). 5절 |
 | 골든 표시 | `set-reference-ir <wav>` 후 `archetype golden <아키타입> <hash>`(화면에서는 순위 줄의 버튼), 해제는 `archetype ungolden <아키타입> <hash>`. 골든은 추천에서 듣고 고른 캡처의 표시(즐겨찾기)다 — 추천 계산에 쓰지 않고 목록에서 빠지지 않는다. 지정은 사람이 듣고 한다 |
-| 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8766/`. `serve`는 화면의 재생 소리를 클립마다 미리 만들어 두고 5분마다 새 캡처를 확인한다(서버 없이 한 번 만들려면 `prerender`). `local/di/`의 다른 48 kHz mono WAV는 왼쪽 메뉴(휴대폰은 위쪽 막대)의 '들을 클립'에서 골라 듣는다. 화면은 추천(`/archetypes`)·라이브러리(`/`)·캐비넷 확인(`/gate0`)·안내(`/guide`) 넷이다. 캐비넷 확인 화면(`/gate0`)의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
+| 로컬 화면(청취·결정) | `set-di <wav>`(기본 DI 클립) 후 `serve` → `http://127.0.0.1:8766/`. `serve`는 화면의 재생 소리를 클립마다 미리 만들어 두고, 5분마다 `evaluate`로 잰 새 캡처(캐비넷 확인 pass·확인 필요)의 소리를 더 만든다(서버 없이 한 번 만들려면 `prerender`). 재생 소리는 소리 특징을 잰 것과 같은 세기로 친 소리다 — 캡처 파일에 `input_level_dbu`가 있으면 DI를 12 dBu 기준으로 맞춰 넣는다. 모두 같은 라우드니스(`render.TARGET_LUFS`)로 맞추고, 그래도 피크가 0 dBFS를 넘는 소리만 따로 낮춘다(화면의 'N dB 낮춰 재생'). `local/di/`의 다른 48 kHz mono WAV는 왼쪽 메뉴(휴대폰은 위쪽 막대)의 '들을 클립'에서 골라 듣는다. 화면은 추천(`/archetypes`)·라이브러리(`/`)·캐비넷 확인(`/gate0`)·안내(`/guide`) 넷이다. 캐비넷 확인 화면(`/gate0`)의 '기준 예시'는 `local/gate0_reference/`의 `amp/*.nam`(앰프 전용 캡처)·`amp_cab/*.nam`(풀 리그 캡처 — Amp + Cab)·`cab_ir/*.wav`(선택 — 이름순 첫 파일을 앰프 전용 캡처에 한 번 더 걸어 합성)에서 읽는다. 두 폴더에서 이름이 같은 파일은 같은 앰프로 보고 한 카드에 묶는다(이름순). 이 폴더는 라이브러리 경로 밖에 둔다(점수·추천에 들지 않는다) |
 | 리포트(집계만) | `report --out <파일.md>`(기본 경로 없음) |
 | TONE3000 | `login`·`search`·`download`는 환경 변수 `T3K_CLIENT_ID`(Publishable key)가 필요하다. **사용자가 터미널에서** `t3k login`(브라우저 로그인) → `t3k search --query … --archetype … --candidates <file>` → **사용자가 터미널에서** `t3k approve --candidates <file>`(목록을 보고 '승인' 입력) → `t3k download --candidates <file>` |
 
@@ -50,7 +52,11 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 | `drive_slope` | `thd-10` − `thd-30`. 세게 칠수록 왜곡이 느는 정도 |
 | `even_odd-20`·`even_odd-10`·`even_odd_avg` | 짝수차 − 홀수차 배음(dB). 클수록 짝수차 우세 |
 | `palm_low` | 60~250 Hz 팜뮤트 저음이 남는 시간(log10 τ). 작을수록 저역이 빨리 끊긴다(타이트) |
+| `palm_upmid`·`palm_high` | 1~4 kHz·4~12 kHz 팜뮤트 소리가 남는 시간(log10 τ). 작을수록 빨리 끊긴다 |
+| `touch_chord` | 코드 자극을 1 dB 세게 칠 때 출력 스펙트럼 중심(50 Hz~12 kHz)이 올라가는 비율(%). 양수면 세게 칠수록 밝아지고 음수면 어두워진다 |
 | `low`·`lowmid`·`mid750`·`upmid`·`bite`·`air` | 60~150·300~630·620~1000·1500~3400·2500~4300·6000~11500 Hz 응답 모양(100 Hz~6 kHz 평균 대비 dB) |
+
+자극 세기는 위 값 그대로이고, 캡처 파일에 `input_level_dbu`가 있으면 12 − `input_level_dbu` dB만큼 옮겨 잰다(같은 세기로 친 소리로 비교).
 
 ## 3. 규칙
 
@@ -104,7 +110,7 @@ NAM 블록 기본값 — TONE3000 NAM Loader(`urn:darkglass:neural:tone3000`). 2
 
 엔진은 판정하지 않는다. 에이전트가 판정해 `tags.json`에 넣는다.
 
-1. `captures --untagged > local/<파일>.json`으로 아직 판정하지 않은 캡처를 본다(전체 `captures`는 300 KB쯤이라 파일로 받는다). `evaluate`로 측정하고 캐비넷 확인에서 앰프 전용으로 판정된 캡처만 나온다. 확인 필요 캡처와 페달 캡처는 나오지 않는다.
+1. `captures --untagged > local/<파일>.json`으로 아직 판정하지 않은 캡처를 본다(전체 `captures`는 300 KB쯤이라 파일로 받는다). `evaluate`로 측정하고 캐비넷 확인에서 앰프 전용으로 판정된 캡처만 나온다. 확인 필요 캡처와 페달 캡처는 나오지 않는다. 측정 안 된 포함 캡처가 하나라도 있으면 `captures`·`tags import`·`recommend`는 멈춘다 — `evaluate`를 먼저 돌린다.
    - `tone`·`model`: TONE3000 톤 제목·모델 이름. 채널·세팅·앞단 페달·캡처 구간이 흔히 들어 있다. 이름 파일(`tone.json`·`models.json`)은 새로 받는 톤이면 `t3k download`가 톤 폴더에 쓴다. 그 전에 받은 톤은 2026-12-02에 로컬 TONE3000 자료로 채웠다. `null`이면 이름 없이 판정하지 않고 사용자에게 알린다.
    - `gear`(`.nam` 메타데이터), `sound`(2-1절 측정값), `defects`, 지금의 `label`·`tags`.
 2. 아키타입마다 등급을 정한다. 기준 앰프는 `archetype list`의 설명('기준 앰프: …')에 있다. `tier`에는 저장 값을 쓴다(화면 이름은 괄호 안).

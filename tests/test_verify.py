@@ -1,6 +1,8 @@
 """Gate 0 1회 채점(consumed 가드), 리허설 격리, 결함 회귀 배선."""
 
+import importlib.util
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -197,6 +199,53 @@ def test_defects_normal_set_fixed_before_measuring(calibrated, tmp_path):
     pipeline.calibrate_qtech(store)
     with pytest.raises(ValueError, match="정상 세트"):
         verify.run_defects(store, "scoring", out, fake_defect_measure, workers=1)
+
+
+def _remeasure_script():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "remeasure_defects.py"
+    spec = importlib.util.spec_from_file_location("remeasure_defects", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_fixed_normal_set_is_remeasured_as_recorded_after_the_rule_moves(calibrated, tmp_path):
+    store, _ = calibrated
+    out = tmp_path / "defects"
+    verify.run_defects(store, "scoring", out, fake_defect_measure, workers=1)
+    fixed = json.loads((out / verify.NORMAL_SET).read_text(encoding="utf-8"))
+    for f in (out / "results").iterdir():  # 결과가 무효가 된 것과 같다(엔진 버전을 올림 등)
+        f.unlink()
+    write_gate0_thresholds(store, theta_slope=-50.0)  # 지금 규칙으로 고르면 정상 세트가 달라진다
+    pipeline.calibrate_qtech(store)
+    assert verify.normal_set(store, "scoring") != fixed["profile_ids"]
+    records = _remeasure_script().remeasure(store, out, fake_defect_measure, workers=1)
+    assert sorted(r.file.profile_id for r in records) == sorted(fixed["profile_ids"])
+    assert sorted(p.stem for p in (out / "results").glob("*.json")) == sorted(fixed["profile_ids"])
+    assert json.loads((out / verify.NORMAL_SET).read_text(encoding="utf-8")) == fixed
+
+
+def test_remeasuring_stops_when_a_fixed_capture_left_the_library(calibrated, tmp_path):
+    store, _ = calibrated
+    out = tmp_path / "defects"
+    gone = "0" * 64
+    write_json_atomic(out / verify.NORMAL_SET, {"half": "scoring", "profile_ids": [gone]})
+    with pytest.raises(ValueError, match=f"라이브러리에 없다.*{gone}"):
+        _remeasure_script().remeasure(store, out, fake_defect_measure, workers=1)
+    assert [p.name for p in out.iterdir()] == [verify.NORMAL_SET]  # 아무것도 재지 않았다
+
+
+def test_remeasuring_stops_when_a_fixed_capture_is_no_longer_measured(calibrated, tmp_path):
+    store, _ = calibrated
+    out = tmp_path / "defects"
+    verify.run_defects(store, "scoring", out, fake_defect_measure, workers=1)
+    fixed = json.loads((out / verify.NORMAL_SET).read_text(encoding="utf-8"))["profile_ids"]
+    # 라벨을 페달로 바꾸면 측정 대상에서 빠진다 — 고정 세트에 빈 곳이 생기니 조용히 넘기지 않는다
+    store.write_state("labels", {**(store.read_state("labels") or {}), fixed[0]: "pedal"})
+    with pytest.raises(ValueError, match=f"측정 대상에서 빠졌다.*{fixed[0]}"):
+        _remeasure_script().remeasure(store, out, fake_defect_measure, workers=1)
 
 
 def test_defect_rates_missing_results_counted(calibrated, tmp_path):
