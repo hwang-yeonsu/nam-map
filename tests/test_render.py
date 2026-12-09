@@ -12,9 +12,11 @@ from fixtures import a2_dict, write_nam
 from scipy.signal import fftconvolve
 
 from nam_map import runner
+from nam_map.measure import INPUT_REF_DBU
 from nam_map.nam_file import read_nam
 from nam_map.render import (
     RENDER_DIR,
+    RENDER_VERSION,
     SAMPLE_RATE,
     TARGET_LUFS,
     cached,
@@ -365,6 +367,74 @@ def test_silent_model_output_errors(store, ready, profile, monkeypatch):
     assert list((store.root / RENDER_DIR).glob("*.json")) == []
 
 
+# --- 입력 기준(측정과 같이 12 dBu에 맞춘 세기로 친다) ---
+
+
+def _leveled(tmp_path: Path, level: object, name: str = "leveled.nam") -> Path:
+    meta = {"gear_type": "amp"} if level is None else {"gear_type": "amp", "input_level_dbu": level}
+    return write_nam(tmp_path / "models", a2_dict(meta), name=name)
+
+
+@pytest.mark.parametrize("level", [18.0, 6.0, INPUT_REF_DBU, None], ids=["18", "6", "ref", "none"])
+def test_a_capture_is_driven_as_hard_as_the_measurement_drives_it(
+    store, ready, tmp_path, monkeypatch, level
+):
+    di, _ = ready
+    seen, real = [], runner.run
+
+    def spy(model, x):
+        seen.append(x.copy())
+        return real(model, x)
+
+    monkeypatch.setattr(runner, "run", spy)
+    render_profile(_leveled(tmp_path, level), 1.0, store)
+    gain_db = 0.0 if level is None else INPUT_REF_DBU - level
+    x, _ = sf.read(di, dtype="float32")
+    assert len(seen) == 1
+    np.testing.assert_allclose(seen[0], x * np.float32(10 ** (gain_db / 20)), rtol=1e-6)
+
+
+@pytest.mark.parametrize("level", ["loud", True], ids=["text", "bool"])
+def test_an_unusable_input_level_is_an_error(store, ready, tmp_path, level):
+    # prerender는 오류를 메시지로 묶어 로그에 남긴다 — 어느 파일인지 메시지에 있어야 한다
+    with pytest.raises(ValueError, match=r"leveled\.nam.*input_level_dbu"):
+        render_profile(_leveled(tmp_path, level), 1.0, store)
+    assert list((store.root / RENDER_DIR).glob("*.json")) == []
+
+
+# 렌더 계산이 RENDER_VERSION을 올리지 않은 채 바뀌면 옛 소리가 캐시로 남는다. torch 없는 러너로
+# 만든 소리의 기본 경로(입력 맞춤·기준 IR·라우드니스 맞춤)를 묶는다 — 피크 축소·추가 IR 경로는
+# 이 값으로 묶이지 않는다. 값을 바꿀 때는 RENDER_VERSION도 올린다
+PINNED_RENDER = {
+    2: {
+        "loudness_lufs": -25.000000000000004,
+        "peak_reduction_db": 0.0,
+        "abs_sum": 4270.6573919549655,
+        "energy": 282.82420083915883,
+    },
+}
+
+
+def test_render_output_stays_pinned_while_the_render_version_stays(
+    store, ready, tmp_path, monkeypatch
+):
+    def run(model, x):  # 비대칭 tanh: 입력 세기에 따라 소리 결이 바뀐다
+        return (np.tanh(4 * x.astype(np.float64) + 0.2) - np.tanh(0.2)).astype(np.float32)
+
+    monkeypatch.setattr(runner, "run", run)
+    rec = render_profile(_leveled(tmp_path, 18.0), 1.0, store)
+    y, _ = sf.read(rec.path, dtype="float64")
+    got = {
+        "loudness_lufs": rec.loudness_lufs,
+        "peak_reduction_db": rec.peak_reduction_db,
+        "abs_sum": float(np.abs(y).sum()),
+        "energy": float((y**2).sum()),  # 부호 있는 합은 상쇄로 플랫폼 오차가 커져 쓰지 않는다
+    }
+    assert got == pytest.approx(PINNED_RENDER[RENDER_VERSION], rel=1e-6, abs=1e-9), (
+        "렌더 출력이 바뀌었다 — RENDER_VERSION을 올리고 값을 갱신"
+    )
+
+
 # --- 추가 IR(Gate 0 기준 예시의 '캐비넷을 한 번 더') ---
 
 LEGACY_META_KEYS = [
@@ -384,7 +454,10 @@ def _key(*parts) -> str:
 
 
 def _expected(profile: Path, di: Path, *irs: np.ndarray) -> np.ndarray:
-    """렌더가 내야 할 소리를 픽스처에서 직접 계산한다: 앰프 → IR들(순서대로) → −18 LUFS."""
+    """렌더가 내야 할 소리를 픽스처에서 직접 계산한다: 앰프 → IR들(순서대로) → TARGET_LUFS.
+
+    픽스처에는 입력 기준이 없어 입력 이득이 없다(입력 맞춤은 위 입력 기준 테스트가 본다).
+    """
     nf = read_nam(profile, profile.parent)
     x, _ = sf.read(di, dtype="float32")
     y = runner.run(runner.load_submodel(dict(nf.submodels)[1.0]), x).astype(np.float64)
@@ -399,17 +472,18 @@ def _read_back(path: Path) -> np.ndarray:
     return sf.read(path, dtype="float64")[0]
 
 
-def test_render_without_extra_ir_keeps_the_cache_key_meta_and_sound(store, ready, profile, calls):
+def test_render_without_extra_ir_keeps_the_meta_and_sound(store, ready, profile, calls):
     di, ir = ready
     rec = render_profile(profile, 1.0, store)
-    assert rec.cache_key == _key(_sha(profile), 1.0, _sha(di), _sha(ir))
+    # 렌더 버전이 키 맨 앞에 있어, 계산이 바뀌기 전에 만든 소리는 캐시로 쓰지 않는다
+    assert rec.cache_key == _key(RENDER_VERSION, _sha(profile), 1.0, _sha(di), _sha(ir))
     assert rec.extra_ir_sha256 is None
     meta = store.root / RENDER_DIR / f"{rec.cache_key}.json"
     assert list(json.loads(meta.read_text())) == LEGACY_META_KEYS  # 이전 코드도 읽는 모양 그대로
     got, sr = sf.read(rec.path, dtype="float32")
     assert (sr, sf.info(rec.path).subtype) == (SAMPLE_RATE, "FLOAT")
     np.testing.assert_allclose(got, _expected(profile, di, _read_back(ir)), atol=1e-6)
-    # 이전 코드가 써 둔 캐시(키 8개짜리 메타)는 그대로 캐시 히트다
+    # 키 8개짜리 메타는 그대로 캐시 히트다
     assert calls == {"load_submodel": 2, "run": 2}  # 렌더 1번 + 위 기대값 계산 1번
     assert render_profile(profile, 1.0, store, extra_ir=None) == rec
     assert calls == {"load_submodel": 2, "run": 2}
@@ -426,7 +500,7 @@ def test_extra_ir_is_convolved_before_the_reference_ir(store, ready, profile, tm
         base.ir_sha256,
         _sha(cab),
     )
-    assert rec.cache_key == _key(_sha(profile), 1.0, _sha(di), _sha(ir), _sha(cab))
+    assert rec.cache_key == _key(RENDER_VERSION, _sha(profile), 1.0, _sha(di), _sha(ir), _sha(cab))
     assert rec.path == store.root / RENDER_DIR / f"{rec.cache_key}.wav"
     got, _ = sf.read(rec.path, dtype="float32")
     want = _expected(profile, di, _read_back(cab), _read_back(ir))
