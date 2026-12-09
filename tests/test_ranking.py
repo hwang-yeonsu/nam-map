@@ -1,6 +1,7 @@
 """요구사항 기준 추천(ranking): 의미 등급 → 소리 점수 서열과 태그 state."""
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -556,6 +557,30 @@ def test_captures_rejects_a_malformed_names_file_and_names_it(lib, name, content
     (p.path.parent / name).write_text(content)
     with pytest.raises(ValueError, match=f"이름 파일이 틀렸다: .*/{p.path.parent.name}/{name}"):
         ranking.captures(store, _defects(store))
+    with pytest.raises(ValueError, match=f"이름 파일이 틀렸다: .*/{p.path.parent.name}/{name}"):
+        ranking.display_names(store, [p])
+
+
+def test_display_names_show_tone_title_and_capture_name(lib):
+    store, ids = lib
+    profiles = _profiles(store)
+    p = profiles[ids[0]]
+    sibling = next(q for q in ids if q != p.profile_id and profiles[q].path.parent == p.path.parent)
+    bare = next(q for q in ids if profiles[q].path.parent != p.path.parent)
+    tagged = next(q for q in ids if q not in (p.profile_id, sibling, bare))
+    (p.path.parent / "tone.json").write_text('{"id": 7, "title": " Tone   A "}')
+    (p.path.parent / "models.json").write_text(json.dumps({p.path.stem: "Model A"}))
+    _write(store, {tagged: ("Tagged · 앞단 TS808", [_tag("계열")])})
+    named = replace(profiles[sibling], metadata={"name": " Meta  Name "})  # models.json에 없음
+    unnamed = profiles[bare]  # 이름 파일도 metadata name도 없다
+    shown = [p, named, unnamed, profiles[tagged]]
+    assert ranking.display_names(store, shown) == {
+        p.profile_id: "Tone A / Model A",  # 사이 띄어쓰기는 한 칸으로
+        sibling: "Tone A / Meta Name",
+        bare: unnamed.path.stem,  # 톤 제목이 없으면 캡처 이름만
+        tagged: "Tagged · 앞단 TS808",  # 에이전트가 확인한 태그의 이름이 먼저
+    }
+    assert ranking.display_names(store, []) == {}
 
 
 @pytest.mark.parametrize(

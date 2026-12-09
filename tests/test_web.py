@@ -1,14 +1,18 @@
 """로컬 화면: 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천."""
 
+import colorsys
 import hashlib
 import html as html_lib
 import http.client
 import io
+import json
 import re
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
+from html.parser import HTMLParser
 
 import numpy as np
 import pyloudnorm as pyln
@@ -62,13 +66,24 @@ def _get(url, headers=None):
         return e.code, e.headers["Content-Type"], e.read()
 
 
+class _StayPut(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # 303을 따라가지 않는다 — 돌아갈 주소(Location)를 그대로 본다
+
+
+_NO_REDIRECT = urllib.request.build_opener(_StayPut)
+
+
 def _post(url, data, headers=None):
+    """(상태, 본문). 저장에 성공하면 (303, 돌아갈 주소)다."""
     body = urllib.parse.urlencode(data).encode()
     req = urllib.request.Request(url, body, headers=headers or {}, method="POST")
     try:
-        with urllib.request.urlopen(req) as r:
+        with _NO_REDIRECT.open(req) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
+        if e.code == 303:
+            return 303, e.headers["Location"]
         return e.code, e.read().decode()
 
 
@@ -89,11 +104,14 @@ def _write_clip(store, name, step=7):
 
 
 def _srcs(html):
-    return re.findall(r'<audio [^>]*src="([^"]*)"', html)
+    """재생 단추가 누를 때 받을 소리 주소들(누르기 전에는 요청하지 않는다)."""
+    return re.findall(r'<button type="button" class="play" data-src="([^"]*)"', html)
 
 
 def _options(html):
-    return re.findall(r'<option value="([^"]*)"( selected)?>', html)
+    """옆 막대 '들을 클립'의 [(값, 고른 것)]."""
+    (form,) = re.findall(r'<form class="clip".*?</form>', html, re.S)
+    return re.findall(r'<option value="([^"]*)"( selected)?>', form)
 
 
 def _usable(store):
@@ -112,83 +130,114 @@ def test_binds_loopback_only(app):
     server.server_close()
 
 
+# 라이브러리 표 한 줄: 상태 코드, 이름, 파일, 보이는 상태, 사유, 종류, 기술 품질
+LIB_ROW = (
+    r'<tr data-status="(\w+)" data-name="[^"]*"><td><span class="name">([^<]*)</span>'
+    r'<span class="file">([^<]*)</span></td><td><span class="st st-\1">([^<]*)</span></td>'
+    r'<td>([^<]*)</td><td>([^<]*)</td><td class="num">([^<]*)</td></tr>'
+)
+STATUS_SHOWN = {  # 캡처마다 상태 하나: data-status는 코드, 칸은 일반어
+    "usable": "추천 대상",
+    "needs_review": "확인 필요",
+    "cab": "캐비넷 포함",
+    "defect": "결함",
+    "unmeasured": "측정 전",
+    "excluded": "제외",
+    "failed": "읽기 실패",
+}
+KIND_SHOWN = {None: "", "amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
+
+
+def _library(html):
+    """라이브러리 표: 파일 → (상태 코드, 이름, 보이는 상태, 사유, 종류, 기술 품질). 화면 순서."""
+    rows = re.findall(LIB_ROW, html)
+    return {f: (st, name, shown, why, kind, q) for st, name, f, shown, why, kind, q in rows}
+
+
+def _status_of(store, profiles):
+    """캡처마다 있어야 할 상태: 포함 여부 → 측정 → 캐비넷 판정 → 결함."""
+    judg = pipeline.gate0_judgments(store, profiles)
+    bad = pipeline.qtech_defects(store, profiles)
+    out = {}
+    for p in profiles:
+        if p.admission.status.value != "included":
+            out[p.profile_id] = p.admission.status.value
+        elif p.profile_id not in judg:
+            out[p.profile_id] = "unmeasured"
+        elif judg[p.profile_id].verdict != "pass":
+            out[p.profile_id] = judg[p.profile_id].verdict
+        else:
+            out[p.profile_id] = "defect" if bad.get(p.profile_id) else "usable"
+    return out
+
+
 def test_index_lists_every_profile_with_status(app):
     store, _, base, _ = app
     status, ctype, body = _get(base + "/")
     html = body.decode()
     assert (status, ctype) == (200, "text/html; charset=utf-8")
     profiles = pipeline.list_profiles(store)
-    judg = pipeline.gate0_judgments(store, profiles)
-    n_review = sum(d.verdict == "needs_review" for d in judg.values())
-    assert html.count('data-status="needs_review"') == n_review
-    assert html.count("<tr data-status=") == len(profiles)
-    assert html.count('data-status="excluded"') == sum(
-        p.admission.status.value == "excluded" for p in profiles
-    )
-    # 상태 칸은 코드 대신 일반어로 보인다(data-status는 코드 그대로)
-    rows = re.findall(r'<tr data-status="([^"]*)"><td>.*?</td><td>([^<]*)</td>', html)
-    assert (len(rows), [cell for _, cell in rows]) == (
-        len(profiles),
-        [STATUS_SHOWN[attr] for attr, _ in rows],
-    )
-    # 라벨·캐비넷 확인 칸도 일반어로 보인다
-    by_name = {f"{p.path.parent.name}/{p.path.name}": p for p in profiles}
-    cells = re.findall(
-        r'<tr data-status="[^"]*"><td>([^<]*?) ?(?:<small[^>]*>[^<]*</small>)?</td>'
-        r"<td>[^<]*</td><td>[^<]*</td><td>([^<]*)</td><td>([^<]*)</td>",
-        html,
-    )
-    verdict = {pid: d.verdict for pid, d in judg.items()}
-    assert cells == [
-        (
-            name,
-            LABEL_SHOWN[by_name[name].label],
-            VERDICT_SHOWN[verdict.get(by_name[name].profile_id, "")],
+    want = _status_of(store, profiles)
+    n = Counter(want.values())
+    assert n == {"usable": 48, "needs_review": 4, "cab": 1, "excluded": 1}  # 픽스처가 고루 있다
+    scores = pipeline.qtech_scores(store, profiles)
+    names = ranking.display_names(store, profiles)
+    rows = _library(html)
+    assert html.count("<tr data-status=") == len(rows) == len(profiles)
+    # 이름은 '톤 제목 / 캡처 이름'(픽스처에는 이름 파일이 없어 파일 이름), 칸은 모두 일반어
+    assert rows == {
+        f"{p.path.parent.name}/{p.path.name}": (
+            want[p.profile_id],
+            names[p.profile_id],
+            STATUS_SHOWN[want[p.profile_id]],
+            "페달 캡처" if p.admission.reason == "gear_type=pedal" else "",
+            KIND_SHOWN[p.label],
+            f"{qt.q:.1f}" if (qt := scores.get(p.profile_id, {}).get(pipeline.RANK_MV)) else "",
         )
-        for name, _, _ in cells
-    ]
-    assert len(cells) == len(profiles)
-    assert {v for _, _, v in cells} == {VERDICT_SHOWN[v] for v in [*verdict.values(), ""]}
-    assert re.findall(r"<th>([^<]*)</th>", html.split("<h2>파일")[1]) == [
-        "파일",
+        for p in profiles
+    }
+    # 기술 품질 높은 순, 점수가 없는 캡처는 끝
+    shown_q = [r[5] for r in rows.values()]
+    filled = [float(v) for v in shown_q if v]
+    assert (shown_q[: len(filled)], filled) == ([f"{v:.1f}" for v in filled], sorted(filled)[::-1])
+    head = html.split('<table class="table">')[1].split("</thead>")[0]
+    assert re.findall(r"<th[^>]*>([^<]*)</th>", head) == [
+        "캡처",
         "상태",
         "사유",
-        "라벨",
-        "캐비넷 확인",
+        "종류",
         "기술 품질",
     ]
-
-
-LABEL_SHOWN = {None: "", "amp": "앰프 전용 캡처", "amp_cab": "풀 리그 캡처(Amp + Cab)"}
-VERDICT_SHOWN = {"": "", "pass": "앰프 전용", "needs_review": "확인 필요", "cab": "캐비넷 포함"}
-STATUS_SHOWN = {
-    "included": "포함",
-    "excluded": "제외",
-    "failed": "실패",
-    "needs_review": "확인 필요",
-    "cab": "캐비넷 포함",
-}
+    # 표 위의 숫자 네 개
+    tiles = re.findall(r'<span class="label">([^<]*)</span><span class="fig">(\d+)</span>', html)
+    assert tiles == [
+        ("캡처", str(len(profiles))),
+        ("추천 대상", str(n["usable"])),
+        ("확인 필요", str(n["needs_review"])),
+        ("추천에서 뺀 캡처", str(len(profiles) - n["usable"] - n["needs_review"])),
+    ]
+    # 상태로 거르는 칸: 있는 상태만, 개수와 함께
+    (pick,) = re.findall(r'<select id="filter"[^>]*>(.*?)</select>', html)
+    assert re.findall(r'<option value="(\w*)">([^<]*)</option>', pick) == [
+        ("", f"전체 {len(profiles)}"),
+        *[(s, f"{shown} {n[s]}") for s, shown in STATUS_SHOWN.items() if n[s]],
+    ]
 
 
 def test_index_shows_cab_judged_captures_as_cab(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
     decided = _review_ids(store)[0]
-    assert _post(base + "/gate0/decide", {"profile_id": decided, "decision": "cab"})[0] == 200
+    form = {"profile_id": decided, "decision": "cab"}
+    assert _post(base + "/gate0/decide", form) == (303, "/gate0?di=di")
     profiles = pipeline.list_profiles(store)
     judg = pipeline.gate0_judgments(store, profiles)
-    names = {f"{p.path.parent.name}/{p.path.name}": p.profile_id for p in profiles}
-    rows = re.findall(
-        r'<tr data-status="([^"]*)"><td>([^<]*?) ?(?:<small[^>]*>[^<]*</small>)?</td>'
-        r"<td>([^<]*)</td>",
-        _get(base + "/")[2].decode(),
-    )
+    file_of = {p.profile_id: f"{p.path.parent.name}/{p.path.name}" for p in profiles}
+    rows = _library(_get(base + "/")[2].decode())
     assert len(rows) == len(profiles)
-    shown = sorted(
-        names[name] for attr, name, cell in rows if (attr, cell) == ("cab", "캐비넷 포함")
-    )
-    assert shown == sorted(pid for pid, d in judg.items() if d.verdict == "cab")
-    assert decided in shown
+    shown = sorted(f for f, r in rows.items() if (r[0], r[2]) == ("cab", "캐비넷 포함"))
+    assert shown == sorted(file_of[pid] for pid, d in judg.items() if d.verdict == "cab")
+    assert file_of[decided] in shown
 
 
 def test_index_shows_why_a_defect_capture_is_left_out(app):
@@ -196,28 +245,13 @@ def test_index_shows_why_a_defect_capture_is_left_out(app):
     bad = _ids(store)[0]
     line = qtech.FAIL_LINE
     set_qtech_raw(store, bad, asr_db=line["asr_db"], ring_peak_db=line["ring_peak_db"])
-    html = _get(base + "/")[2].decode()
-    reasons = dict(
-        re.findall(
-            r'<tr data-status="[^"]*"><td>([^<]*) <small[^>]*>[^<]*</small></td>'
-            r"<td>[^<]*</td><td>([^<]*)</td>",
-            html,
-        )
-    )
-    want = {f"{e.spec.tone}/{e.path.name}": "" for e in entries}
-    want.update(
-        {
-            f"{e.spec.tone}/{e.path.name}": reason
-            for e, reason in (
-                (by_name(entries)["pedal"], "gear_type=pedal"),
-                (
-                    next(e for e in entries if e.profile_id == bad),
-                    f"결함: {DEFECT_SHOWN['asr_db']}, {DEFECT_SHOWN['ring_peak_db']}",
-                ),
-            )
-        }
-    )
-    assert reasons == want
+    rows = _library(_get(base + "/")[2].decode())
+    file_of = {e.profile_id: f"{e.spec.tone}/{e.path.name}" for e in entries}
+    want = dict.fromkeys(file_of.values(), "")
+    want[file_of[by_name(entries)["pedal"].profile_id]] = "페달 캡처"  # gear_type=pedal
+    want[file_of[bad]] = f"결함: {DEFECT_SHOWN['asr_db']}, {DEFECT_SHOWN['ring_peak_db']}"
+    assert {f: r[3] for f, r in rows.items()} == want
+    assert (rows[file_of[bad]][0], rows[file_of[bad]][2]) == ("defect", "결함")
 
 
 DEFECT_SHOWN = {  # 결함 검사 지표 → 화면 이름
@@ -228,18 +262,21 @@ DEFECT_SHOWN = {  # 결함 검사 지표 → 화면 이름
 
 
 def _qtech_stale_notes(base):
-    """Q_tech 값을 보이는 두 화면(/, /archetypes)의 (상태, 낡음 줄 수)."""
+    """기술 품질을 보이는 두 화면(/, /archetypes)의 (상태, '이전 기준' 줄 수)."""
     got = [_get(base + page) for page in ("/", "/archetypes")]
-    return [(status, body.decode().count(pipeline.QTECH_STALE)) for status, _, body in got]
+    return [(status, body.decode().count(web.QTECH_STALE)) for status, _, body in got]
 
 
-def test_qtech_pages_say_so_after_a_gate0_decision_moved_the_calibration_set(app):
+def test_qtech_pages_recalibrate_after_a_gate0_decision_moved_the_calibration_set(app):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
     assert _qtech_stale_notes(base) == [(200, 0), (200, 0)]
+    before = store.read_calibration("qtech_meta")["calibration_profiles"]
     pid = by_name(entries)["cal-near"].profile_id  # 조정용 절반의 확인 필요 캡처
-    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
-    assert _qtech_stale_notes(base) == [(200, 1), (200, 1)]
+    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 303
+    # 화면을 여는 것이 지금 구성으로 다시 조정한다 — 낡았다는 줄 대신 새 조정이 남는다
+    assert _qtech_stale_notes(base) == [(200, 0), (200, 0)]
+    assert store.read_calibration("qtech_meta")["calibration_profiles"] == before + 1
 
 
 def test_qtech_pages_stay_up_while_a_calibration_capture_is_not_measured(app):
@@ -255,6 +292,11 @@ RIDGE_X0, RIDGE_X1, RIDGE_TOP, RIDGE_RH, RIDGE_PEAK = 190, 690, 26, 32, 38
 RIDGE_ROW = (
     r'<g class="ridge( ridge-all)?"><text[^>]*>([^<]*)(?:<title>[^<]*</title>)?</text>(.*?)</g>'
 )
+
+
+def _arch(name):
+    """아키타입의 보이는 이름: 저장 이름(주소에 쓰는 값)의 밑줄을 띄어 쓴다."""
+    return name.replace("_", " ")
 
 
 def _ridge_x(everyone, v):
@@ -273,7 +315,7 @@ def test_index_draws_a_ridgeline_per_archetype_above_the_profile_table(app):
     html = _get(base + "/")[2].decode()
     r = ranking.ridges(store, _defects(store), "drive_slope", ("핵심", "계열"))
     names = [a.name for a in archetypes.load(store)]
-    want = [("전체 · 앰프 전용", r.everyone)] + [(n, r.rows[n]) for n in names]
+    want = [("전체 · 앰프 전용", r.everyone)] + [(_arch(n), r.rows[n]) for n in names]
     want.append(("어느 아키타입에도 없음", r.untagged))
     rows = re.findall(RIDGE_ROW, html, re.S)
     assert [(top, label) for top, label, _ in rows] == [
@@ -304,7 +346,8 @@ def test_index_draws_a_ridgeline_per_archetype_above_the_profile_table(app):
     assert min(y for _, y in xy) == pytest.approx(floor - RIDGE_PEAK, abs=0.1)
     assert html.index('class="ridges"') < html.index("<tr data-status=")  # 그림이 표 위
     # 고르는 칸: 측정값 16개(기본 drive_slope), 등급(기본 같은 계열까지). DI 클립은 지킨다
-    picks = re.findall(r'<label>([^<]*) <select name="(\w+)">(.*?)</select>', html, re.S)
+    (form,) = re.findall(r'<form class="controls".*?</form>', html, re.S)
+    picks = re.findall(r'<label>([^<]*) <select name="(\w+)" data-auto>(.*?)</select>', form, re.S)
     assert [
         (label, name, re.findall(r'<option value="([^"]*)"[^>]*>([^<]*)</option>', o))
         for label, name, o in picks
@@ -312,11 +355,12 @@ def test_index_draws_a_ridgeline_per_archetype_above_the_profile_table(app):
         ("측정값", "d", [(d, web.DESCRIPTOR_INFO[d][0]) for d in ranking.DESCRIPTORS]),
         ("등급", "t", [("1", "기준 앰프만"), ("2", "같은 계열까지"), ("3", "일부만 맞음까지")]),
     ]
-    assert re.findall(r'<option value="([^"]*)" selected>', html) == ["drive_slope", "2"]
-    # 고른 측정값의 설명(어떻게 들어 보면 되는지)이 고르는 칸 아래에 한 줄로 나온다
-    name, tip = web.DESCRIPTOR_INFO["drive_slope"]
-    assert f'<p class="note">{name}: {tip}</p>' in html
-    assert re.findall(r'name="di" value="([^"]*)"', html) == ["di"]
+    assert re.findall(r'<option value="([^"]*)" selected>', form) == ["drive_slope", "2"]
+    # 고른 측정값의 설명(어떻게 들어 보면 되는지)이 제목 아래에 한 줄로 나온다
+    tip = web.DESCRIPTOR_INFO["drive_slope"][1]
+    card = html.split("<h2>아키타입별 분포</h2>")[1].split("</section>")[0]
+    assert _texts(card.split("<form")[0], "p") == [html_lib.escape(tip)]
+    assert re.findall(r'name="di" value="([^"]*)"', html) == ["di"]  # 고른 클립을 지킨다
 
 
 def test_index_ridgeline_follows_the_chosen_descriptor_and_tiers(app):
@@ -332,7 +376,7 @@ def test_index_ridgeline_follows_the_chosen_descriptor_and_tiers(app):
     i = 1 + [a.name for a in archetypes.load(store)].index(BLUES)
     for t, n in (("1", 1), ("2", 2)):  # 핵심만 / 핵심+계열
         rows = re.findall(RIDGE_ROW, _get(base + f"/?d=upmid&t={t}")[2].decode(), re.S)
-        assert rows[i][1] == f"{BLUES} {n}"
+        assert rows[i][1] == f"{_arch(BLUES)} {n}"
     html = _get(base + "/?d=upmid&t=1")[2].decode()
     r = ranking.ridges(store, _defects(store), "upmid", ("핵심",))
     rows = re.findall(RIDGE_ROW, html, re.S)
@@ -344,7 +388,8 @@ def test_index_ridgeline_follows_the_chosen_descriptor_and_tiers(app):
         assert sorted(float(x) for x in ticks) == pytest.approx(
             sorted(_ridge_x(r.everyone, v) - 0.4 for v in values)
         )
-    assert re.findall(r'<option value="([^"]*)" selected>', html) == ["upmid", "1"]
+    (form,) = re.findall(r'<form class="controls".*?</form>', html, re.S)
+    assert re.findall(r'<option value="([^"]*)" selected>', form) == ["upmid", "1"]
     assert re.findall(r'<text class="axis-title"[^>]*>([^<]*)</text>', html) == [
         web.DESCRIPTOR_INFO["upmid"][0]
     ]
@@ -357,18 +402,26 @@ def test_index_rejects_an_unknown_descriptor_or_tier_choice(app, query, message)
     assert (status, message in body.decode()) == (400, True)
 
 
-def test_index_keeps_the_profile_table_when_the_tags_file_is_bad(app):
-    store, entries, base, _ = app
+def test_index_and_gate0_keep_their_lists_when_the_tags_file_is_bad(app):
+    store, entries, base, tmp_path = app
+    _configure_audio(store, tmp_path)
     store.write_state("tags", [])  # 객체가 아니다
     with pytest.raises(ValueError, match="객체") as e:
         ranking.load_tags(store)
+    # 캡처 이름은 태그 없이('톤 제목 / 캡처 이름') 보이고, 그 사유를 한 줄로 알린다
+    names = html_lib.escape(f"태그를 읽지 못해 캡처 이름을 태그 없이 보여 줍니다: {e.value}")
     status, _, body = _get(base + "/")
     html = body.decode()
     assert (status, html.count('class="ridges"')) == (200, 0)
-    assert re.findall(r'<p class="note">(분포 꺼짐: [^<]*)</p>', html) == [
-        html_lib.escape(f"분포 꺼짐: {e.value}")
+    assert re.findall(r'<p class="notice bad">([^<]*)</p>', html) == [
+        names,
+        html_lib.escape(f"분포를 그릴 수 없습니다: {e.value}"),
     ]
     assert html.count("<tr data-status=") == len(entries)  # 표는 그대로
+    status, _, body = _get(base + "/gate0")
+    html = body.decode()
+    assert (status, re.findall(r'<p class="notice bad">([^<]*)</p>', html)) == (200, [names])
+    assert [pid for pid, *_ in _rows(html)] == _review_ids(store)
 
 
 def test_index_shortens_a_long_archetype_name_and_keeps_it_in_a_tooltip(app):
@@ -376,8 +429,9 @@ def test_index_shortens_a_long_archetype_name_and_keeps_it_in_a_tooltip(app):
     name = "Very_Long_Archetype_Name_" * 2
     archetypes.add(store, name, "d")
     html = _get(base + "/")[2].decode()
+    shown = _arch(name)
     assert re.findall(r"<text[^>]*>([^<]*)<title>([^<]*)</title></text>", html) == [
-        (f"{name[:23]}… 0", name)
+        (f"{shown[:23]}… 0", shown)
     ]
 
 
@@ -419,6 +473,21 @@ def test_ridgeline_survives_a_subnormal_bandwidth():
     assert re.findall(r'<g class="(ridge[^"]*)">', svg) == ["ridge ridge-all", "ridge"]
 
 
+def test_ridgeline_axis_numbers_stay_inside_the_picture():
+    hi = 100.0  # 가장 넓은 숫자가 오른쪽 끝에 온다
+    svg = web._ridgeline(ranking.Ridges(everyone=[-4.2, hi], rows={}, untagged=[]), "x")
+    (width,) = map(float, re.findall(r'viewBox="0 0 ([\d.]+) ', svg))
+    (size,) = map(float, re.findall(r"\.ridges text\{[^}]*font-size:([\d.]+)px", web._STYLE))
+    marks = re.findall(r'<text x="([\d.]+)" y="[\d.]+" text-anchor="(\w+)">(-?[\d.]+)</text>', svg)
+    assert [t for *_, t in marks] == [f"{m:.1f}" for m in np.linspace(-4.2, hi, 5)]
+    # 숫자 폭은 한 글자 0.6em으로 어림한다. 숫자마다 양 끝이 그림 안에 든다
+    share = {"start": 0.0, "middle": 0.5, "end": 1.0}
+    for x, anchor, text in marks:
+        w = 0.6 * size * len(text)
+        left = float(x) - share[anchor] * w
+        assert (left >= 0, left + w <= width) == (True, True), (x, anchor, text)
+
+
 @pytest.mark.parametrize(
     ("name", "shown"),
     [
@@ -441,7 +510,9 @@ def test_index_says_so_when_no_capture_can_be_drawn(app):
     status, _, body = _get(base + "/")
     html = body.decode()
     assert (status, html.count('class="ridges"')) == (200, 0)
-    assert "그릴 캡처가 없다(결함 없는 앰프 전용 캡처 0개)." in html
+    assert re.findall(r'<p class="empty">([^<]*)</p>', html) == [
+        "그릴 캡처가 없습니다(결함 없는 앰프 전용 캡처 0개)."
+    ]
     assert html.count("<tr data-status=") == len(entries)  # 표는 그대로
 
 
@@ -473,18 +544,49 @@ def test_gate0_decision_post(app):
         d.verdict == "needs_review"
         for d in pipeline.gate0_judgments(store, pipeline.list_profiles(store)).values()
     )
-    status, _ = _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})
-    assert status == 200
+    # 저장하면 그 화면으로 돌아간다(303) — 새로고침해도 다시 저장하지 않는다
+    form = {"profile_id": pid, "decision": "pass"}
+    assert _post(base + "/gate0/decide", form) == (303, "/gate0?di=di")
     assert pipeline.gate0_decisions(store) == {pid: "pass"}
     (rec,) = [r for r in store.read_state("listening") if r["kind"] == "gate0_decision"]
     assert rec["ir_sha256"] == sha
     status, body = _post(base + "/gate0/decide", {"profile_id": pid, "decision": "nope"})
-    assert status == 400
+    assert (status, body) == (400, "결정은 pass|cab: 'nope'")
 
 
 def test_unknown_path_is_404(app):
     _, _, base, _ = app
-    assert _get(base + "/nope")[0] == 404
+    status, ctype, body = _get(base + "/nope")
+    html = body.decode()
+    assert (status, ctype, _texts(html, "h1")) == (404, web.HTML_TYPE, ["찾을 수 없습니다"])
+    assert re.findall(r'<p class="err">([^<]*)</p>', html) == ["없는 주소: /nope"]
+    assert _post(base + "/nope", {}) == (404, "not found")
+
+
+@pytest.mark.parametrize(
+    ("query", "status", "reason"),
+    [
+        (
+            "/archetypes?archetype=%3Cscript%3Ex%3C%2Fscript%3E",
+            404,
+            "없는 아키타입: <script>x</script>",
+        ),
+        ("/?d=%3Cb%3E", 400, "없는 측정값: '<b>'"),
+        ("/gate0?di=%22%3E%3Ci%3E", 404, "없는 DI 클립: '\"><i>'"),
+    ],
+)
+def test_screen_errors_show_the_request_value_as_text(app, query, status, reason):
+    _, _, base, _ = app
+    # 사유에는 요청 값이 들어 있다 — 글자로만 보이고 화면의 일부가 되지 않는다
+    assert _error(base + query) == (status, reason)
+    html = _get(base + query)[2].decode()
+    assert (html.count("<script>"), _texts(html, "h1")) == (1, [ERROR_TITLES[status]])
+    assert re.findall(r'<p class="links">(.*?)</p>', html) == [
+        '<a href="/archetypes">추천으로</a><a href="/guide">안내 보기</a>'
+    ]
+
+
+ERROR_TITLES = {400: "요청을 처리할 수 없습니다", 404: "찾을 수 없습니다"}
 
 
 def test_removed_qtech_listening_routes_are_404(app):
@@ -507,7 +609,7 @@ def test_cross_origin_post_and_foreign_host_are_rejected(app):
     assert _get(base + "/", {"Host": f"evil.example:{port}"})[0] == 403  # DNS rebinding
     assert pipeline.gate0_decisions(store) == {}
     status, _ = _post(base + "/gate0/decide", form, {"Origin": base})
-    assert status == 200
+    assert status == 303
     assert pipeline.gate0_decisions(store) == {pid: "pass"}
 
 
@@ -529,7 +631,7 @@ def test_a_post_body_over_the_cap_is_413_before_it_is_read(app):
     form = {"profile_id": pid, "decision": "pass"}
     fill = web.MAX_FORM_BYTES - len(urllib.parse.urlencode({**form, "pad": ""}))
     status, _ = _post(base + "/gate0/decide", {**form, "pad": "x" * fill})  # 상한까지는 받는다
-    assert (status, pipeline.gate0_decisions(store)) == (200, {pid: "pass"})
+    assert (status, pipeline.gate0_decisions(store)) == (303, {pid: "pass"})
     # 본문은 보내지 않는다 — 서버가 읽으려 들면 시간 초과로 실패한다
     conn = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=5)
     conn.putrequest("POST", "/gate0/decide")
@@ -572,8 +674,13 @@ def test_an_unexpected_error_is_500_with_the_traceback_only_in_the_server_log(
         raise RuntimeError(secret)
 
     monkeypatch.setattr(pipeline, "list_profiles", broken)
-    got = _get(base + "/")
-    assert got == (500, "text/plain; charset=utf-8", b"internal server error")
+    status, ctype, body = _get(base + "/")
+    html = body.decode()
+    assert (status, ctype, _texts(html, "h1")) == (500, web.HTML_TYPE, ["서버 오류가 났습니다"])
+    assert (re.findall(r'<p class="err">([^<]*)</p>', html), secret in html) == (
+        ["internal server error"],
+        False,
+    )
     err = capsys.readouterr().err
     assert ("Traceback" in err, f"RuntimeError: {secret}" in err) == (True, True)
 
@@ -608,14 +715,22 @@ def test_archetype_names_are_escaped_in_the_list_and_url_encoded_in_tab_links(ap
     store, _, base, _ = app
     archetypes.add(store, "A B&C", "x<y")
     html = _get(base + "/archetypes")[2].decode()
-    assert "<li>A B&amp;C — x&lt;y (골든 0)</li>" in html  # 태그가 없으면 탭 없이 목록만 있다
+    # 태그가 없으면 탭 없이 목록만 있다
+    item = '<li><b>A B&amp;C</b><span>x&lt;y</span><span class="note">골든 0</span></li>'
+    assert html.count(item) == 1
     pid = _ids(store)[0]
     store.write_state("tags", {pid: {"label": "one", "tags": [_tag("A B&C", "계열")]}})
     html = _get(base + ALL_TAB)[2].decode()
-    assert '<a href="/archetypes?archetype=A%20B%26C">A B&amp;C (1)</a>' in html
+    tab = '<a class="tab" href="/archetypes?archetype=A%20B%26C">A B&amp;C<span class="n">1</span>'
+    assert (html.count(tab), html.count('<option value="A B&amp;C">A B&amp;C</option>')) == (
+        1,
+        len(_ids(store)),  # 전체 탭의 골든 지정 칸마다
+    )
     html = _get(base + "/archetypes?archetype=A%20B%26C")[2].decode()
-    assert ("<h2>A B&amp;C 후보 (1)</h2>" in html, "<b>A B&amp;C (1)</b>" in html) == (True, True)
-    assert '<input type="hidden" name="archetype" value="A B&amp;C">' in html
+    here = '<span class="tab" aria-current="page">A B&amp;C<span class="n">1</span></span>'
+    assert (html.count("<h2>A B&amp;C</h2>"), html.count(here)) == (1, 1)
+    # 클립 고르기(지금 탭을 지킨다)와 골든 별 폼
+    assert html.count('<input type="hidden" name="archetype" value="A B&amp;C">') == 2
 
 
 # --- DI 클립 고르기 ---
@@ -673,16 +788,17 @@ def test_nav_and_post_links_keep_the_chosen_clip(app):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
     _write_clip(store, "riff")
-    nav = re.findall(r"<nav>(.*)</nav>", _get(f"{base}/gate0?di=riff")[2].decode())[0]
-    assert nav.count("di=riff") == len(web.NAV)
+    assert [href for href, _ in _nav(_get(f"{base}/gate0?di=riff")[2].decode())] == [
+        f"{url}{'&amp;' if '?' in url else '?'}di=riff" for url, _ in web.NAV
+    ]
+    # 저장하면 고른 클립 그대로 그 화면에 돌아간다. 골든은 그 캡처의 줄로 돌아간다
     pid = by_name(entries)["cal-near"].profile_id
     form = {"profile_id": pid, "decision": "pass", "di": "riff"}
-    status, body = _post(base + "/gate0/decide", form)
-    assert (status, 'href="/gate0?di=riff"' in body) == (200, True)
-    form = {"archetype": "Clean_Glassy_Funk", "profile_id": _ids(store)[0], "di": "riff"}
-    status, body = _post(base + "/golden", form)
-    back = 'href="/archetypes?archetype=Clean_Glassy_Funk&amp;di=riff"'
-    assert (status, back in body) == (200, True)
+    assert _post(base + "/gate0/decide", form) == (303, "/gate0?di=riff")
+    gold = _ids(store)[0]
+    form = {"archetype": "Clean_Glassy_Funk", "profile_id": gold, "di": "riff"}
+    back = f"/archetypes?archetype=Clean_Glassy_Funk&di=riff#c-{gold}"
+    assert _post(base + "/golden", form) == (303, back)
 
 
 def test_clip_names_are_escaped_in_html_and_urls(app):
@@ -693,7 +809,7 @@ def test_clip_names_are_escaped_in_html_and_urls(app):
     html = _get(f"{base}/archetypes?di={urllib.parse.quote(name, safe='')}")[2].decode()
     assert ("a&amp;b&quot;c", " selected") in _options(html)
     ids = _ids(store)
-    assert f'src="/audio/{ids[0]}?di=a%26b%22c"' in html
+    assert _srcs(html)[0] == f"/audio/{ids[0]}?di=a%26b%22c"
     assert html.count('<input type="hidden" name="di" value="a&amp;b&quot;c">') == len(ids)
 
 
@@ -752,15 +868,25 @@ def test_play_is_logged_only_after_the_wav_was_read(app, monkeypatch):
 # --- 화면 모양·내비 ---
 
 NAV_NAMES = [
-    ("/guide", "안내"),
-    ("/", "프로파일"),
+    ("/archetypes", "추천"),
+    ("/", "라이브러리"),
     ("/gate0", "캐비넷 확인"),
-    ("/archetypes", "추천·골든"),
+    ("/guide", "안내"),
 ]
 
 
 def _nav(html):
-    return re.findall(r'<a href="([^"]*)">([^<]*)</a>', re.findall(r"<nav>(.*)</nav>", html)[0])
+    """옆 막대의 화면 목록: [(주소, 이름)]."""
+    (nav,) = re.findall(r'<nav id="nav" class="nav" aria-label="화면">(.*?)</nav>', html, re.S)
+    links = re.findall(r'<a href="([^"]*)"[^>]*>(.*?)</a>', nav, re.S)
+    return [(href, re.findall(r"<span>([^<]*)</span>", inner)[0]) for href, inner in links]
+
+
+def _nav_marks(html):
+    """(지금 화면 표시가 붙은 주소들, 캐비넷 확인에 붙은 수들)."""
+    (nav,) = re.findall(r'<nav id="nav"[^>]*>(.*?)</nav>', html, re.S)
+    here = re.findall(r'<a href="([^"]*)" aria-current="page">', nav)
+    return here, re.findall(r'<span class="count" title="확인 필요">(\d+)</span>', nav)
 
 
 def test_nav_shows_names_and_keeps_the_urls_and_the_clip(app):
@@ -772,162 +898,323 @@ def test_nav_shows_names_and_keeps_the_urls_and_the_clip(app):
     assert _nav(_get(f"{base}/gate0?di=riff")[2].decode()) == want
 
 
-def test_page_is_one_offline_file_with_a_shared_stylesheet(app):
-    store, _, base, _ = app
+def test_nav_marks_the_screen_and_counts_the_captures_left_to_check(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    review = _review_ids(store)
+    assert len(review) >= 2
+    pages = {url: _nav_marks(_get(base + url)[2].decode()) for url, _ in NAV_NAMES}
+    assert pages == {url: ([f"{url}?di=di"], [str(len(review))]) for url, _ in NAV_NAMES}
+    assert _post(base + "/gate0/decide", {"profile_id": review[0], "decision": "cab"})[0] == 303
+    assert _nav_marks(_get(base + "/")[2].decode()) == (["/?di=di"], [str(len(review) - 1)])
+    for pid in review[1:]:
+        assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 303
+    assert _nav_marks(_get(base + "/gate0")[2].decode()) == (["/gate0?di=di"], [])  # 다 정했다
+
+
+def test_page_is_one_offline_file(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    for url in ("/archetypes", "/", "/gate0", "/guide", "/nope"):
+        html = _get(base + url)[2].decode()
+        # 스타일·스크립트가 하나씩 안에 있고, 밖에서 받는 자원(글꼴·스크립트·그림)이 없다
+        assert (html.count("<style>"), html.count("<script>")) == (1, 1), url
+        assert re.findall(r"<link|<script [^>]*src|<img|@import|url\(|https?://", html) == [], url
     html = _get(base + "/gate0")[2].decode()
     (css,) = re.findall(r"<style>(.*?)</style>", html, re.S)
-    for rule in (
-        "max-width:960px;margin:0 auto",  # 가운데 정렬된 본문 폭
-        "font-family:system-ui",
-        "@media (prefers-color-scheme:dark)",
-        ":focus-visible{outline:",
-        "}audio{width:280px",  # 재생기 폭 고정
-        "tr:nth-child(odd) td{background:",  # 줄무늬
-        ".rows>li{display:flex;flex-wrap:wrap",  # 좁은 폭에서 줄바꿈되는 행
-        "button[value=pass]{",
-        "button[value=cab]{",
-        ".desc{flex:1 1 240px;max-width:100%;overflow-wrap:break-word}",  # 줄 폭 안에서만 쪼갠다
-        ".rank thead tr:first-child th{vertical-align:top}",  # 등급 이름과 띠의 줄을 맞춘다
-        ".rank tr[data-pid] td:first-child{min-width:14em}",  # 좁은 화면에서도 이름 칸 폭
-        ".ridges{display:block;margin:8px 0;overflow:visible}",  # 끝 눈금 글자가 잘리지 않게
-        ".tip{cursor:help;text-decoration:underline dotted}",  # 마우스를 올리면 설명이 나오는 말
-    ):
-        assert css.count(rule) == 1, rule
-    assert re.findall(r"<link|<script|@import|url\(|https?://", html) == []  # 외부 자원 없음
-    # pass와 cab은 모양(채움·점선 테두리)이 다르고, 글자는 그대로다
-    assert re.findall(r"button\[value=(pass|cab)\]\{([^}]*)\}", css) == [
-        ("pass", "background:var(--accent);border-color:var(--accent);color:var(--on-accent)"),
-        ("cab", "background:transparent;border:2px dashed var(--accent);color:var(--accent)"),
+    assert css.count("@media (prefers-color-scheme:dark)") == 1
+    # 두 결정 단추는 모양이 다르고(채움·점선), 글자는 그대로다
+    looks = dict(re.findall(r"button\[value=(pass|cab)\]\{([^}]*)\}", css))
+    assert (sorted(looks), looks["pass"] != looks["cab"]) == (["cab", "pass"], True)
+    assert re.findall(r'<button name="decision" value="(\w+)">([^<]*)</button>', html) == [
+        ("pass", "앰프 전용"),
+        ("cab", "캐비넷 포함"),
+    ] * len(_review_ids(store))
+
+
+def test_long_tab_rows_and_messages_stay_on_screen():
+    wide, narrow = web._STYLE.split("@media (max-width:900px){")
+    # 아키타입 탭: 넓은 화면은 줄을 바꾸고, 좁은 화면은 한 줄로 두고 옆으로 민다
+    assert re.findall(r"\.tabs\{([^}]*)\}", wide) == [
+        "display:flex;flex-wrap:wrap;gap:4px;margin-bottom:24px"
     ]
-    n_review = sum(
-        d.verdict == "needs_review"
-        for d in pipeline.gate0_judgments(store, pipeline.list_profiles(store)).values()
-    )
-    assert (
-        re.findall(r'<button name="decision" value="(\w+)">([^<]*)</button>', html)
-        == [
-            ("pass", "앰프 전용"),
-            ("cab", "캐비넷 포함"),
-        ]
-        * n_review
-    )
+    assert re.findall(r"\.tabs\{([^}]*)\}", narrow) == ["flex-wrap:nowrap;overflow-x:auto"]
+    # 공백 없는 긴 사유도 알림 상자 안에서 줄을 바꾼다
+    (toast,) = re.findall(r"\.toast\{([^}]*)\}", wide)
+    assert "overflow-wrap:anywhere" in toast.split(";")
+    # 좁은 화면의 단추 줄은 순위 번호가 있는 줄에서만 이름 칸에 맞춰 들인다
+    assert re.findall(r"((?:\.rk~)?\.acts)\{margin-left:(\w+)\}", narrow) == [
+        (".acts", "0"),
+        (".rk~.acts", "40px"),
+    ]
+
+
+def _root_colors(block: str) -> dict[str, str]:
+    """`:root{...}` 한 덩어리의 색 토큰(이름 → #rrggbb, 세 자리는 늘린다)."""
+    found = re.findall(r"--([\w-]+):#([0-9a-f]{6}|[0-9a-f]{3})\b", block)
+    return {k: "#" + (v if len(v) == 6 else "".join(ch * 2 for ch in v)) for k, v in found}
+
+
+def _rgb(color: str) -> tuple[float, float, float]:
+    r, g, b = (int(color[i : i + 2], 16) / 255 for i in (1, 3, 5))
+    return r, g, b
+
+
+def _contrast(a: str, b: str) -> float:
+    """WCAG 대비."""
+
+    def lum(color: str) -> float:
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in _rgb(color))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_accent_family_is_one_blue_that_stays_readable_in_both_themes():
+    light = web._STYLE.split(":root{", 1)[1].split("}", 1)[0]
+    dark = web._STYLE.split("@media (prefers-color-scheme:dark){:root{", 1)[1].split("}", 1)[0]
+    for block in (light, dark):
+        c = _root_colors(block)
+        # 2026-12-09 사용자 지시 '갈색 말고 밝은 계열': 강조색·재생 표시등·등급 색이 모두 파랑 하나
+        roles = ("accent", "lamp", "t1", "t2", "t3")
+        hues = [colorsys.rgb_to_hls(*_rgb(c[k]))[0] * 360 for k in roles]
+        assert [200 <= h <= 225 for h in hues] == [True] * len(roles), hues
+        # 글자로 쓰는 강조색은 어느 바탕에서도 4.5:1, 강조색 단추 위 글자도 4.5:1
+        assert min(_contrast(c["accent"], c[s]) for s in ("bg", "side", "card", "raised")) >= 4.5
+        assert _contrast(c["on-accent"], c["accent"]) >= 4.5
+        # 표시등은 카드 위에서 3:1(글자 아닌 표시)
+        assert _contrast(c["lamp"], c["card"]) >= 3
+        # 등급 색: 기준 앰프 > 같은 계열 > 일부만 맞음 순서로 진하고, 가장 옅은 것도 카드 위 2:1
+        tiers = [_contrast(c[t], c["card"]) for t in ("t1", "t2", "t3")]
+        assert tiers == sorted(set(tiers), reverse=True), tiers
+        assert tiers[-1] >= 2, tiers
+        # 순위 표의 맞춤 칸은 등급 1 색을 최대 55%까지 깐다(p * 0.55%) — 그 위 숫자도 4.5:1
+        cell = "#" + "".join(
+            f"{round(0.55 * a * 255 + 0.45 * b * 255):02x}"
+            for a, b in zip(_rgb(c["t1"]), _rgb(c["card"]), strict=True)
+        )
+        assert _contrast(c["fg"], cell) >= 4.5
+
+
+def test_players_ask_for_no_sound_until_one_is_pressed(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_refs(store)
+    for url in ("/gate0", "/archetypes"):
+        html = _get(base + url)[2].decode()
+        # 소리는 화면 아래 재생 막대 하나에서 난다. 막대는 주소 없이 시작하고, 단추가 주소를 든다
+        assert re.findall(r"<audio[^>]*>", html) == ['<audio id="audio" controls preload="none">']
+        assert len(_srcs(html)) == html.count('class="play"') >= 1
+    assert store.read_state("listening") is None
+    assert list((store.root / render.RENDER_DIR).glob("*")) == []
 
 
 def test_list_items_are_rows_on_every_listening_page(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
     pages = {page: _get(base + page)[2].decode() for page in ("/gate0", "/archetypes")}
-    # 어느 청취 화면이든 '소리는 기준 IR을 거친다'는 안내가 한 번, 첫 재생기보다 앞에 나온다
-    note = f'<p class="note">{IR_NOTE}</p>'
+    # 어느 청취 화면이든 '소리는 기준 IR을 거친다'는 안내가 한 번, 첫 재생 단추보다 앞에 나온다
+    note = f'<p class="hint">{IR_NOTE}</p>'
     assert {page: html.count(note) for page, html in pages.items()} == dict.fromkeys(pages, 1)
-    assert [html.index(note) < html.index("<audio") for html in pages.values()] == [True] * 2
+    assert [html.index(note) < html.index('class="play"') for html in pages.values()] == [True] * 2
     lists = {page: re.findall(r"<(ul|ol)([^>]*)>", html) for page, html in pages.items()}
     assert lists == {
-        "/gate0": [("ul", ' class="rows"')],
-        "/archetypes": [("ul", ""), ("ul", ' class="rows"')],  # 아키타입 목록, 후보 행
+        "/gate0": [("ol", ' class="rows"')],
+        "/archetypes": [("ul", ' class="arch-list"'), ("ol", ' class="rows"')],  # 아키타입, 후보
     }
 
 
-# --- 장비 표시 ---
-
-
-@pytest.mark.parametrize(
-    ("meta", "want"),
-    [
-        ({}, ""),
-        ({"gear_type": "amp", "loudness": -20.0}, ""),  # 보여 줄 키가 없다
-        (dict.fromkeys(("gear_make", "gear_model", "tone_type", "gain"), "T3K-Null"), ""),
-        ({"gear_make": None, "gear_model": "", "tone_type": None, "gain": None}, ""),
-        (
-            {"gear_make": "Fender", "gear_model": "Twin", "tone_type": "clean", "gain": 0.3456},
-            "Fender Twin · clean · gain 0.35",
-        ),
-        ({"gear_make": "Dumble", "gear_model": "Dumble"}, "Dumble"),  # 같으면 한 번만
-        ({"gear_make": "T3K-Null", "gear_model": "JCM800", "gain": 5}, "JCM800 · gain 5.00"),
-        ({"gear_make": "Marshall", "tone_type": "crunch", "gain": True}, "Marshall · crunch"),
-        ({"gear_make": "A&B", "gear_model": "<x>"}, "A&amp;B &lt;x&gt;"),  # 받은 파일의 글자다
-    ],
-)
-def test_gear_label(meta, want):
-    assert web._gear(meta) == (f' <small class="gear">{want}</small>' if want else "")
-
-
-def _gear_of(entry):
-    return f"Acme {entry.spec.tone} · gain {(entry.index % 10) / 10:.2f}"
+# --- 캡처 이름: '톤 제목 / 캡처 이름'(장비 이름은 캡처와 맞지 않는 일이 많아 쓰지 않는다) ---
 
 
 def _texts(html, tag):
-    """`<tag>` 안에서 태그를 걷어 낸, 화면에 보이는 글자."""
-    inner = re.findall(rf"<{tag}[^>]*>(.*?)</{tag}>", html, re.S)
+    """`<tag>` 안에서 태그를 걷어 낸, 화면에 보이는 글자. `<p>`는 `<path>`와 다르다."""
+    inner = re.findall(rf"<{tag}(?:\s[^>]*)?>(.*?)</{tag}>", html, re.S)
     return [" ".join(re.sub(r"<[^>]+>", " ", x).split()) for x in inner]
 
 
-GEAR = r' <small class="gear">([^<]*)</small>'
+ROW = (
+    r'<li class="row" id="c-([0-9a-f]+)">(?:<span class="rk">([^<]*)</span>)?<div class="who">'
+    r'<span class="name">([^<]*)</span><span class="meta">(.*?)</span></div>'
+    r'<div class="acts">(.*?)</div></li>'
+)
 
 
-def test_pages_show_the_gear_of_every_capture(app):
-    store, entries, base, tmp_path = app
+def _rows(html):
+    """후보·확인 목록의 줄: [(id, 순위, 이름, [설명 칸 글자], 단추 HTML)]."""
+    return [
+        (pid, rank, name, re.findall(r"<span[^>]*>([^<]*)</span>", meta), acts)
+        for pid, rank, name, meta, acts in re.findall(ROW, html, re.S)
+    ]
+
+
+def test_pages_name_every_capture_by_tone_title_and_capture_name(app):
+    store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    by_id = {e.profile_id: e for e in entries}
-    html = _get(base + "/")[2].decode()
-    assert sorted(re.findall(rf"<td>([^<]*){GEAR}</td>", html)) == sorted(
-        (f"{e.spec.tone}/{e.path.name}", _gear_of(e)) for e in entries
-    )
-    judg = pipeline.gate0_judgments(store, pipeline.list_profiles(store))
-    review = [p for p in pipeline.list_profiles(store) if p.profile_id in judg]
-    review = [p for p in review if judg[p.profile_id].verdict == "needs_review"]
-    html = _get(base + "/gate0")[2].decode()
-    assert re.findall(rf'<span class="desc">([^<]*){GEAR} 라벨 ', html) == [
-        (p.path.name, _gear_of(by_id[p.profile_id])) for p in review
+    profiles = pipeline.list_profiles(store)
+    by_id = {p.profile_id: p for p in profiles}
+    review, usable = _review_ids(store), _ids(store)
+    # 확인 필요 하나, 추천 대상 하나의 톤 폴더에 TONE3000 이름 파일을 둔다
+    picks = [by_id[review[0]], by_id[usable[0]]]
+    for folder in {p.path.parent for p in picks}:
+        (folder / "tone.json").write_text(json.dumps({"title": f"Pack  {folder.name}", "id": 7}))
+        names = {p.path.stem: f"Capture {p.path.stem}" for p in picks if p.path.parent == folder}
+        (folder / "models.json").write_text(json.dumps(names))
+    names = ranking.display_names(store, profiles)
+    assert [names[p.profile_id] for p in picks] == [
+        f"Pack {p.path.parent.name} / Capture {p.path.stem}" for p in picks
     ]
-    # 판단 수치도 일반어로: 라벨 · 고역 기울기 · 캐비넷 울림 흔적
-    m = {p.path.name: judg[p.profile_id].measurement for p in review}
-    found = re.findall(
-        r'<span class="desc">([^<]*) <small[^>]*>[^<]*</small> 라벨 (.*?) · 고역 기울기 '
-        r"(-?[\d.]+) dB/oct · 캐비넷 울림 흔적 (-?[\d.]+) dB",
-        html,
-    )
-    assert found == [
+    library = _library(_get(base + "/")[2].decode())
+    assert {f: r[1] for f, r in library.items()} == {
+        f"{p.path.parent.name}/{p.path.name}": names[p.profile_id] for p in profiles
+    }
+    # 확인 필요 줄: 이름, 그리고 판단 단서(종류 · 고역 기울기 · 캐비넷 울림 흔적)를 일반어로
+    judg = pipeline.gate0_judgments(store, profiles)
+    m = {pid: judg[pid].measurement for pid in review}
+    assert [(pid, name, meta) for pid, _, name, meta, _ in _rows(_gate0(base))] == [
         (
-            p.path.name,
-            web.REF_LABELS[p.label],
-            f"{m[p.path.name].slope_db_per_oct:.1f}",
-            f"{m[p.path.name].cep_peak_db:.1f}",
+            pid,
+            names[pid],
+            [
+                *([KIND_SHOWN[by_id[pid].label]] if by_id[pid].label else []),
+                f"고역 기울기 {m[pid].slope_db_per_oct:.1f} dB/oct",
+                f"캐비넷 울림 흔적 {m[pid].cep_peak_db:.1f} dB",
+            ],
         )
-        for p in review
+        for pid in review
     ]
-    html = _get(base + "/archetypes")[2].decode()
-    assert re.findall(rf'<span class="desc">(\w+){GEAR} 기술 품질 ', html) == [
-        (pid[:12], _gear_of(by_id[pid])) for pid in _ids(store)
+    full = _rows(_get(base + ALL_TAB)[2].decode())
+    assert [(pid, name) for pid, _, name, _, _ in full] == [(pid, names[pid]) for pid in usable]
+
+
+class _Parsed(HTMLParser):
+    """글자 조각(앞뒤 공백 뺌)과 (태그, 속성, 값). 엔티티는 풀린다.
+
+    이스케이프되지 않은 꺾쇠는 태그로 읽혀 글자에서 빠지고, 따옴표는 속성 값을 끊는다.
+    """
+
+    def __init__(self, html):
+        super().__init__(convert_charrefs=True)
+        self.texts: list[str] = []
+        self.attrs: list[tuple[str, str, str | None]] = []
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        self.attrs += [(tag, k, v) for k, v in attrs]
+
+    def handle_data(self, data):
+        if data.strip():
+            self.texts.append(data.strip())
+
+
+def test_capture_names_from_tone3000_and_tags_stay_text_on_every_screen(app):
+    """톤 제목·캡처 이름(TONE3000)과 태그 이름(에이전트)은 바깥 글자다.
+
+    꺾쇠·따옴표·&가 어느 화면에서든 글자와 속성 값으로 그대로 보인다.
+    """
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    by_id = {p.profile_id: p for p in pipeline.list_profiles(store)}
+    review, usable = _review_ids(store), _ids(store)
+    raw = "<i>\"x\" & 'y'</i>"
+    picks = [by_id[review[0]], by_id[usable[0]]]
+    for folder in {p.path.parent for p in picks}:
+        (folder / "tone.json").write_text(json.dumps({"title": raw, "id": 7}))
+        stems = [p.path.stem for p in picks if p.path.parent == folder]
+        (folder / "models.json").write_text(json.dumps({s: f"{raw} #{s}" for s in stems}))
+    tagged = usable[1]
+    store.write_state("tags", {tagged: {"label": f"{raw} tag", "tags": [_tag(BLUES, "계열")]}})
+    names = ranking.display_names(store, list(by_id.values()))
+    assert [names[pid] for pid in (review[0], usable[0], tagged)] == [
+        *(f"{raw} / {raw} #{p.path.stem}" for p in picks),
+        f"{raw} tag",
     ]
+    # 톤 제목은 그 폴더의 캡처 모두에 붙는다
+    hostile = [pid for pid in by_id if raw in names[pid]]
+    root = pipeline.library_dir(store)
+
+    def file_of(pid):
+        return by_id[pid].path.relative_to(root).as_posix()
+
+    def players(ids):
+        return [
+            (tag, attr, value)
+            for pid in ids
+            for tag, attr, value in [
+                ("button", "data-name", names[pid]),
+                ("button", "aria-label", f"재생: {names[pid]}"),
+            ]
+        ]
+
+    on_review = [pid for pid in review if pid in hostile]
+    on_usable = [pid for pid in usable if pid in hostile]
+    want = {
+        "/": (
+            hostile,
+            [("tr", "data-name", f"{names[pid]} {file_of(pid)}".lower()) for pid in hostile],
+        ),
+        "/gate0": (on_review, players(on_review)),
+        ALL_TAB: (on_usable, players(on_usable)),
+        # 서열 표 줄과 후보 줄에 한 번씩
+        BLUES_TAB: ([tagged, tagged], players([tagged])),
+    }
+    for url, (texts, attrs) in want.items():
+        page = _Parsed(_get(base + url)[2].decode())
+        assert (
+            Counter(t for t in page.texts if raw in t),
+            Counter(a for a in page.attrs if a[2] and raw.lower() in a[2].lower()),
+        ) == (Counter(names[pid] for pid in texts), Counter(attrs)), url
+
+
+def _gate0(base, query=""):
+    return _get(f"{base}/gate0{query}")[2].decode()
+
+
+def _error(url):
+    """화면(GET)의 오류: (상태, 사유). 오류도 HTML 화면이고 사유는 글자로 한 번 나온다."""
+    status, ctype, body = _get(url)
+    (reason,) = re.findall(r'<p class="err">([^<]*)</p>', body.decode())
+    assert ctype == web.HTML_TYPE
+    return status, html_lib.unescape(reason)
 
 
 # --- Gate 0 기준 예시 ---
 
 REF_META = {
     "amp": [
-        ("a_plexi.nam", {"gear_make": "Marshall", "gear_model": "Plexi", "gain": 0.6}),
-        ("b_null.nam", {"gear_make": "T3K-Null", "gear_model": "T3K-Null"}),
+        ("a_plexi.nam", {"name": "Plexi  1959 Lead", "gear_make": "Marshall", "gain": 0.6}),
+        ("b_null.nam", {"gear_make": "T3K-Null", "gear_model": "T3K-Null"}),  # 이름이 없다
     ],
-    "amp_cab": [("twin.nam", {"gear_make": "Fender", "gear_model": "Twin 2x12", "gain": 0.25})],
+    "amp_cab": [("twin.nam", {"name": "Twin 2x12", "gear_make": "Fender"})],
 }
 REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
-IR_NOTE = "이 화면의 모든 재생은 기준 캐비넷 IR을 한 번 거친 소리다."
-# 기준 예시 안내 한 줄: 재생기마다 어떻게 들리는지와 그것이 판단 단서라는 것
+IR_NOTE = "모든 소리는 기준 캐비넷 IR을 한 번 거칩니다"
+# 기준 예시 안내: 재생기마다 어떻게 들리는지와 그것이 판단 단서라는 것
 REF_NOTES = [
-    "앰프 전용 캡처는 보통의 앰프 소리다. 풀 리그 캡처와 합성은 캐비넷이 두 번 걸려 먹먹하다 — "
-    "이 먹먹함이 판단 단서다.",
+    "앰프 전용 캡처는 보통의 앰프 소리입니다.",
+    "풀 리그 캡처와 합성은 캐비넷이 두 번 걸려 먹먹합니다. 이 먹먹함이 판단 단서입니다.",
 ]
 # '확인 필요' 설명: 무엇을 확인하는지와 저장 방식 → 두 버튼의 뜻 → 수치 읽는 법
 REVIEW_HELP = [
-    "엔진이 캐비넷 포함 여부를 정하지 못한 캡처다. 듣고 누르면 바로 저장된다.",
+    "엔진이 캐비넷이 들었는지 가르지 못한 캡처입니다. 듣고 고르면 바로 저장됩니다.",
     "고역이 가파르게 떨어질수록(고역 기울기가 더 큰 음수), 캐비넷 울림 흔적이 클수록 "
-    "캐비넷일 가능성이 크다.",
+    "캐비넷일 가능성이 큽니다.",
 ]
 REVIEW_BUTTONS = {
-    "앰프 전용": "캐비넷 없음. 점수·추천 대상에 넣는다.",
-    "캐비넷 포함": "캐비넷 있음. 대상에서 뺀다.",
+    "앰프 전용": "캐비넷이 없습니다. 추천 대상에 넣습니다.",
+    "캐비넷 포함": "캐비넷이 들어 있습니다. 추천에서 뺍니다.",
 }
+
+
+def _h2(html):
+    """`<h2>` 제목들(개수 표시는 뺀다)."""
+    return [re.sub(r" ?<span[^>]*>.*?</span>", "", t) for t in re.findall(r"<h2>(.*?)</h2>", html)]
+
+
+def _card(html, title):
+    """제목이 `title`로 시작하는 카드: 제목 뒤부터 그 카드 끝까지."""
+    return html.split(f"<h2>{title}")[1].split("</section>")[0]
 
 
 def _sha(path):
@@ -990,11 +1277,12 @@ def test_gate0_says_so_when_nothing_needs_review(app):
     review = _review_ids(store)
     assert len(review) >= 1  # 픽스처에 확인할 캡처가 있어야 비우는 의미가 있다
     for pid in review:
-        assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
-    html = _get(base + "/gate0")[2].decode()
-    after = html.split("<h2>확인 필요</h2>")[1]
-    assert (_texts(after, "p"), _srcs(after)) == ([*REVIEW_HELP, "확인할 캡처가 없다."], [])
+        assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 303
+    html = _gate0(base)
+    after = _card(html, "확인 필요")
+    assert (_texts(after, "p"), _srcs(after)) == ([*REVIEW_HELP, "확인할 캡처가 없습니다."], [])
     assert re.findall(r"<(ul|ol)[ >]", after) == []  # 빈 목록 대신 위 한 줄
+    assert re.findall(r'<h2>확인 필요 <span class="n">(\d+)</span></h2>', html) == ["0"]
 
 
 @pytest.mark.parametrize(
@@ -1012,16 +1300,16 @@ def test_gate0_reference_section_is_omitted_without_examples(app, folders):
         (store.root / "gate0_reference" / name).mkdir(parents=True)
     status, _, body = _get(base + "/gate0")
     html = body.decode()
-    assert status == 200
-    assert re.findall(r"<h2>([^<]*)</h2>", html) == ["확인 필요"]
+    assert (status, _h2(html)) == (200, ["확인 필요"])
     assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in _review_ids(store)]
     # 무엇을 확인하는지와 두 버튼의 뜻이 제목과 목록 사이에 나온다
-    help_html = html.split("<h2>확인 필요</h2>")[1].split('<ul class="rows">')[0]
+    card = _card(html, "확인 필요")
+    help_html = card.split('<ol class="rows">')[0]
     assert _texts(help_html, "p") == REVIEW_HELP
     assert (
         dict(zip(_texts(help_html, "dt"), _texts(help_html, "dd"), strict=True)) == REVIEW_BUTTONS
     )
-    assert list(REVIEW_BUTTONS) == re.findall(r">([^<]*)</button>", html)[-2:]  # 버튼 글자 그대로
+    assert list(REVIEW_BUTTONS) == re.findall(r">([^<]*)</button>", card)[-2:]  # 버튼 글자 그대로
 
 
 @pytest.mark.parametrize(
@@ -1039,39 +1327,43 @@ def test_gate0_reference_players_come_before_the_review_items(app, kinds, cab_ir
     _write_clip(store, "riff")
     _write_refs(store, kinds, cab_ir)
     review = _review_ids(store)
-    html = _get(f"{base}/gate0?di=riff")[2].decode()
-    assert re.findall(r"<h2>([^<]*)</h2>", html) == ["기준 예시", "확인 필요"]
+    html = _gate0(base, "?di=riff")
+    assert _h2(html) == ["기준 예시", "확인 필요"]
     assert _srcs(html) == [
         *_ref_srcs(kinds, cab_ir, "riff"),
         *[f"/audio/{pid}?di=riff" for pid in review],
     ]
-    section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
-    assert (_texts(section, "p"), section.count("<table")) == (REF_NOTES, 0)
+    section = _card(html, "기준 예시")
+    head = section.split('<div class="refs">')[0]
+    assert (_texts(head, "p"), section.count("<table")) == (REF_NOTES, 0)
 
 
 def test_gate0_reference_section_names_each_example_and_leaves_the_review_list_alone(app):
     store, entries, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    before = _get(base + "/gate0")[2].decode()
+    before = _gate0(base)
     review = _review_ids(store)
     assert before.count('name="profile_id"') == len(review) >= 1
     _write_refs(store)
-    html = _get(base + "/gate0")[2].decode()
-    # DI 클립 고르기 바로 아래, 확인 필요 항목 위
-    assert html.index("클립 적용") < html.index("<h2>기준 예시</h2>") < html.index("<h2>확인 필요")
-    section, items = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")
-    # 안내 한 줄 → 예시 카드
-    assert _texts(section, "p") == REF_NOTES
-    assert section.index("<p") < section.index('<div class="refs">')
-    # 파일 이름마다 카드 하나: 위 칸은 앰프 전용 캡처, 아래 칸은 풀 리그 캡처
-    assert _texts(section, "section") == [
-        f"a_plexi Marshall Plexi · gain 0.60 앰프 전용 캡처 {REF_CAB} 예시 없음",
-        f"b_null 앰프 전용 캡처 {REF_CAB} 예시 없음",  # 장비 표시할 값이 없다
-        "twin 예시 없음 Fender Twin 2x12 · gain 0.25 풀 리그 캡처(Amp + Cab)",
+    html = _gate0(base)
+    # 옆 막대의 클립 고르기 다음, 확인 필요 항목 위
+    assert (
+        html.index('<form class="clip"')
+        < html.index("<h2>기준 예시</h2>")
+        < html.index("<h2>확인 필요")
+    )
+    head, cards = _card(html, "기준 예시").split('<div class="refs">')
+    assert _texts(head, "p") == REF_NOTES  # 안내 → 예시 카드
+    # 파일 이름마다 카드 하나: 위 칸은 앰프 전용 캡처, 아래 칸은 풀 리그 캡처. 캡처 이름은 함께
+    assert _texts(cards, "article") == [
+        f"a_plexi 앰프 전용 캡처 Plexi 1959 Lead {REF_CAB} 예시 없음",
+        f"b_null 앰프 전용 캡처 {REF_CAB} 예시 없음",  # 이름이 없다
+        "twin 예시 없음 풀 리그 캡처(Amp + Cab) Twin 2x12",
     ]
-    assert re.findall(r"<(ul|ol)([^>]*)>", html) == [("ul", ' class="rows"')]
-    # 예시는 라이브러리 밖이다: 확인 필요 항목·프로파일 표는 그대로
-    assert (_review_ids(store), items) == (review, before.split("<h2>확인 필요</h2>")[1])
+    assert re.findall(r"<(ul|ol)([^>]*)>", html) == [("ol", ' class="rows"')]
+    # 예시는 라이브러리 밖이다: 확인 필요 항목·라이브러리 표는 그대로
+    items = html.split("<h2>확인 필요")[1]
+    assert (_review_ids(store), items) == (review, before.split("<h2>확인 필요")[1])
     assert re.findall(r'name="profile_id" value="(\w+)"', html) == review
     assert re.findall(r'name="di" value="([^"]*)"', html) == ["di"] * len(review)
     assert _get(base + "/")[2].decode().count("<tr data-status=") == len(entries)
@@ -1081,18 +1373,17 @@ def test_gate0_reference_cards_pair_the_two_captures_of_one_amp_by_file_name(app
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
     metas = {
-        "amp": [("x.nam", {"gear_model": "X amp"}), ("y.nam", {"gear_model": "Y amp"})],
-        "amp_cab": [("y.nam", {"gear_model": "Y rig"}), ("z&co.nam", {"gear_model": "Z rig"})],
+        "amp": [("x.nam", {"name": "X amp"}), ("y.nam", {"name": "Y amp"})],
+        "amp_cab": [("y.nam", {"name": "Y rig"}), ("z&co.nam", {"name": "Z <rig>"})],
     }
     _write_refs(store, metas=metas)
-    html = _get(base + "/gate0")[2].decode()
-    section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
-    # 이름순이라 두 폴더의 순서가 같다. 파일 이름의 글자는 이스케이프한다
+    section = _card(_gate0(base), "기준 예시")
+    # 이름순이라 두 폴더의 순서가 같다. 파일 이름·캡처 이름의 글자는 이스케이프한다
     assert _texts(section, "h3") == ["x", "y", "z&amp;co"]
-    assert _texts(section, "section") == [
-        f"x X amp 앰프 전용 캡처 {REF_CAB} 예시 없음",
-        f"y Y amp 앰프 전용 캡처 {REF_CAB} Y rig 풀 리그 캡처(Amp + Cab)",
-        "z&amp;co 예시 없음 Z rig 풀 리그 캡처(Amp + Cab)",
+    assert _texts(section, "article") == [
+        f"x 앰프 전용 캡처 X amp {REF_CAB} 예시 없음",
+        f"y 앰프 전용 캡처 Y amp {REF_CAB} 풀 리그 캡처(Amp + Cab) Y rig",
+        "z&amp;co 예시 없음 풀 리그 캡처(Amp + Cab) Z &lt;rig&gt;",
     ]
     q = "/gate0-ref-audio?kind={}&amp;index={}&amp;cab={}&amp;di=di"
     assert _srcs(section) == [
@@ -1187,9 +1478,8 @@ def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
     paths = _write_refs(store)
     paths["cab_ir", "a_cab.wav"].write_bytes(b"not audio")
     paths["amp_cab", "twin.nam"].write_text("not json")
-    html = _get(base + "/gate0")[2].decode()  # 화면은 뜬다 — 읽지 못한 예시는 이름만 보인다
-    section = html.split("<h2>기준 예시</h2>")[1].split("<h2>확인 필요</h2>")[0]
-    assert _texts(section, "section")[-1] == "twin 예시 없음 풀 리그 캡처(Amp + Cab)"
+    section = _card(_gate0(base), "기준 예시")  # 화면은 뜬다 — 읽지 못한 예시는 이름만 보인다
+    assert _texts(section, "article")[-1] == "twin 예시 없음 풀 리그 캡처(Amp + Cab)"
     status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp&index=0&cab=1")
     assert (status, "a_cab.wav" in body.decode()) == (409, True)
     status, _, body = _get(f"{base}/gate0-ref-audio?kind=amp_cab&index=0&cab=0")
@@ -1201,25 +1491,34 @@ def test_unreadable_gate0_reference_files_are_409_with_their_name(app):
 
 
 def _group_sections(html):
-    """`<h2>` 구역들: [(제목, 구역 HTML)]. 아키타입 탭은 '이름 후보 (n)', 전체 탭은 '후보'."""
-    parts = re.split(r"<h2>([^<]*)</h2>", html)[1:]
-    return list(zip(parts[0::2], parts[1::2], strict=True))
+    """본문의 `<h2>` 구역들: [(제목, 구역 HTML)]. 제목의 개수 표시는 뺀다.
+
+    아키타입 탭은 그 아키타입의 이름, 전체 탭과 태그가 없는 화면은 '후보'다.
+    """
+    main = html.split('<main id="main">')[1].split("</main>")[0]
+    parts = re.split(r"<h2>(.*?)</h2>", main)[1:]
+    titles = [re.sub(r" ?<span[^>]*>.*?</span>", "", t) for t in parts[0::2]]
+    return list(zip(titles, parts[1::2], strict=True))
 
 
 def _tabs(html):
-    """탭 줄: [(보이는 글자, 링크 — 지금 보는 탭은 링크가 아니라 "")]. 탭 줄이 없으면 []."""
-    row = "".join(re.findall(r'<p class="tabs">(.*?)</p>', html, re.S))
-    found = re.findall(r'<(?:b|a href="([^"]*)")>([^<]*)</[ab]>', row)
-    return [(text, html_lib.unescape(href)) for href, text in found]
+    """탭 줄: [(이름, 개수, 링크 — 지금 보는 탭은 링크가 아니라 "")]. 탭 줄이 없으면 []."""
+    row = "".join(re.findall(r'<nav class="tabs"[^>]*>(.*?)</nav>', html, re.S))
+    found = re.findall(
+        r'<(?:span class="tab" aria-current="page"|a class="tab" href="([^"]*)")>'
+        r'([^<]*)<span class="n">(\d+)</span>',
+        row,
+    )
+    return [(text, n, html_lib.unescape(href)) for href, text, n in found]
 
 
 BLUES, CLEAN = "Blues_EoB_Vocal", "Clean_Glassy_Funk"
 BLUES_TAB = f"/archetypes?archetype={BLUES}"
 CLEAN_TAB = f"/archetypes?archetype={CLEAN}"
 ALL_TAB = "/archetypes?all=1"
-ORDER_NOTE = "순서는 등급(기준 앰프 &gt; 같은 계열 &gt; 일부만 맞음)이 먼저, 그다음 점수다."
+ORDER_NOTE = "순서는 등급(기준 앰프 &gt; 같은 계열 &gt; 일부만 맞음)이 먼저, 그다음 점수입니다."
 TIER_SHOWN = {"핵심": "기준 앰프", "계열": "같은 계열", "약함": "일부만 맞음"}  # 저장 값 → 화면
-ROW = rf'<span class="desc">([^<]*){GEAR} ([^<]*) <small class="why">([^<]*)</small></span>'
+CHART_NOTE = "위쪽 후보가 소리 특징마다 전체 후보 중 어디에 있는지 봅니다."
 
 
 def _tag(archetype, tier, why="근거"):
@@ -1241,17 +1540,33 @@ def _defects(store):
     return pipeline.qtech_defects(store, pipeline.list_profiles(store))
 
 
-def _desc(r):
-    """서열 한 줄의 글: 순위·이름·등급·점수(결함 캡처는 순위와 점수가 없다)."""
-    head = "순위 없음" if r.rank is None else str(r.rank)
-    score = "" if r.fit is None else f" · {r.fit:.1f}점"  # 정렬에 쓴 자릿수 그대로 보인다
-    return html_lib.escape(f"{head}. {r.label} — {TIER_SHOWN[r.tier]}{score}")
+def _want_row(r, quality):
+    """서열 한 줄: (id, 순위, 이름, [등급, 점수, 기술 품질 또는 결함, 근거]).
+
+    결함 캡처는 순위가 '—'이고 점수가 없다. 점수는 정렬에 쓴 자릿수 그대로 보인다.
+    """
+    return (
+        r.profile_id,
+        "—" if r.rank is None else str(r.rank),
+        html_lib.escape(r.label),
+        [
+            TIER_SHOWN[r.tier],
+            *([] if r.fit is None else [f"점수 {r.fit:.1f}"]),
+            quality,
+            *([html_lib.escape(r.why)] if r.why else []),
+        ],
+    )
+
+
+def _stars(rows):
+    """줄마다 골든 별의 상태('true'·'false'), 별이 없으면 None."""
+    found = [re.findall(r'class="star" aria-pressed="(\w+)"', acts) for *_, acts in rows]
+    return [star[0] if star else None for star in found]
 
 
 def test_archetypes_page_shows_the_engine_ranking_one_archetype_per_tab(app):
-    store, entries, base, tmp_path = app
+    store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    by_id = {e.profile_id: e for e in entries}
     q = _usable(store)
     ids = list(q)
     a, b = ids[1], ids[0]
@@ -1265,49 +1580,45 @@ def test_archetypes_page_shows_the_engine_ranking_one_archetype_per_tab(app):
         },
     )
     want = ranking.rank(store, BLUES, _defects(store))
-    assert [r.profile_id for r in want.rows] == [
-        a,
-        b,
-    ]  # 미드가 큰 쪽이 위(서열 자체는 test_ranking)
-    # 탭을 고르지 않으면 첫 아키타입이다
+    assert [r.profile_id for r in want.rows] == [a, b]  # 미드가 큰 쪽이 위(서열은 test_ranking)
+    # 탭을 고르지 않으면 첫 아키타입이다. 제목은 밑줄을 띄어 쓴 이름
     names = [x.name for x in archetypes.load(store)]
     shown = {"/archetypes": CLEAN_TAB, BLUES_TAB: BLUES_TAB, CLEAN_TAB: CLEAN_TAB, ALL_TAB: ALL_TAB}
     pages = {url: _get(base + url)[2].decode() for url in shown}
     assert {url: [title for title, _ in _group_sections(html)] for url, html in pages.items()} == {
-        "/archetypes": [f"{names[0]} 후보 (1)"],
-        BLUES_TAB: [f"{BLUES} 후보 (2)"],
-        CLEAN_TAB: [f"{CLEAN} 후보 (1)"],
+        "/archetypes": [_arch(names[0])],
+        BLUES_TAB: [_arch(BLUES)],
+        CLEAN_TAB: [_arch(CLEAN)],
         ALL_TAB: ["후보"],
     }
     # 탭 줄: 아키타입 전부와 '전체'. 지금 보는 탭만 링크가 아니다
     counts = ranking.counts(store, _defects(store))
-    tabs = [(f"{n} ({counts[n]})", f"/archetypes?archetype={n}") for n in names]
-    tabs.append((f"전체 ({len(ids)})", ALL_TAB))
+    tabs = [(_arch(n), str(counts[n]), f"/archetypes?archetype={n}") for n in names]
+    tabs.append(("전체", str(len(ids)), ALL_TAB))
     assert {url: _tabs(html) for url, html in pages.items()} == {
-        url: [(text, "" if tab == shown[url] else tab + "&di=di") for text, tab in tabs]
+        url: [(text, n, "" if tab == shown[url] else tab + "&di=di") for text, n, tab in tabs]
         for url in pages
     }
     # 탭 화면이 추천이다: 위쪽의 아키타입 목록과 /recommend 링크는 없다
-    assert [html.count("/recommend") + html.count("<ul>") for html in pages.values()] == [0] * 4
+    assert [html.count("/recommend") + html.count("<ul") for html in pages.values()] == [0] * 4
     bodies = {url: _group_sections(html)[0][1] for url, html in pages.items()}
     blues, full = bodies[BLUES_TAB], bodies[ALL_TAB]
-    # 아키타입 설명·골든 수 → 순서 규칙 → 점수의 뜻. 한 줄에 한 사실
+    # 설명 → 후보·골든 수 → 그림 안내 → 순서 규칙 → 점수의 뜻. 한 줄에 한 사실
     described = html_lib.escape(archetypes.get(store, BLUES).description)
     assert _texts(blues, "p") == [
-        f"{described} · 골든 0개",
+        described,
+        "후보 2 · 골든 0",
+        CHART_NOTE,
         ORDER_NOTE,
-        f"점수는 {' · '.join(want.terms)}에서 후보 중 위치(%)의 평균이다. 귀로 확인하지 않았다.",
+        f"점수는 {' · '.join(want.terms)}에서 후보 중 위치(%)의 평균입니다. "
+        "귀로 확인한 값이 아닙니다.",
     ]
-    # 서열 줄: 순위·이름·등급·점수, 장비, Q_tech, 등급의 근거
-    assert re.findall(ROW, blues) == [
-        (
-            _desc(r),
-            _gear_of(by_id[r.profile_id]),
-            f"기술 품질 {q[r.profile_id]:.1f}",
-            w,
-        )
-        for r, w in zip(want.rows, ["Dumble &amp; co", "근거"], strict=True)
+    # 서열 줄: 순위·이름, 등급·점수·기술 품질·등급의 근거
+    rows = _rows(blues)
+    assert [row[:4] for row in rows] == [
+        _want_row(r, f"기술 품질 {q[r.profile_id]:.1f}") for r in want.rows
     ]
+    assert [row[3][-1] for row in rows] == ["Dumble &amp; co", "근거"]
     assert _srcs(blues) == [f"/audio/{a}?di=di", f"/audio/{b}?di=di"]
     assert re.findall(r'name="(profile_id|archetype)" value="([^"]*)"', blues) == [
         ("profile_id", a),
@@ -1315,7 +1626,7 @@ def test_archetypes_page_shows_the_engine_ranking_one_archetype_per_tab(app):
         ("profile_id", b),
         ("archetype", BLUES),
     ]
-    assert (blues.count("<select"), blues.count("<button>골든 지정</button>")) == (0, 2)
+    assert (blues.count("<select"), _stars(rows)) == (0, ["false", "false"])
     # 전체 탭은 라이브러리 전부를 아키타입 고르는 칸과 함께 보여 준다
     assert _srcs(full) == [f"/audio/{pid}?di=di" for pid in ids]
     assert (full.count("<select"), full.count("<button>골든 지정</button>")) == (len(ids),) * 2
@@ -1329,34 +1640,54 @@ def test_a_golden_stays_in_the_ranking_as_a_mark_and_its_rank_is_shown(app):
     set_features(store, b, _mid_sound(1.0))
     tags = {p: {"label": p[:4], "tags": [_tag(BLUES, "계열")]} for p in (a, b)}
     store.write_state("tags", tags)
-    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": b})[0] == 200
+    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": b})[0] == 303
     assert [g.profile_id for g in archetypes.get(store, BLUES).goldens] == [b]
     ((title, blues),) = _group_sections(_get(base + BLUES_TAB)[2].decode())
-    rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
-    # 골든은 목록에서 빠지지 않는다: 같은 자리에 남고 버튼 자리에 표시만 붙는다
-    assert (title, _srcs(blues)) == (
-        f"{BLUES} 후보 (2)",
+    # 골든은 목록에서 빠지지 않는다: 같은 자리에 남고 별만 켜진다
+    assert (title, _srcs(blues), _stars(_rows(blues))) == (
+        _arch(BLUES),
         [f"/audio/{a}?di=di", f"/audio/{b}?di=di"],
+        ["false", "true"],
     )
-    assert [("골든으로 지정됨" in r, "<button>골든 지정</button>" in r) for r in rows] == [
-        (False, True),
-        (True, False),
-    ]
     want = ranking.rank(store, BLUES, _defects(store))
-    ranks = [r.rank for r in want.rows if r.golden]
-    assert ranks == [2]
-    notes = _texts(blues, "p")
-    assert (notes[0].endswith(" · 골든 1개"), notes[-1]) == (True, "골든의 순위: 2")
+    assert [r.rank for r in want.rows if r.golden] == [2]
+    assert _texts(blues, "p")[1] == "후보 2 · 골든 1 · 골든의 순위 2"
     # 태그가 없는 캡처도 '전체' 탭에서 골든이 될 수 있다 — 서열에는 없으니 그 수를 알린다
     untagged = _ids(store)[2]
-    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": untagged})[0] == 200
+    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": untagged})[0] == 303
     ((_, blues),) = _group_sections(_get(base + BLUES_TAB)[2].decode())
     notes = _texts(blues, "p")
-    assert (notes[0].endswith(" · 골든 2개"), notes[-2:]) == (
-        True,
-        ["골든의 순위: 2", "순위에 없는 골든 1개(이 아키타입의 태그가 없다)."],
+    assert (notes[1], notes[-1]) == (
+        "후보 2 · 골든 2 · 골든의 순위 2",
+        "순위에 없는 골든 1개는 이 아키타입의 태그가 없습니다.",
     )
     assert _srcs(blues) == [f"/audio/{a}?di=di", f"/audio/{b}?di=di"]
+
+
+def test_the_star_marks_and_unmarks_a_golden(app):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    a = _ids(store)[0]
+    store.write_state("tags", {a: {"label": "x", "tags": [_tag(BLUES, "계열")]}})
+
+    def shown():
+        ((_, blues),) = _group_sections(_get(base + BLUES_TAB)[2].decode())
+        goldens = [g.profile_id for g in archetypes.get(store, BLUES).goldens]
+        return _stars(_rows(blues)), blues.count('name="remove" value="1"'), goldens
+
+    assert shown() == (["false"], 0, [])
+    form = {"archetype": BLUES, "profile_id": a}
+    back = (303, f"{BLUES_TAB}&di=di#c-{a}")  # 그 캡처의 줄로 돌아간다
+    assert _post(base + "/golden", form) == back
+    assert shown() == (["true"], 1, [a])  # 켜진 별은 누르면 해제하는 폼이다
+    assert _post(base + "/golden", {**form, "remove": "1"}) == back
+    assert shown() == (["false"], 0, [])
+    # 해제 표시는 1만 받는다. 골든이 아닌 것을 해제하면 사유를 알린다
+    status, text = _post(base + "/golden", {**form, "remove": "yes"})
+    assert (status, text) == (400, "remove는 1이거나 없어야 한다: 'yes'")
+    assert shown() == (["false"], 0, [])
+    status, text = _post(base + "/golden", {**form, "remove": "1"})
+    assert (status, f"골든이 아니다: {a}" in text) == (409, True)
 
 
 def test_ranking_tab_lists_a_defect_capture_last_with_its_reason_and_no_button(app):
@@ -1374,12 +1705,12 @@ def test_ranking_tab_lists_a_defect_capture_last_with_its_reason_and_no_button(a
     ((_, blues),) = _group_sections(body.decode())
     want = ranking.rank(store, BLUES, _defects(store))
     assert [(r.profile_id, r.rank) for r in want.rows] == [(ok, 1), (bad, None)]
-    assert [(text, note) for text, _, note, _ in re.findall(ROW, blues)] == [
-        (_desc(want.rows[0]), f"기술 품질 {_usable(store)[ok]:.1f}"),
-        ("순위 없음. bad — 기준 앰프", f"결함: {DEFECT_SHOWN['tail_dropout_ratio']}"),
+    rows = _rows(blues)
+    assert [row[:4] for row in rows] == [
+        _want_row(want.rows[0], f"기술 품질 {_usable(store)[ok]:.1f}"),
+        (bad, "—", "bad", ["기준 앰프", f"결함: {DEFECT_SHOWN['tail_dropout_ratio']}", "근거"]),
     ]
-    rows = re.findall(r"<li>(.*?)</li>", blues, re.S)
-    assert ["<button>골든 지정</button>" in r for r in rows] == [True, False]
+    assert _stars(rows) == ["false", None]  # 결함 캡처에는 별이 없다
     assert _srcs(blues) == [f"/audio/{pid}?di=di" for pid in (ok, bad)]  # 결함 캡처도 들어 본다
     ((_, full),) = _group_sections(_get(base + ALL_TAB)[2].decode())
     left = [pid for pid in ids if pid != bad]
@@ -1409,7 +1740,8 @@ def test_archetype_tab_survives_a_clip_change_and_a_golden_post(app):
     }
     pages = {url: _get(base + url)[2].decode() for url in keep}
     assert {
-        url: re.findall(r'<form method="get"><p>(.*?)<label>', html) for url, html in pages.items()
+        url: re.findall(r'<form class="clip" method="get" action="/archetypes">(.*?)<label', html)
+        for url, html in pages.items()
     } == {url: [f'<input type="hidden" name="{k}" value="{v}">'] for url, (k, v) in keep.items()}
     # 지정 폼: 아키타입 탭은 아키타입이 정해져 있고, 전체 탭은 돌아올 탭을 함께 보낸다
     mark = '<input type="hidden" name="all" value="1">'
@@ -1419,11 +1751,9 @@ def test_archetype_tab_survives_a_clip_change_and_a_golden_post(app):
         ALL_TAB: 1 + len(ids),
     }
     form = {"archetype": CLEAN, "profile_id": a, "di": "riff"}
-    status, body = _post(base + "/golden", form)
-    assert (status, f'href="{CLEAN_TAB}&amp;di=riff"' in body) == (200, True)
+    assert _post(base + "/golden", form) == (303, f"{CLEAN_TAB}&di=riff#c-{a}")
     form = {"archetype": BLUES, "profile_id": b, "all": "1"}
-    status, body = _post(base + "/golden", form)
-    assert (status, f'href="{ALL_TAB}&amp;di=di"' in body) == (200, True)
+    assert _post(base + "/golden", form) == (303, f"{ALL_TAB}&di=di#c-{b}")
 
 
 @pytest.mark.parametrize("tags", [None, {}])
@@ -1439,16 +1769,17 @@ def test_archetypes_page_without_tags_lists_every_capture_and_shows_no_tabs(app,
         status, _, body = _get(base + url)
         html = body.decode()
         assert (status, [title for title, _ in _group_sections(html)]) == (200, ["후보"])
-        assert (_tabs(html), html.count(".tabs{"), html.count('class="tabs"')) == ([], 1, 0)
+        # '.tabs{'는 스타일시트에만 있다 — 탭 요소는 없다
+        tab_rules = web._STYLE.count(".tabs{")
+        assert (_tabs(html), html.count(".tabs{"), html.count('class="tabs"')) == ([], tab_rules, 0)
         assert _srcs(html) == [f"/audio/{pid}?di=di" for pid in ids]
         # 탭이 없을 때만 아키타입 목록을 보여 준다(링크 없음)
-        top = html.split("<ul>")[1].split("</ul>")[0]
+        top = html.split('<ul class="arch-list">')[1].split("</ul>")[0]
         assert _texts(top, "li") == [
-            html_lib.escape(f"{x.name} — {x.description} (골든 0)") for x in items
+            html_lib.escape(f"{_arch(x.name)} {x.description} 골든 0") for x in items
         ]
         assert top.count("<a ") == 0
-    status, _, body = _get(base + "/archetypes?archetype=No_Such")
-    assert (status, "없는 아키타입: No_Such" in body.decode()) == (404, True)
+    assert _error(base + "/archetypes?archetype=No_Such") == (404, "없는 아키타입: No_Such")
 
 
 def test_archetype_tab_without_candidates_is_an_empty_list_with_its_notes(app):
@@ -1460,11 +1791,15 @@ def test_archetype_tab_without_candidates_is_an_empty_list_with_its_notes(app):
     ((title, body),) = _group_sections(
         _get(base + "/archetypes?archetype=Britpop_Wall")[2].decode()
     )
-    assert (title, _texts(body, "li"), _srcs(body)) == ("Britpop_Wall 후보 (0)", [], [])
-    assert _texts(body, "p") == ["Oasis · 골든 0개", ORDER_NOTE, "이 아키타입은 소리 점수가 없다."]
+    assert (title, _texts(body, "li"), _srcs(body)) == ("Britpop Wall", [], [])
+    assert _texts(body, "p") == [
+        "Oasis",
+        "후보 0 · 골든 0",
+        ORDER_NOTE,
+        "이 아키타입은 소리 점수가 없습니다.",
+        "이 아키타입에 든 캡처가 없습니다.",
+    ]
     assert (body.count("<table"), body.count("<svg")) == (0, 0)  # 서명이 없으면 서열 표도 없다
-    status, _, body = _get(base + "/archetypes?archetype=No_Such")
-    assert (status, "없는 아키타입: No_Such" in body.decode()) == (404, True)
 
 
 def test_ranking_tab_skips_tags_of_captures_that_left_the_library_and_says_so(app):
@@ -1475,8 +1810,12 @@ def test_ranking_tab_skips_tags_of_captures_that_left_the_library_and_says_so(ap
     store.write_state("tags", tags)
     status, _, body = _get(base + BLUES_TAB)
     ((title, blues),) = _group_sections(body.decode())
-    assert (status, title, _srcs(blues)) == (200, f"{BLUES} 후보 (1)", [f"/audio/{pid}?di=di"])
-    assert _texts(blues, "p")[-1] == "라이브러리 밖이거나 측정 안 된 태그 1개는 건너뛰었다."
+    assert (status, title, _srcs(blues)) == (200, _arch(BLUES), [f"/audio/{pid}?di=di"])
+    notes = _texts(blues, "p")
+    assert (notes[1], notes[-1]) == (
+        "후보 1 · 골든 0",
+        "라이브러리 밖이거나 측정하지 않은 태그 1개는 건너뛰었습니다.",
+    )
 
 
 def test_archetypes_page_says_so_when_every_tag_points_outside_the_library(app):
@@ -1489,7 +1828,9 @@ def test_archetypes_page_says_so_when_every_tag_points_outside_the_library(app):
     assert (_tabs(html), [title for title, _ in _group_sections(html)]) == ([], ["후보"])
     notes = [n for n in _texts(html, "p") if "태그" in n]
     n = len(gone)
-    assert notes == [f"태그가 붙은 캡처 {n}개 모두 라이브러리 밖이거나 측정 안 돼 건너뛰었다."]
+    assert notes == [
+        f"태그가 붙은 캡처 {n}개 모두 라이브러리 밖이거나 측정하지 않아 건너뛰었습니다."
+    ]
 
 
 def test_pages_name_unmeasured_captures_as_the_cause_and_stay_up(app):
@@ -1498,12 +1839,12 @@ def test_pages_name_unmeasured_captures_as_the_cause_and_stay_up(app):
     _configure_audio(store, tmp_path)
     store.write_state("tags", {_ids(store)[0]: {"label": "x", "tags": [_tag(BLUES, "계열")]}})
     n = drop_result_inputs(store)
-    line = f"측정 안 된 캡처 {n}개 — 다시 측정할 때까지 순위·점수에서 빠진다."
+    line = f"측정하지 않은 캡처 {n}개는 다시 측정할 때까지 순위와 점수에서 빠집니다."
     got = {page: _get(base + page) for page in ("/", "/archetypes", "/gate0")}
     shown = {page: (r[0], _texts(r[2].decode(), "p").count(line)) for page, r in got.items()}
     assert shown == dict.fromkeys(got, (200, 1))
     notes = [n for n in _texts(got["/archetypes"][2].decode(), "p") if "태그" in n]
-    assert notes == ["태그가 붙은 캡처 1개 모두 라이브러리 밖이거나 측정 안 돼 건너뛰었다."]
+    assert notes == ["태그가 붙은 캡처 1개 모두 라이브러리 밖이거나 측정하지 않아 건너뛰었습니다."]
 
 
 @pytest.mark.parametrize(
@@ -1525,9 +1866,8 @@ def test_archetypes_page_rejects_a_bad_tags_file(app, tags, message):
     _configure_audio(store, tmp_path)
     store.write_state("tags", tags)
     for url in ("/archetypes", ALL_TAB):  # 고른 탭과 상관없이 파일 전체를 검사한다
-        status, ctype, body = _get(base + url)
-        assert (status, ctype) == (409, "text/plain; charset=utf-8")
-        assert message in body.decode()
+        status, reason = _error(base + url)
+        assert (status, message in reason) == (409, True)
 
 
 # ---- 서열 표 + 항목마다 띠(2026-12-02 사용자 승인 설계) ----
@@ -1638,7 +1978,8 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
     assert [re.findall(r'<td class="c" style="[^"]*">(\d+)</td>', c) for *_, c in rows] == [
         [f"{p:.0f}" for p in r.term_pct] for r in shown
     ]
-    assert re.findall(r'aria-pressed="(true|false)"', blues) == ["true"] + ["false"] * (
+    (table,) = re.findall(r'<table class="rank">.*?</table>', blues, re.S)
+    assert re.findall(r'aria-pressed="(true|false)"', table) == ["true"] + ["false"] * (
         len(shown) - 1
     )
     # 열 이름 = 소리 특징 항목(측정값 이름 작게). 마우스를 올리면 어떻게 들어 보면 되는지 나온다
@@ -1707,10 +2048,10 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
 
 
 STRIP_LEGEND = [
-    "띠 = 결함 없는 앰프 전용 캡처 전부. 오른쪽이 잘 맞는 쪽이다.",
-    "가로는 값의 1~99% 구간이다. 빈 고리 = 그 밖의 값(가장자리에 둔다).",
-    "기준 앰프 우위 = 기준 앰프가 아래 두 줄보다 오른쪽에 있을 확률. 50%면 못 가른다.",
-    "칸 = 후보 중 위치(%). 클수록 이 항목에 잘 맞는다. 행을 누르면 띠에 번호로 표시된다.",
+    "띠는 결함 없는 앰프 전용 캡처 전부입니다. 오른쪽일수록 잘 맞습니다.",
+    "가로는 값의 1~99% 구간입니다. 빈 고리는 그 밖의 값으로, 가장자리에 둡니다.",
+    "기준 앰프 우위는 기준 앰프가 아래 두 줄보다 오른쪽에 있을 확률입니다. 50%면 가르지 못합니다.",
+    "칸은 후보 중 위치(%)입니다. 클수록 이 항목에 잘 맞습니다. 행을 누르면 띠에 번호가 표시됩니다.",
 ]
 
 
@@ -1744,7 +2085,7 @@ def test_ranking_table_is_left_out_when_every_capture_has_a_defect(app):
     store.write_state("tags", {passed[0]: {"label": "x", "tags": [_tag(BLUES, "핵심")]}})
     status, _, body = _get(base + BLUES_TAB)
     ((title, blues),) = _group_sections(body.decode())
-    assert (status, title, blues.count("<table")) == (200, f"{BLUES} 후보 (1)", 0)
+    assert (status, title, blues.count("<table")) == (200, _arch(BLUES), 0)
 
 
 @pytest.mark.parametrize(
@@ -1855,6 +2196,7 @@ GUIDE_TERMS = [
     "풀 리그 캡처(Amp + Cab)",
     "기준 IR",
     "DI 클립",
+    "낮춰 재생",
     "캐비넷 확인",
     "기술 품질",
     "아키타입",
@@ -1862,6 +2204,9 @@ GUIDE_TERMS = [
     "소리 특징",
     "골든",
 ]
+
+
+GUIDE_SUB = "수백 개의 앰프 캡처에서 원하는 톤에 가까운 것을 고르기까지의 순서입니다"
 
 
 def _guide(base, query=""):
@@ -1906,7 +2251,7 @@ def test_guide_page_renders_on_an_empty_root(tmp_path):
     assert ("요구사항" in why["추천"], "계산에는 쓰지 않" in why["골든 표시"]) == (True, True)
     # 결함 검사는 엔진이 측정값으로 한다 — 귀로 들을 필요가 없다는 것을 그 줄이 말한다
     what = {_texts(li, "b")[0]: re.findall(r"<div>(.*?)</div>", li)[0] for li in steps}
-    assert ("측정값" in what["결함 검사"], "귀로 들을 필요가 없다" in why["결함 검사"]) == (
+    assert ("측정값" in what["결함 검사"], "귀로 들을 필요가 없습니다" in why["결함 검사"]) == (
         True,
         True,
     )
@@ -1941,13 +2286,14 @@ def test_guide_page_lists_the_flow_with_live_counts_and_writes_nothing(app):
         "태그": f"캡처 {len(tagged)}개",
         "골든 표시": "골든 3개",
     }
-    # 한 줄에 한 사실: 긴 문단·표가 없다
-    assert (html.count("<table"), _texts(html, "p")) == (0, [])
+    # 한 줄에 한 사실: 긴 문단·표가 없다(문단은 제목 아래 한 줄뿐)
+    main = html.split('<main id="main">')[1].split("</main>")[0]
+    assert (main.count("<table"), _texts(main, "p")) == (0, [GUIDE_SUB])
     # 단계마다 무엇을 하는지 한 줄, 왜 하는지 한 줄. 명령어는 싣지 않는다
     assert [len(re.findall(r'<div( class="why")?>', li)) for li in steps] == [2] * len(steps)
     assert [li.count('<div class="why">') for li in steps] == [1] * len(steps)
     assert (
-        re.findall(r"<code>|calibrate|verify|evaluate|set-di|set-reference-ir|nam-map", html) == []
+        re.findall(r"<code>|calibrate|verify|evaluate|set-di|set-reference-ir|nam-map", main) == []
     )
     assert len(_texts(html, "dd")) == len(GUIDE_TERMS)
     # 선에 걸린 캡처가 생기면 그 개수가 나온다(Gate 0 pass만 센다)
@@ -1970,8 +2316,9 @@ def test_guide_page_before_gate0_calibration_shows_no_count_but_reports_broken_s
     # 준비는 됐는데 상태 파일이 깨진 것은 '아직 없음'으로 덮지 않는다
     gate0_cal.write_text(saved)
     (store.state_dir / "labels.json").write_text("{not json")
-    status, ctype, _ = _get(base + "/guide")
-    assert (status, ctype) == (409, "text/plain; charset=utf-8")
+    with pytest.raises(json.JSONDecodeError, match="property name") as broken:
+        json.loads("{not json")
+    assert _error(base + "/guide") == (409, str(broken.value))
 
 
 def test_pages_work_with_an_old_qtech_spearman_record_and_leave_it_alone(app):
@@ -1986,7 +2333,7 @@ def test_pages_work_with_an_old_qtech_spearman_record_and_leave_it_alone(app):
     pages = ("/guide", "/", "/gate0", "/archetypes")
     assert [_get(base + page)[0] for page in pages] == [200] * len(pages)
     pid = by_name(entries)["cal-near"].profile_id
-    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
+    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 303
     assert [r["kind"] for r in store.read_state("listening")] == [
         "qtech_spearman",
         "gate0_decision",
@@ -2013,8 +2360,8 @@ def test_pages_work_with_leftovers_of_the_retired_recommendation_and_leave_them_
     # 옛 기록이 든 파일에도 재생·결정 기록이 덧붙는다
     pid = by_name(entries)["cal-near"].profile_id
     assert _get(f"{base}/audio/{pid}")[0] == 200
-    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 200
-    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": _ids(store)[0]})[0] == 200
+    assert _post(base + "/gate0/decide", {"profile_id": pid, "decision": "pass"})[0] == 303
+    assert _post(base + "/golden", {"archetype": BLUES, "profile_id": _ids(store)[0]})[0] == 303
     assert store.read_state("listening") == [
         *old,
         {
@@ -2028,7 +2375,7 @@ def test_pages_work_with_leftovers_of_the_retired_recommendation_and_leave_them_
     assert {path: path.read_bytes() for path in files} == files
 
 
-PEAK_NOTE = r"피크 때문에 ([0-9.]+) dB 작게 들림"
+PEAK_NOTE = r"([0-9.]+) dB 낮춰 재생"
 
 
 def _sparse(model, x):
@@ -2053,12 +2400,9 @@ def test_rows_say_how_much_an_already_rendered_sound_was_turned_down(app, monkey
         assert render.render(paths[pid], 1.0, store, profile_id=pid).peak_reduction_db == 0.0
     renders = sorted((store.root / render.RENDER_DIR).iterdir())
     for url, shown in (("/gate0", review), ("/archetypes?all=1", usable)):
-        rows = re.findall(
-            r'<li><span class="desc">(.*?)</span> <audio [^>]*src="/audio/([0-9a-f]{64})',
-            _get(base + url)[2].decode(),
-        )
-        assert sorted(pid for _, pid in rows) == sorted(shown)
-        notes = {pid: m[1] for desc, pid in rows if (m := re.search(PEAK_NOTE, desc))}
+        rows = _rows(_get(base + url)[2].decode())
+        assert sorted(pid for pid, *_ in rows) == sorted(shown)
+        notes = {pid: m[1] for pid, _, _, meta, _ in rows if (m := re.search(PEAK_NOTE, meta[-1]))}
         assert notes == {pid: f"{db:.1f}" for pid, db in turned_down.items() if pid in shown}
     # 페이지는 렌더하지 않고 재생 기록도 남기지 않는다
     assert sorted((store.root / render.RENDER_DIR).iterdir()) == renders
@@ -2074,12 +2418,13 @@ def test_reference_players_say_how_much_their_render_was_turned_down(app, monkey
         paths["amp", "a_plexi.nam"], 1.0, store, extra_ir=paths["cab_ir", "a_cab.wav"]
     ).peak_reduction_db
     players = re.findall(
-        r'<span class="play">[^<]*<audio [^>]*src="([^"]*)"></audio>(.*?)</span>',
+        r'<div class="ref-row"><div class="who">(.*?)</div><button type="button" class="play" '
+        r'data-src="([^"]*)"',
         _get(base + "/gate0")[2].decode(),
     )
     assert len(players) == 5  # 앰프 전용 2개 × (그대로, 합성) + 풀 리그 1개
     notes = {
-        html_lib.unescape(src): m[1] for src, after in players if (m := re.search(PEAK_NOTE, after))
+        html_lib.unescape(src): m[1] for who, src in players if (m := re.search(PEAK_NOTE, who))
     }
     clip = render.default_di_name(store)
     assert notes == {f"/gate0-ref-audio?kind=amp&index=0&cab=1&di={clip}": f"{db:.1f}"}
@@ -2100,6 +2445,60 @@ def test_the_peak_mark_follows_the_chosen_clip(app, monkeypatch):
     assert marks == [[f"{db:.1f}"], []]  # 기본 클립 페이지에는 그 클립의 렌더가 없다
 
 
+def _playable(store):
+    """화면에 재생기가 있는 라이브러리 캡처: 포함된 것 중 캐비넷 확인 pass·확인 필요."""
+    profiles = pipeline.list_profiles(store)
+    judg = pipeline.gate0_judgments(store, profiles)
+    keep = ("pass", "needs_review")
+    return [p for p in profiles if p.profile_id in judg and judg[p.profile_id].verdict in keep]
+
+
+def test_prerender_makes_every_player_sound_for_every_clip_once(app, monkeypatch):
+    store, _, base, tmp_path = app
+    _configure_audio(store, tmp_path)
+    _write_clip(store, "riff")
+    paths = _write_refs(store)
+    monkeypatch.setattr(runner, "run", _sparse)  # 피크가 넘쳐 '낮춰 재생'이 붙는 소리
+    log = []
+    playable = _playable(store)
+    n_refs = 2 * len(REF_META["amp"]) + len(REF_META["amp_cab"])  # 앰프 전용은 합성도 있다
+    clips = list(render.di_clips(store))
+    assert web.prerender(store, log.append) == (len(playable) + n_refs) * len(clips)
+    for clip in clips:
+        di_sha, ir_sha = render.render_inputs(store, clip)
+        assert [True] * len(playable) == [
+            render.cached(store, p.profile_id, 1.0, di_sha, ir_sha) is not None for p in playable
+        ]
+        amp = read_nam(paths["amp", "a_plexi.nam"], paths["amp", "a_plexi.nam"].parent)
+        cab = _sha(paths["cab_ir", "a_cab.wav"])
+        assert render.cached(store, amp.profile_id, 1.0, di_sha, ir_sha, cab) is not None
+    # 이미 있는 소리는 다시 만들지 않고, 재생 기록을 남기지 않는다
+    assert (web.prerender(store, log.append), store.read_state("listening")) == (0, None)
+    assert log[-1] == "소리 미리 만들기: 새로 0개, 실패 0개"
+    # 미리 만든 뒤에는 한 번도 재생하지 않은 캡처에도 '낮춰 재생'이 붙는다
+    html = _get(base + "/gate0")[2].decode()
+    assert len(re.findall(PEAK_NOTE, html)) == len(_review_ids(store)) + n_refs
+
+
+def test_prerender_skips_a_broken_clip_and_keeps_going(app, monkeypatch):
+    store, _, _, tmp_path = app
+    _configure_audio(store, tmp_path)
+    (store.root / "di").mkdir()
+    (store.root / "di" / "junk.wav").write_bytes(b"not audio")
+    monkeypatch.setattr(runner, "run", lambda model, x: x)
+    log = []
+    n = len(_playable(store))
+    assert web.prerender(store, log.append) == n  # 기본 클립은 다 만든다
+    assert log[-1] == f"소리 미리 만들기: 새로 {n}개, 실패 {n}개"
+    assert len([line for line in log if "junk.wav" in line]) == 1  # 같은 사유는 한 줄로 모은다
+
+
+def test_prerender_without_a_reference_ir_does_nothing(app):
+    store, *_ = app
+    log = []
+    assert (web.prerender(store, log.append), log) == (0, ["소리 미리 만들기: 기준 IR·클립 없음"])
+
+
 @pytest.mark.parametrize("change", ["ir-rewritten", "di-deleted"])
 def test_pages_stay_up_and_say_why_when_a_set_file_changed(app, change):
     store, _, base, tmp_path = app
@@ -2112,7 +2511,8 @@ def test_pages_stay_up_and_say_why_when_a_set_file_changed(app, change):
         why = "di.wav"
     for url in ("/gate0", "/archetypes?all=1"):
         status, _, body = _get(base + url)
-        (warn,) = re.findall(r'<p class="note">피크 표시 꺼짐: ([^<]*)</p>', body.decode())
+        notice = r'<p class="notice bad">지금은 재생할 수 없습니다: ([^<]*)</p>'
+        (warn,) = re.findall(notice, body.decode())
         assert (status, why in html_lib.unescape(warn)) == (200, True)
 
 
@@ -2134,6 +2534,13 @@ RETIRED = [  # 화면에서 뺀 말. 저장 값·명령·주소에는 남는다
     "(pass)",
     "(cab)",
     "state",
+    "새로고침",  # 화면이 어떻게 만들어지는지는 사용자가 알 일이 아니다
+    "낡았",
+    "sha256",
+    "calibrate",
+    "evaluate",
+    "gear_type",
+    "profile_id",
 ]
 
 
@@ -2172,7 +2579,7 @@ def test_every_descriptor_has_a_plain_name_and_a_listening_tip():
         (
             tip.count(". ") + 1 in (1, 2, 3),
             re.search(r"(높|낮|크|작|짧|길)(으면|을수록|면)", tip) is not None,
-            tip.endswith("들어 본다."),
+            tip.endswith("들어 보세요."),
         )
         for _, tip in web.DESCRIPTOR_INFO.values()
     ] == [(True, True, True)] * len(names)

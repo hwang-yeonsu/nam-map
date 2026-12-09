@@ -237,11 +237,15 @@ def test_capture_prints_what_a_preset_needs(lib, capsys):
         scalars["submodels"][mv]["loudness_gain_db"] = g
     store.save_result(pid, scalars, arrays)
     meta = json.loads(e.path.read_text())["metadata"]
+    # 사람에게 보일 이름은 TONE3000 톤 제목 / 모델 이름이다(metadata의 장비 이름이 아니다)
+    (e.path.parent / "tone.json").write_text('{"id": 1, "title": "Twin Pack"}')
+    (e.path.parent / "models.json").write_text(json.dumps({e.path.stem: "Twin Vibrato 4"}))
     code, out, _ = _run(capsys, [*root, "capture", pid])
     got = json.loads(out)
     assert code == 0
     assert got == {
         "profile_id": pid,
+        "name": "Twin Pack / Twin Vibrato 4",
         "file": e.path.relative_to(pipeline.library_dir(store)).as_posix(),
         "gear": {k: meta.get(k) for k in ("gear_type", "gear_make", "gear_model", "tone_type")},
         "output_trim_db": {

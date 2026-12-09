@@ -8,6 +8,9 @@ import hashlib
 import json
 import os
 import sys
+import threading
+import time
+import traceback
 import unicodedata
 from collections import Counter
 from dataclasses import asdict
@@ -33,6 +36,7 @@ from nam_map.nam_file import validate_labels
 from nam_map.store import Store
 
 EXIT_ERROR = 1
+PRERENDER_EVERY = 300  # 초 — 새로 받은 캡처의 재생 소리가 이만큼 안에 채워진다
 T3K_CLIENT_ENV = "T3K_CLIENT_ID"
 
 
@@ -106,7 +110,9 @@ def cmd_features(a, store: Store) -> None:
 
 
 def cmd_capture(a, store: Store) -> None:
-    _print(pipeline.capture_info(store, a.profile_id))
+    info = pipeline.capture_info(store, a.profile_id)  # 넘길 수 없는 캡처는 여기서 거절된다
+    p = next(p for p in pipeline.list_profiles(store) if p.profile_id == a.profile_id)
+    _print({"name": ranking.display_names(store, [p])[a.profile_id], **info})
 
 
 def cmd_upload(a, store: Store) -> None:
@@ -206,9 +212,33 @@ def cmd_set_di(a, store: Store) -> None:
     _print(dict(zip(("path", "sha256"), map(str, render.di_clip(store)), strict=True)))
 
 
+def _say(message: str) -> None:
+    print(message, flush=True)
+
+
+def cmd_prerender(a, store: Store) -> None:
+    web.prerender(store, _say)
+
+
+def _say_unless_idle(message: str) -> None:
+    if message != web.PRERENDER_IDLE:
+        _say(message)
+
+
+def _keep_rendered(store: Store) -> None:
+    """서버가 도는 동안 새 캡처·클립의 재생 소리를 채운다(할 일이 없던 회차는 적지 않는다)."""
+    while True:
+        try:
+            web.prerender(store, _say_unless_idle)
+        except Exception:  # 다음 회차에 다시 본다 — 서버는 계속 뜬다
+            traceback.print_exc()
+        time.sleep(PRERENDER_EVERY)
+
+
 def cmd_serve(a, store: Store) -> None:
     server = web.make_server(store, a.port)
     print(f"http://{web.HOST}:{server.server_address[1]}/", flush=True)
+    threading.Thread(target=_keep_rendered, args=(store,), daemon=True).start()
     try:
         server.serve_forever()
     finally:
@@ -368,6 +398,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("path", type=Path)
     s.set_defaults(func=cmd_set_di)
+
+    s = sub.add_parser("prerender", help="화면의 재생 소리를 클립마다 미리 만든다(serve도 한다)")
+    s.set_defaults(func=cmd_prerender)
 
     s = sub.add_parser("serve", help="로컬 화면(127.0.0.1)")
     s.add_argument("--port", type=int, default=web.PORT)

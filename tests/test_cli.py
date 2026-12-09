@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 import soundfile as sf
 from fixtures import a2_dict, write_nam
 
-from nam_map import cli, gate0, pipeline
+from nam_map import cli, gate0, pipeline, web
 from nam_map.store import Store
 
 
@@ -99,3 +100,44 @@ def test_gate0_calibrate_asks_for_evaluate_before_touching_ir_dir(tmp_path, caps
     )
     err = capsys.readouterr().err
     assert err == "오류: 라이브러리 경로가 없다 — `nam-map evaluate <dir>`를 먼저 실행해야 한다\n"
+
+
+def test_prerender_prints_what_it_made(tmp_path, capsys):
+    assert cli.main(["--root", str(tmp_path / "root"), "prerender"]) == 0
+    assert capsys.readouterr().out == "소리 미리 만들기: 기준 IR·클립 없음\n"
+
+
+class _OneShotServer:
+    """`serve`가 부르는 서버 자리: 뒤에서 미리 만들기가 한 번 돌 때까지 기다렸다가 끝난다."""
+
+    server_address = ("127.0.0.1", 8766)
+
+    def __init__(self, ran: threading.Event) -> None:
+        self.ran, self.closed = ran, False
+
+    def serve_forever(self) -> None:
+        assert self.ran.wait(5)
+
+    def server_close(self) -> None:
+        self.closed = True
+
+
+def test_serve_keeps_the_player_sounds_made_in_the_background(tmp_path, monkeypatch, capsys):
+    ran = threading.Event()
+    seen = []
+
+    def prerender(store, log):
+        seen.append(store.root)
+        log(web.PRERENDER_IDLE)  # 할 일이 없던 회차는 서버 로그에 남기지 않는다
+        log("소리 미리 만들기: 새로 1개, 실패 0개")
+        ran.set()
+        return 1
+
+    server = _OneShotServer(ran)
+    monkeypatch.setattr(web, "prerender", prerender)
+    monkeypatch.setattr(web, "make_server", lambda store, port: server)
+    assert cli.main(["--root", str(tmp_path / "root"), "serve"]) == 0
+    assert (seen, server.closed) == ([tmp_path / "root"], True)
+    assert capsys.readouterr().out == (
+        "http://127.0.0.1:8766/\n소리 미리 만들기: 새로 1개, 실패 0개\n"
+    )
