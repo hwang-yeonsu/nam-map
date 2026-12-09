@@ -1,10 +1,13 @@
-"""청취 렌더: DI → 서브모델 → 기준 IR 컨볼루션 → −18 LUFS 맞춤.
+"""청취 렌더: DI(입력 맞춤) → 서브모델 → 기준 IR 컨볼루션 → TARGET_LUFS 맞춤.
 
-기준 IR·기본 DI는 `config` state에 경로와 sha256으로 저장한다. 없거나 파일이 바뀌었으면 에러다
-(어떤 IR로도 대신하지 않는다). 청취용 DI는 기본 클립과 `<store.root>/di/*.wav` 중에서 파일 이름
-(확장자 뺀 것)으로 고른다. 렌더 결과는 `<store.root>/render/<cache_key>.wav`에 두고,
-캐시 키 = sha256(profile hash, max_value, DI sha256, IR sha256)이다. 추가 IR(`extra_ir`)을
-주면 그 sha256이 키 끝에 붙는다 — 없을 때의 키와 메타는 이전과 같다.
+캡처 파일에 입력 기준(`input_level_dbu`)이 있으면 DI를 소리 특징을 잴 때와 같은 이득
+(`measure.input_delta_db`, 12 dBu 기준)으로 넣는다. 화면에서 듣는 소리가 잰 소리와 같은 세기로
+친 소리다. 기준 IR·기본 DI는 `config` state에 경로와 sha256으로 저장한다. 없거나 파일이 바뀌었으면
+에러다(어떤 IR로도 대신하지 않는다). 청취용 DI는 기본 클립과 `<store.root>/di/*.wav` 중에서 파일
+이름(확장자 뺀 것)으로 고른다. 렌더 결과는 `<store.root>/render/<cache_key>.wav`에 두고,
+캐시 키 = sha256(RENDER_VERSION, profile hash, max_value, DI sha256, IR sha256)이다.
+추가 IR(`extra_ir`)을 주면 그 sha256이 키 끝에 붙는다(없을 때 메타에는 그 칸이 없다).
+렌더 계산을 바꾸면 RENDER_VERSION을 올린다 — 키가 달라져 다시 만든다. 옛 파일은 지우지 않는다.
 """
 
 import hashlib
@@ -19,13 +22,17 @@ import soundfile as sf
 from pydantic import BaseModel, ConfigDict
 from scipy.signal import fftconvolve, resample_poly
 
-from nam_map import runner
+from nam_map import measure, runner
 from nam_map.models import MaxValue, Sha256
 from nam_map.nam_file import read_nam
 from nam_map.store import Store, write_bytes_atomic, write_json_atomic
 
 SAMPLE_RATE = 48000
-TARGET_LUFS = -18.0
+# 렌더 계산이 바뀌면 올린다(캐시 키 맨 앞). 1 = 키에 버전이 없던 2026-12-09까지의 렌더
+RENDER_VERSION = 2
+# 재생 라우드니스. 12-09 라이브러리 재생 소리 3,105개(입력 맞춤 뒤)의 피크 − 라우드니스
+# 최대 24.1 dB가 0 dBFS 아래에 들게 −18에서 낮췄다. 그래도 넘치는 새 캡처는 피크 축소가 따로 낮춘다
+TARGET_LUFS = -25.0
 RENDER_DIR = "render"
 DI_DIR = "di"
 _IR_KEY = "reference_ir"
@@ -43,7 +50,7 @@ class RenderRecord(BaseModel):
     cache_key: Sha256
     path: Path
     loudness_lufs: float  # 최종 WAV의 통합 라우드니스
-    # 피크가 0 dBFS를 넘어 전체를 줄인 양. 0이 아니면 −18 LUFS 맞춤이 그만큼 깨진 것이다
+    # 피크가 0 dBFS를 넘어 전체를 줄인 양. 0이 아니면 TARGET_LUFS 맞춤이 그만큼 깨진 것이다
     peak_reduction_db: float
 
 
@@ -151,7 +158,7 @@ def di_clip(store: Store, name: str | None = None) -> tuple[Path, str]:
 def _cache_key(
     profile_id: str, max_value: float, di_sha: str, ir_sha: str, extra_sha: str | None
 ) -> str:
-    parts = [profile_id, float(max_value), di_sha, ir_sha]
+    parts = [RENDER_VERSION, profile_id, float(max_value), di_sha, ir_sha]
     parts += [] if extra_sha is None else [extra_sha]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
@@ -224,13 +231,15 @@ def render(
     models = dict(nf.submodels)
     if max_value not in models:
         raise ValueError(f"max_value={max_value} 서브모델 없음 (있는 값: {sorted(models)})")
+    gain_db = measure.input_delta_db(nf.metadata) or 0.0  # 입력 기준이 없으면 DI 그대로
 
     di, di_sr = _read_mono(di_path, "DI")
     if di_sr != SAMPLE_RATE:  # `set-di`를 거치지 않은 클립도 있다 — 리샘플하지 않고 거부
         raise ValueError(f"DI는 {SAMPLE_RATE} Hz여야 한다: {di_sr} Hz ({di_path})")
     ir = _read_ir(ir_path, "기준 IR")
     extra = None if extra_ir is None else _read_ir(extra_ir, "추가 IR")
-    y = runner.run(runner.load_submodel(models[max_value]), di.astype(np.float32))
+    x = (di * 10 ** (gain_db / 20)).astype(np.float32)
+    y = runner.run(runner.load_submodel(models[max_value]), x)
     y = y.astype(np.float64)
     if extra is not None:
         y = fftconvolve(y, extra)

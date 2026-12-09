@@ -1260,7 +1260,8 @@ def _ref_srcs(kinds, cab_ir, clip):
 def _expected_render(nam_path, di_path, *ir_paths):
     """화면의 재생이 내야 할 소리를 픽스처에서 직접 계산한다.
 
-    앰프 → IR들(순서대로) → −18 LUFS 맞춤 → 피크가 0 dBFS를 넘으면 전체를 줄인다.
+    앰프 → IR들(순서대로) → TARGET_LUFS 맞춤 → 피크가 0 dBFS를 넘으면 전체를 줄인다.
+    픽스처에는 입력 기준이 없어 입력 이득이 없다.
     """
     nf = read_nam(nam_path, nam_path.parent)
     x, _ = sf.read(di_path, dtype="float32")
@@ -2196,6 +2197,7 @@ GUIDE_TERMS = [
     "풀 리그 캡처(Amp + Cab)",
     "기준 IR",
     "DI 클립",
+    "입력 맞춤",
     "낮춰 재생",
     "캐비넷 확인",
     "기술 품질",
@@ -2379,7 +2381,7 @@ PEAK_NOTE = r"([0-9.]+) dB 낮춰 재생"
 
 
 def _sparse(model, x):
-    """실제 run과 같은 계약(같은 길이 float32). 띄엄띄엄한 펄스라 −18 LUFS 맞춤에서 넘친다."""
+    """실제 run과 같은 계약(같은 길이 float32). 띄엄띄엄한 펄스라 TARGET_LUFS 맞춤에서 넘친다."""
     y = np.zeros_like(x)
     y[::24000] = 0.5
     return y
