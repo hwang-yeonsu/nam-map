@@ -87,7 +87,7 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
    - `file`: `<tone_id>/<model_id>.nam`(TONE3000 톤·모델 ID).
    - `name`: 사람에게 보일 이름(톤 제목 / 캡처 이름, 태그가 있으면 태그의 이름). 화면과 같은 이름이다.
    - `gear`: `.nam` 메타데이터의 장비 정보. 캡처와 맞지 않는 일이 많아(예: Mesa 캡처에 TS9) 사람에게 장비 이름으로 말하지 않는다.
-   - `output_trim_db`: 서브모델별 NAM 로더 Output 값(dB). `0.5` ≈ Lite, `1.0` ≈ Full(블록의 `SlimSize`)은 추정이다. 기준 IR 3개를 거친 오프라인 측정으로 모든 캡처를 같은 라우드니스에 맞추는 값이고, 기준은 고정값(`pipeline.OUTPUT_REF_GAIN_DB`)이다. 페달에서 재기 전에는 "미검증(사용자 필요)"이라고 말한다.
+   - `output_trim_db`: 서브모델별 NAM 로더 Output 값(dB). 늘 0 dB(블록 기본값 — 캡처 원래 크기)다. 크기 맞춤은 프리셋 쪽이 INPUT·다른 블록과 함께 한다(2026-12-10 사용자 결정). `0.5` ≈ Lite, `1.0` ≈ Full(블록의 `SlimSize`)은 추정이다.
 3. 아키타입 설명(`archetype list`)과 그 순위 줄의 `why`.
 
 기타 체인 규칙. 그쪽 안내(블록 고르는 법은 베이스 기준)와 겹치면 이것이 앞선다.
@@ -98,7 +98,7 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 
 NAM 블록 기본값 — TONE3000 NAM Loader(`urn:darkglass:neural:tone3000`). 2026-12-05 사용자 지시: "기기의 TONE3000 블록 사용이 기본값이 되도록 해." 사용자가 다른 블록을 요청할 때만 바꾼다.
 - 모델: `upload`가 돌려준 `device_path`를 블록의 모델 속성(`properties`의 `"1"`) `value`로 둔다. 속성의 `name`·`uri`는 TONE3000 NAM Loader를 쓰는 페달 프리셋에서 그대로 옮긴다. 그런 프리셋이 없으면 Neural Pedal 항목(그쪽 `reference/examples/1.json`: `"name": "Neural Model"`, `"uri": "urn:darkglass:neural:pedal#model"`)을 본떠 `urn:darkglass:neural:tone3000#model`로 쓰고, 추정이라고 밝힌다.
-- `OUTPUT`: `output_trim_db`에서 `SlimSize`와 같은 서브모델의 값(Full ≈ `1.0`, Lite ≈ `0.5` — 추정). `SlimSize` 기본값은 Full이다.
+- `OUTPUT`: `output_trim_db`에서 `SlimSize`와 같은 서브모델의 값(지금은 늘 0 dB. Full ≈ `1.0`, Lite ≈ `0.5` — 추정). `SlimSize` 기본값은 Full이다.
 
 확인 전 — 지어내지 않는다.
 - TONE3000 NAM Loader의 모델 속성(`#model`은 Neural Pedal을 본뜬 추정 — 기기 블록 목록에는 속성이 없다)과, `upload`로 넣은 톤을 그 블록이 읽는지. Suite로 넣은 톤을 쓰는 페달 프리셋을 읽어 확인한다. 그쪽 검증기는 모델 참조를 검사하지 않는다.
