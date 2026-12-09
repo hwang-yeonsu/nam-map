@@ -3,7 +3,10 @@
 한계: spawn으로 띄운 워커 프로세스에는 이 가드가 없다.
 """
 
+import os
 import socket
+
+import pytest
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _original_connect = socket.socket.connect
@@ -31,3 +34,12 @@ def _guarded_connect_ex(self, address):
 
 socket.socket.connect = _guarded_connect
 socket.socket.connect_ex = _guarded_connect_ex
+
+
+@pytest.fixture(autouse=True)
+def _no_fsync(monkeypatch):
+    """임시 폴더에 쓰는 테스트에서 fsync는 시간만 쓴다(#56). 실사용 코드는 그대로다.
+
+    fsync 순서를 보는 테스트는 자기 `monkeypatch`로 다시 덮어써 확인한다.
+    """
+    monkeypatch.setattr(os, "fsync", lambda fd: None)
