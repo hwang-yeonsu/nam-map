@@ -1,5 +1,6 @@
 """로컬 화면: 127.0.0.1 바인드, 순위표·Gate 0 결정·골든 지정·추천."""
 
+import colorsys
 import hashlib
 import html as html_lib
 import http.client
@@ -931,6 +932,54 @@ def test_long_tab_rows_and_messages_stay_on_screen():
         (".acts", "0"),
         (".rk~.acts", "40px"),
     ]
+
+
+def _root_colors(block: str) -> dict[str, str]:
+    """`:root{...}` 한 덩어리의 색 토큰(이름 → #rrggbb, 세 자리는 늘린다)."""
+    found = re.findall(r"--([\w-]+):#([0-9a-f]{6}|[0-9a-f]{3})\b", block)
+    return {k: "#" + (v if len(v) == 6 else "".join(ch * 2 for ch in v)) for k, v in found}
+
+
+def _rgb(color: str) -> tuple[float, float, float]:
+    r, g, b = (int(color[i : i + 2], 16) / 255 for i in (1, 3, 5))
+    return r, g, b
+
+
+def _contrast(a: str, b: str) -> float:
+    """WCAG 대비."""
+
+    def lum(color: str) -> float:
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in _rgb(color))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_accent_family_is_one_blue_that_stays_readable_in_both_themes():
+    light = web._STYLE.split(":root{", 1)[1].split("}", 1)[0]
+    dark = web._STYLE.split("@media (prefers-color-scheme:dark){:root{", 1)[1].split("}", 1)[0]
+    for block in (light, dark):
+        c = _root_colors(block)
+        # 2026-12-09 사용자 지시 '갈색 말고 밝은 계열': 강조색·재생 표시등·등급 색이 모두 파랑 하나
+        roles = ("accent", "lamp", "t1", "t2", "t3")
+        hues = [colorsys.rgb_to_hls(*_rgb(c[k]))[0] * 360 for k in roles]
+        assert [200 <= h <= 225 for h in hues] == [True] * len(roles), hues
+        # 글자로 쓰는 강조색은 어느 바탕에서도 4.5:1, 강조색 단추 위 글자도 4.5:1
+        assert min(_contrast(c["accent"], c[s]) for s in ("bg", "side", "card", "raised")) >= 4.5
+        assert _contrast(c["on-accent"], c["accent"]) >= 4.5
+        # 표시등은 카드 위에서 3:1(글자 아닌 표시)
+        assert _contrast(c["lamp"], c["card"]) >= 3
+        # 등급 색: 기준 앰프 > 같은 계열 > 일부만 맞음 순서로 진하고, 가장 옅은 것도 카드 위 2:1
+        tiers = [_contrast(c[t], c["card"]) for t in ("t1", "t2", "t3")]
+        assert tiers == sorted(set(tiers), reverse=True), tiers
+        assert tiers[-1] >= 2, tiers
+        # 순위 표의 맞춤 칸은 등급 1 색을 최대 55%까지 깐다(p * 0.55%) — 그 위 숫자도 4.5:1
+        cell = "#" + "".join(
+            f"{round(0.55 * a * 255 + 0.45 * b * 255):02x}"
+            for a, b in zip(_rgb(c["t1"]), _rgb(c["card"]), strict=True)
+        )
+        assert _contrast(c["fg"], cell) >= 4.5
 
 
 def test_players_ask_for_no_sound_until_one_is_pressed(app):
@@ -2132,6 +2181,7 @@ GUIDE_TERMS = [
     "풀 리그 캡처(Amp + Cab)",
     "기준 IR",
     "DI 클립",
+    "낮춰 재생",
     "캐비넷 확인",
     "기술 품질",
     "아키타입",
@@ -2310,7 +2360,7 @@ def test_pages_work_with_leftovers_of_the_retired_recommendation_and_leave_them_
     assert {path: path.read_bytes() for path in files} == files
 
 
-PEAK_NOTE = r"([0-9.]+) dB 작게 들림"
+PEAK_NOTE = r"([0-9.]+) dB 낮춰 재생"
 
 
 def _sparse(model, x):
@@ -2393,7 +2443,7 @@ def test_prerender_makes_every_player_sound_for_every_clip_once(app, monkeypatch
     _configure_audio(store, tmp_path)
     _write_clip(store, "riff")
     paths = _write_refs(store)
-    monkeypatch.setattr(runner, "run", _sparse)  # 피크가 넘쳐 '작게 들림'이 붙는 소리
+    monkeypatch.setattr(runner, "run", _sparse)  # 피크가 넘쳐 '낮춰 재생'이 붙는 소리
     log = []
     playable = _playable(store)
     n_refs = 2 * len(REF_META["amp"]) + len(REF_META["amp_cab"])  # 앰프 전용은 합성도 있다
@@ -2410,7 +2460,7 @@ def test_prerender_makes_every_player_sound_for_every_clip_once(app, monkeypatch
     # 이미 있는 소리는 다시 만들지 않고, 재생 기록을 남기지 않는다
     assert (web.prerender(store, log.append), store.read_state("listening")) == (0, None)
     assert log[-1] == "소리 미리 만들기: 새로 0개, 실패 0개"
-    # 미리 만든 뒤에는 한 번도 재생하지 않은 캡처에도 '작게 들림'이 붙는다
+    # 미리 만든 뒤에는 한 번도 재생하지 않은 캡처에도 '낮춰 재생'이 붙는다
     html = _get(base + "/gate0")[2].decode()
     assert len(re.findall(PEAK_NOTE, html)) == len(_review_ids(store)) + n_refs
 

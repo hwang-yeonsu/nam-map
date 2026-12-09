@@ -65,7 +65,7 @@ REF_CAB = "앰프 전용 캡처 + 캐비넷 IR(합성)"
 LISTEN_MV = 1.0  # 화면의 재생과 피크 표시가 같은 서브모델을 본다
 PRERENDER_IDLE = "소리 미리 만들기: 새로 0개, 실패 0개"
 IR_NOTE = "모든 소리는 기준 캐비넷 IR을 한 번 거칩니다"
-PEAK_TIP = "다른 캡처와 같은 크기로 맞추면 소리가 잘려서, 잘리지 않을 만큼 줄여 재생합니다"
+PEAK_TIP = "다른 캡처와 같은 크기로 올리면 소리가 깨져서, 깨지지 않을 만큼 낮췄습니다"
 QTECH_STALE = "기술 품질 기준을 지금 캡처로 다시 잡지 못해 이전 기준으로 보여 줍니다."
 REF_NOTES = (
     "앰프 전용 캡처는 보통의 앰프 소리입니다.",
@@ -150,6 +150,11 @@ GUIDE_TERMS = (
     (REF_LABELS["amp_cab"], "캐비넷까지 함께 본뜬 것. 캐비넷 확인에서 걸러 냅니다."),
     ("기준 IR", "모든 재생에 한 번 거는 캐비넷 하나."),
     ("DI 클립", "재생에 쓰는 기타 연주 녹음. 옆 막대의 '들을 클립'에서 고릅니다."),
+    (
+        "낮춰 재생",
+        "모든 소리는 같은 크기로 맞춰 들려줍니다. 그 크기에서 소리가 깨지는 캡처만 "
+        "깨지지 않을 만큼 낮추고, 낮춘 양을 캡처 옆에 적습니다.",
+    ),
     ("캐비넷 확인", "캡처에 캐비넷이 들었는지 가르는 판정."),
     (
         "기술 품질",
@@ -295,8 +300,8 @@ _STYLE = """
 :root{color-scheme:light dark;
 --bg:#fafafa;--side:#f4f4f5;--card:#fff;--raised:#f4f4f5;
 --fg:#171717;--fg2:#525252;--muted:#737373;--line:rgb(23 23 23/.08);--line2:rgb(23 23 23/.15);
---accent:#b45309;--on-accent:#fff;--lamp:#f59e0b;--warn:#b42318;
---t1:#8a3f06;--t2:#bd6c18;--t3:#d99c4c;
+--accent:#1b64be;--on-accent:#fff;--lamp:#338ced;--warn:#b42318;
+--t1:#1b64be;--t2:#338ced;--t3:#84b9f3;
 --shadow:0 1px 2px rgb(0 0 0/.05);--float:0 8px 24px rgb(0 0 0/.08);
 --font:system-ui,-apple-system,"Segoe UI","Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",
 sans-serif;
@@ -305,8 +310,8 @@ sans-serif;
 @media (prefers-color-scheme:dark){:root{
 --bg:#141415;--side:#0f0f10;--card:#19191b;--raised:#232325;
 --fg:#ededed;--fg2:#a1a1a6;--muted:#85858b;--line:rgb(237 237 237/.08);--line2:rgb(237 237 237/.15);
---accent:#f0a030;--on-accent:#171717;--lamp:#f5a524;--warn:#f97066;
---t1:#f5a524;--t2:#b57a33;--t3:#7a5a37;
+--accent:#6aabf1;--on-accent:#171717;--lamp:#519ced;--warn:#f97066;
+--t1:#6aabf1;--t2:#257de0;--t3:#1757ac;
 --shadow:none;--float:0 8px 24px rgb(0 0 0/.45)}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/20px var(--font);
@@ -749,7 +754,7 @@ def _peak(store: Store, inputs: tuple[str, str] | None, pid: str, extra: str | N
     rec = None if inputs is None else render.cached(store, pid, LISTEN_MV, *inputs, extra)
     if rec is None or round(rec.peak_reduction_db, 1) == 0:
         return ""
-    return f'<span class="peak" title="{PEAK_TIP}">{rec.peak_reduction_db:.1f} dB 작게 들림</span>'
+    return f'<span class="peak" title="{PEAK_TIP}">{rec.peak_reduction_db:.1f} dB 낮춰 재생</span>'
 
 
 def _refs(store: Store) -> tuple[dict[str, list[Path]], Path | None]:
