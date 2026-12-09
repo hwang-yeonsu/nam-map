@@ -45,8 +45,9 @@ def test_state_from_before_signatures_gets_the_seed_signatures_on_read(store):
 
 
 def test_seed_signatures_are_pinned():
-    # 설계서 §4.3 서명(2026-11-29 실측으로 잴 수 있는 것만). 바뀌면 서열이 바뀐다.
-    # 세 항목은 2026-12-02 기준 캡처가 실제로 가는 방향(톤 단위 95% 구간)으로 뒤집었다
+    # 설계서 §4.3 서명(2026-11-29 실측으로 잴 수 있는 것만)에서 시작했다. 바뀌면 서열이 바뀐다.
+    # Plexi·Djent 두 항목은 2026-12-02 기준 캡처가 실제로 가는 방향으로 뒤집었다.
+    # 2026-12-09 새 기준 앰프 톤 검정: Clean air를 설계서 방향으로 되돌리고 확정 항목 셋을 더했다
     got = {
         a.name: [(t.label, t.descriptor, t.prefer) for t in a.signature] for a in archetypes.seeds()
     }
@@ -54,7 +55,8 @@ def test_seed_signatures_are_pinned():
         "Clean_Glassy_Funk": [
             ("세게 쳐도 왜곡 적음", "thd_max", "low"),
             ("300~600 Hz 딥", "lowmid", "low"),
-            ("초고역 낮음", "air", "low"),
+            ("6~11 kHz 반짝임", "air", "high"),
+            ("팜뮤트 고중음이 빨리 끊김", "palm_upmid", "low"),
         ],
         "Blues_EoB_Vocal": [
             ("짝수차 배음 우세", "even_odd_avg", "high"),
@@ -79,6 +81,8 @@ def test_seed_signatures_are_pinned():
             ("60~150 Hz 타이트", "low", "low"),
             ("긴 팜뮤트 저역", "palm_low", "high"),
             ("1.5~3.4 kHz 어택", "upmid", "high"),
+            ("팜뮤트 고음이 길게 남음", "palm_high", "high"),
+            ("세게 칠수록 밝아짐", "touch_chord", "high"),
         ],
     }
 

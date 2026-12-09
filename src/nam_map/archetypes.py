@@ -54,15 +54,18 @@ _SEEDS = (
     ),
 )
 SEED_NAMES = tuple(name for name, _, _ in _SEEDS)
-# 설계서 §4.3 서명 중 지금 측정값으로 가를 수 있는 것만: (이름, 기술값, 맞는 쪽).
-# 새그·압축·터치 값은 캡처 사이 차이가 거의 없어 쓰지 않는다(2026-11-29 실측).
-# Funk air·Plexi drive_slope·Djent palm_low는 기준 캡처(핵심, 없으면 계열)가 글과 반대쪽에
-# 있어(태그 없음·약함 둘 다와 비교, 톤 단위 95% 구간) 2026-12-02 사용자 결정으로 뒤집었다.
+# 설계서 §4.3 서명 중 지금 측정값으로 가를 수 있는 것에서 시작했다: (이름, 기술값, 맞는 쪽).
+# Plexi drive_slope·Djent palm_low는 기준 캡처(핵심, 없으면 계열)가 글과 반대쪽에 있어
+# (태그 없음·약함 둘 다와 비교, 톤 단위 95% 구간) 2026-12-02 사용자 결정으로 뒤집었다.
+# Clean air도 그때 뒤집었지만 2026-12-09 새 기준 앰프 톤 검정에서 반대로 나와 설계서 방향
+# (높음)으로 되돌렸다. 같은 검정에서 확정되고 입력 세기에 덜 흔들리는 항목
+# (Clean palm_upmid, Djent palm_high·touch_chord)을 더했다.
 _SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]] = {
     "Clean_Glassy_Funk": (
         ("세게 쳐도 왜곡 적음", "thd_max", "low"),
         ("300~600 Hz 딥", "lowmid", "low"),
-        ("초고역 낮음", "air", "low"),
+        ("6~11 kHz 반짝임", "air", "high"),
+        ("팜뮤트 고중음이 빨리 끊김", "palm_upmid", "low"),
     ),
     "Blues_EoB_Vocal": (
         ("짝수차 배음 우세", "even_odd_avg", "high"),
@@ -87,6 +90,8 @@ _SEED_SIGNATURES: dict[str, tuple[tuple[str, str, Literal["high", "low"]], ...]]
         ("60~150 Hz 타이트", "low", "low"),
         ("긴 팜뮤트 저역", "palm_low", "high"),
         ("1.5~3.4 kHz 어택", "upmid", "high"),
+        ("팜뮤트 고음이 길게 남음", "palm_high", "high"),
+        ("세게 칠수록 밝아짐", "touch_chord", "high"),
     ),
 }
 _list = TypeAdapter(list[Archetype])

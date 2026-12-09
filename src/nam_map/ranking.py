@@ -5,8 +5,8 @@
   판정 결과만 둔다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`.
   한 캡처가 여러 아키타입에 있어도 된다.
 - 소리 점수: 그 아키타입 서명(`Archetype.signature`) 항목의, 후보 안 백분위 평균.
-  시드 여섯 개의 서명은 설계서 §4.3에서 측정값으로 가를 수 있는 것만 담았다
-  (세 항목은 2026-12-02 실측 방향으로 뒤집었다 — `archetypes._SEED_SIGNATURES`).
+  시드 여섯 개의 서명은 설계서 §4.3에서 측정값으로 가를 수 있는 것에서 시작했다
+  (2026-12-02·12-09 검정으로 고친 것은 `archetypes._SEED_SIGNATURES` 주석).
 골든은 계산에 쓰지 않는다 — 서열에서 귀로 확인한 캡처의 표시이고 목록에서 빠지지 않는다.
 결함 검사에 걸린 캡처는 순위와 점수 없이 끝에 둔다.
 """
@@ -125,6 +125,9 @@ def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
     out["drive_slope"] = out["thd-10"] - out["thd-30"]  # 세게 칠수록 왜곡이 느는 정도
     out["even_odd_avg"] = (out["even_odd-20"] + out["even_odd-10"]) / 2
     out["palm_low"] = float(f[_IX["dyn_60-250Hz_palm_decay_log10tau"]])
+    out["palm_upmid"] = float(f[_IX["dyn_1000-4000Hz_palm_decay_log10tau"]])
+    out["palm_high"] = float(f[_IX["dyn_4000-12000Hz_palm_decay_log10tau"]])
+    out["touch_chord"] = float(f[_IX["touch_chord_centroid_shift"]])  # 세게 칠수록 밝아지는 정도
     lin = f[features.BLOCKS["lin"]]
     shape = lin - _band(lin, *_SHAPE_REF_HZ)
     return out | {name: _band(shape, lo, hi) for name, (lo, hi) in _BANDS_HZ.items()}
