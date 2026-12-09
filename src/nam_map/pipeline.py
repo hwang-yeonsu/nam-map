@@ -66,17 +66,23 @@ def cab_irs(ir_dir: Path) -> tuple[list[np.ndarray], int]:
 
 
 def measure_file(irs: Sequence[np.ndarray], nf: NamFile):
-    """워커 측정 함수: 서브모델마다 전체 자극 추론 → 원시 측정값. 1.0의 S2 원출력도 저장."""
+    """워커 측정 함수: 서브모델마다 전체 자극 추론 → 원시 측정값. 1.0의 S2 원출력도 저장.
+
+    입력 기준이 적힌 파일은 소리 특징만 기준 세기에 맞춰 다시 잰다(`measure.matched_features`).
+    """
+    delta = measure.input_delta_db(nf.metadata)
     subs, arrays = {}, {}
     for mv, model in nf.submodels:
-        net = runner.load_submodel(model)
-        outputs = measure.run_stimuli(partial(runner.run, net))
+        run = partial(runner.run, runner.load_submodel(model))
+        outputs = measure.run_stimuli(run)
         subs[mv_key(mv)] = measure.measure_outputs(outputs, irs)
+        if delta:  # 0이면 다시 재도 같다
+            subs[mv_key(mv)]["features"] = measure.matched_features(run, irs, delta)
         if mv_key(mv) == RANK_MV:
             arrays[S2_ARRAY] = outputs["s2"]
     if RANK_MV not in subs:
         raise ValueError(f"max_value={RANK_MV} 서브모델 없음: {sorted(subs)}")
-    return {"submodels": subs}, arrays
+    return {"submodels": subs, "input_delta_db": delta}, arrays
 
 
 def evaluate(
