@@ -15,7 +15,7 @@ IX = {n: i for i, n in enumerate(features.NAMES)}
 LIN = features.BLOCKS["lin"]
 EDGES = dsp.erb_band_edges()
 CENTERS = np.sqrt(EDGES[:-1] * EDGES[1:])
-BANDS = {  # 설계서 §4.3 서명이 가리키는 대역(Hz)
+BANDS = {  # 설계서 §4.3 아키타입 특징이 가리키는 대역(Hz)
     "low": (60, 150),
     "lowmid": (300, 630),
     "mid750": (620, 1000),
@@ -23,7 +23,7 @@ BANDS = {  # 설계서 §4.3 서명이 가리키는 대역(Hz)
     "bite": (2500, 4300),
     "air": (6000, 11500),
 }
-M80 = "80s_HardRock_Crunch"  # 서명: 어퍼미드가 클수록, 팜뮤트 저역 감쇠가 빠를수록(값이 작을수록)
+M80 = "80s_HardRock_Crunch"  # 특징: 어퍼미드가 클수록, 팜뮤트 저역 감쇠가 빠를수록(값이 작을수록)
 STRAY = "f" * 64  # 라이브러리에 없는 프로파일
 
 
@@ -62,7 +62,7 @@ def _write(store, entries):
     store.write_state("tags", data)
 
 
-# ---- 소리 기술값 ----
+# ---- Metric ----
 
 
 def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
@@ -71,7 +71,7 @@ def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
     for lv, db in levels.items():
         for k in features.HARM_ORDERS:
             v[IX[f"harm_{lv}dB_h{k}"]] = db
-    # 그대로 옮기는 값(2026-12-09 새 기준 앰프 톤으로 확인한 서명 항목 포함)
+    # 그대로 옮기는 값(2026-12-09 새 기준 앰프 톤으로 확인한 아키타입 특징 항목 포함)
     direct = {
         "palm_low": "dyn_60-250Hz_palm_decay_log10tau",
         "palm_upmid": "dyn_1000-4000Hz_palm_decay_log10tau",
@@ -93,7 +93,7 @@ def test_descriptors_sum_the_harmonics_and_ignore_overall_level():
     assert {k: d[k] for k in direct} == {k: float(v[IX[n]]) for k, n in direct.items()}
     assert d["touch_chord"] == pytest.approx(-50.0)
     assert {k: d[k] for k in BANDS} == pytest.approx(dict.fromkeys(BANDS, 0.0))
-    # 둘 이상을 섞던 서명 항목이 기술값 하나가 된다
+    # 둘 이상을 섞던 아키타입 특징 항목이 Metric 하나가 된다
     assert d["thd_max"] == max(d[f"thd{lv}"] for lv in levels)
     assert d["drive_slope"] == pytest.approx(d["thd-10"] - d["thd-30"])
     assert d["even_odd_avg"] == pytest.approx((d["even_odd-20"] + d["even_odd-10"]) / 2)
@@ -148,7 +148,7 @@ def test_rank_puts_the_semantic_tier_first_then_the_sound_score(lib):
     out = ranking.rank(store, M80, _defects(store))
     labels = tuple(t.label for t in archetypes.get(store, M80).signature)
     assert (out.archetype, out.terms, out.stale) == (M80, labels, 0)
-    # 점수 = 두 서명 항목의 후보 내 백분위 평균. 이 데이터에서는 두 항목의 순서가 같다
+    # 점수 = 두 아키타입 특징 항목의 후보 내 백분위 평균. 이 데이터에서는 두 항목의 순서가 같다
     by_sound = sorted(sounds, key=lambda p: sounds[p][0])
     fit = {p: round(100 * (i + 1) / len(sounds), 1) for i, p in enumerate(by_sound)}
     assert [(r.rank, r.profile_id, r.label, r.tier, r.fit) for r in out.rows] == [
@@ -361,11 +361,11 @@ def test_spread_has_no_core_lead_without_core_or_untagged_captures(lib, everyone
 @pytest.mark.parametrize(
     ("data", "message"),
     [
-        (_signature(("no_such", "high")), "없는 측정값: 'no_such'"),
+        (_signature(("no_such", "high")), "없는 Metric: 'no_such'"),
         ([{"label": "x", "descriptor": "air", "prefer": "up"}], "prefer"),
         ([{"label": "", "descriptor": "air", "prefer": "high"}], "label"),
         ([{"label": "x", "descriptor": "air", "prefer": "high", "weight": 2}], "weight"),
-        (_signature(("air", "high")) * 2, "같은 이름의 소리 특징 항목"),
+        (_signature(("air", "high")) * 2, "같은 이름의 아키타입 특징 항목"),
         ({"label": "x"}, "list"),
     ],
 )
@@ -382,7 +382,7 @@ def test_rank_rejects_a_stored_signature_naming_an_unknown_descriptor(lib):
     store.write_state("archetypes", [{"name": M80, "description": "d", "signature": bad}])
     _write(store, {ids[0]: ("a", [_tag("계열")])})
     for f in (ranking.rank, ranking.spread):
-        with pytest.raises(ValueError, match=f"{M80} 소리 특징의 없는 측정값: 'gone'"):
+        with pytest.raises(ValueError, match=f"{M80} 아키타입 특징의 없는 Metric: 'gone'"):
             f(store, M80, _defects(store))
 
 
@@ -434,7 +434,7 @@ def test_ridges_split_sound_captures_by_archetype_and_chosen_tiers(lib):
 @pytest.mark.parametrize(
     ("descriptor", "tiers", "message"),
     [
-        ("no_such", ("핵심",), "없는 측정값: 'no_such'"),
+        ("no_such", ("핵심",), "없는 Metric: 'no_such'"),
         ("upmid", (), "등급"),
         ("upmid", ("최고",), "등급"),
     ],

@@ -352,11 +352,11 @@ def test_index_draws_a_ridgeline_per_archetype_above_the_profile_table(app):
         (label, name, re.findall(r'<option value="([^"]*)"[^>]*>([^<]*)</option>', o))
         for label, name, o in picks
     ] == [
-        ("측정값", "d", [(d, web.DESCRIPTOR_INFO[d][0]) for d in ranking.DESCRIPTORS]),
+        ("Metric", "d", [(d, web.DESCRIPTOR_INFO[d][0]) for d in ranking.DESCRIPTORS]),
         ("등급", "t", [("1", "기준 앰프만"), ("2", "같은 계열까지"), ("3", "일부만 맞음까지")]),
     ]
     assert re.findall(r'<option value="([^"]*)" selected>', form) == ["drive_slope", "2"]
-    # 고른 측정값의 설명(어떻게 들어 보면 되는지)이 제목 아래에 한 줄로 나온다
+    # 고른 Metric의 설명(어떻게 들어 보면 되는지)이 제목 아래에 한 줄로 나온다
     tip = web.DESCRIPTOR_INFO["drive_slope"][1]
     card = html.split("<h2>아키타입별 분포</h2>")[1].split("</section>")[0]
     assert _texts(card.split("<form")[0], "p") == [html_lib.escape(tip)]
@@ -382,7 +382,7 @@ def test_index_ridgeline_follows_the_chosen_descriptor_and_tiers(app):
     rows = re.findall(RIDGE_ROW, html, re.S)
     labels = [label for _, label, _ in rows]
     assert labels[-1] == f"어느 아키타입에도 없음 {len(r.untagged)}"
-    # 눈금 위치도 고른 기술값(upmid)의 값이다
+    # 눈금 위치도 고른 Metric(upmid)의 값이다
     for g, values in ((rows[0][2], r.everyone), (rows[i][2], r.rows[BLUES])):
         ticks = re.findall(r'<rect class="tick" x="([\d.]+)"', g)
         assert sorted(float(x) for x in ticks) == pytest.approx(
@@ -395,7 +395,7 @@ def test_index_ridgeline_follows_the_chosen_descriptor_and_tiers(app):
     ]
 
 
-@pytest.mark.parametrize(("query", "message"), [("d=no_such", "없는 측정값"), ("t=4", "t는")])
+@pytest.mark.parametrize(("query", "message"), [("d=no_such", "없는 Metric"), ("t=4", "t는")])
 def test_index_rejects_an_unknown_descriptor_or_tier_choice(app, query, message):
     _, _, base, _ = app
     status, _, body = _get(base + "/?" + query)
@@ -571,7 +571,7 @@ def test_unknown_path_is_404(app):
             404,
             "없는 아키타입: <script>x</script>",
         ),
-        ("/?d=%3Cb%3E", 400, "없는 측정값: '<b>'"),
+        ("/?d=%3Cb%3E", 400, "없는 Metric: '<b>'"),
         ("/gate0?di=%22%3E%3Ci%3E", 404, "없는 DI 클립: '\"><i>'"),
     ],
 )
@@ -1519,7 +1519,7 @@ CLEAN_TAB = f"/archetypes?archetype={CLEAN}"
 ALL_TAB = "/archetypes?all=1"
 ORDER_NOTE = "순서는 등급(기준 앰프 &gt; 같은 계열 &gt; 일부만 맞음)이 먼저, 그다음 점수입니다."
 TIER_SHOWN = {"핵심": "기준 앰프", "계열": "같은 계열", "약함": "일부만 맞음"}  # 저장 값 → 화면
-CHART_NOTE = "위쪽 후보가 소리 특징마다 전체 후보 중 어디에 있는지 봅니다."
+CHART_NOTE = "위쪽 후보가 아키타입 특징마다 전체 후보 중 어디에 있는지 봅니다."
 
 
 def _tag(archetype, tier, why="근거"):
@@ -1527,7 +1527,7 @@ def _tag(archetype, tier, why="근거"):
 
 
 def _mid_sound(db: float) -> np.ndarray:
-    """Blues 서명 중 700 Hz~1 kHz 미드만 다른 소리(나머지 항목은 모두 같다)."""
+    """Blues 아키타입 특징 중 700 Hz~1 kHz 미드만 다른 소리(나머지 항목은 모두 같다)."""
     edges = dsp.erb_band_edges()
     centers = np.sqrt(edges[:-1] * edges[1:])
     v = np.zeros(len(features.NAMES))
@@ -1786,7 +1786,7 @@ def test_archetypes_page_without_tags_lists_every_capture_and_shows_no_tabs(app,
 def test_archetype_tab_without_candidates_is_an_empty_list_with_its_notes(app):
     store, _, base, tmp_path = app
     _configure_audio(store, tmp_path)
-    archetypes.add(store, "Britpop_Wall", "Oasis")  # 서명이 없는 새 아키타입
+    archetypes.add(store, "Britpop_Wall", "Oasis")  # 아키타입 특징이 없는 새 아키타입
     pid = _ids(store)[0]
     store.write_state("tags", {pid: {"label": "x", "tags": [_tag(BLUES, "계열")]}})
     ((title, body),) = _group_sections(
@@ -1800,7 +1800,7 @@ def test_archetype_tab_without_candidates_is_an_empty_list_with_its_notes(app):
         "이 아키타입은 소리 점수가 없습니다.",
         "이 아키타입에 든 캡처가 없습니다.",
     ]
-    assert (body.count("<table"), body.count("<svg")) == (0, 0)  # 서명이 없으면 서열 표도 없다
+    assert (body.count("<table"), body.count("<svg")) == (0, 0)  # 특징이 없으면 표도 없다
 
 
 def test_ranking_tab_skips_tags_of_captures_that_left_the_library_and_says_so(app):
@@ -1983,7 +1983,7 @@ def test_archetype_tab_shows_a_ranking_table_with_a_strip_per_signature_term(app
     assert re.findall(r'aria-pressed="(true|false)"', table) == ["true"] + ["false"] * (
         len(shown) - 1
     )
-    # 열 이름 = 소리 특징 항목(측정값 이름 작게). 마우스를 올리면 어떻게 들어 보면 되는지 나온다
+    # 열 이름 = 아키타입 특징 항목(Metric 이름 작게). 마우스를 올리면 어떻게 들어 보면 되는지 나온다
     assert re.findall(
         r'<th><span class="tip" title="([^"]*)">([^<]*)</span><br><small>([^<]*)</small></th>',
         blues,
@@ -2203,7 +2203,8 @@ GUIDE_TERMS = [
     "기술 품질",
     "아키타입",
     "등급",
-    "소리 특징",
+    "아키타입 특징",
+    "Metric",
     "골든",
 ]
 
@@ -2524,6 +2525,7 @@ RETIRED = [  # 화면에서 뺀 말. 저장 값·명령·주소에는 남는다
     "서열",
     "Gate 0",
     "서명",
+    "소리 특징",  # 2026-12-10: 서명 → 아키타입 특징, 측정값 → Metric
     "핵심",
     "약함",
     "Q_tech",

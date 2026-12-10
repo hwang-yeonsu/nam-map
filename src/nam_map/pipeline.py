@@ -65,7 +65,7 @@ def cab_irs(ir_dir: Path) -> tuple[list[np.ndarray], int]:
 def measure_file(irs: Sequence[np.ndarray], nf: NamFile):
     """워커 측정 함수: 서브모델마다 전체 자극 추론 → 원시 측정값. 1.0의 S2 원출력도 저장.
 
-    입력 기준이 적힌 파일은 소리 특징만 기준 세기에 맞춰 다시 잰다(`measure.matched_features`).
+    입력 기준이 적힌 파일은 feature만 기준 세기에 맞춰 다시 잰다(`measure.matched_features`).
     """
     delta = measure.input_delta_db(nf.metadata)
     subs, arrays = {}, {}

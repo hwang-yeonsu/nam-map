@@ -132,7 +132,7 @@ GUIDE_STEPS = (
         "엔진",
         "아키타입마다 캡처를 등급이 먼저, 그다음 소리 점수 순으로 세웁니다.",
         "요구사항에 가장 가까운 캡처가 위에 옵니다. "
-        "소리 점수는 그 아키타입의 특징을 측정값으로 잰 것입니다.",
+        "소리 점수는 그 아키타입 특징을 Metric으로 잰 것입니다.",
         "/archetypes",
     ),
     (
@@ -153,7 +153,7 @@ GUIDE_TERMS = (
     (
         "입력 맞춤",
         "캡처 파일에 녹음 기준 입력 세기가 적혀 있으면 모두 같은 세기로 친 소리로 들려줍니다. "
-        "소리 특징도 같은 세기로 잽니다.",
+        "Metric도 같은 세기로 잽니다.",
     ),
     (
         "낮춰 재생",
@@ -169,10 +169,11 @@ GUIDE_TERMS = (
     ("아키타입", "목표로 삼는 톤의 이름표(예: 80년대 하드록 크런치)."),
     ("등급", "캡처가 아키타입의 기준 앰프와 얼마나 가까운지: 기준 앰프 > 같은 계열 > 일부만 맞음."),
     (
-        "소리 특징",
-        "아키타입다운 소리를 측정값으로 적은 항목. "
+        "아키타입 특징",
+        "아키타입다운 소리를 Metric과 방향(높음·낮음)으로 적은 항목. "
         "표 머리에 마우스를 올리면 들어 보는 법이 나옵니다.",
     ),
+    ("Metric", "캡처를 재서 계산한 소리 값(왜곡량, 대역 크기, 팜뮤트 지속 등)."),
     ("골든", "추천에서 듣고 고른 캡처의 표시(즐겨찾기). 추천 계산에는 쓰지 않습니다."),
 )
 # 화면 용어(2026-12-05 사용자 결정): 저장 값·명령·주소는 그대로 두고 보이는 이름만 바꾼다
@@ -197,7 +198,7 @@ _EVEN_ODD = (
     "배음 중 짝수 쪽이 많은지 홀수 쪽이 많은지. 높으면 둥글고 따뜻하며, 낮으면 거칠고 날이 섭니다. "
     "길게 울리는 음의 소리 결을 들어 보세요."
 )
-# 측정값 → (이름, 마우스를 올리면 나오는 설명: 높고 낮음이 어떻게 들리는지와 클립에서 무엇을 들을지)
+# Metric → (이름, 마우스를 올리면 나오는 설명: 높고 낮음이 어떻게 들리는지와 클립에서 무엇을 들을지)
 DESCRIPTOR_INFO = {
     "thd-30": (
         "아주 약하게 칠 때 왜곡",
@@ -1022,7 +1023,7 @@ def _strip(s: ranking.Strip, lanes: dict[str, str], shown: list[ranking.Ranked])
 
 
 def _rank_table(out: ranking.Ranking, sp: ranking.Spread) -> str:
-    """서열 표: 등급별 위 몇 개 × 서명 항목 백분위. 열 머리마다 그 항목의 띠."""
+    """서열 표: 등급별 위 몇 개 × 아키타입 특징 항목 백분위. 열 머리마다 그 항목의 띠."""
     scored = {t: [r for r in out.rows if r.tier == t and r.fit is not None] for t in _SHOW}
     shown = [r for t, k in _SHOW.items() for r in scored[t][:k]]
     lane = {
@@ -1343,7 +1344,7 @@ class App:
     def _ridge_section(self, q: dict, clip: str | None, defects: dict) -> str:
         descriptor = (q.get("d") or ["drive_slope"])[0]
         if descriptor not in ranking.DESCRIPTORS:
-            raise HttpError(HTTPStatus.BAD_REQUEST, f"없는 측정값: {descriptor!r}")
+            raise HttpError(HTTPStatus.BAD_REQUEST, f"없는 Metric: {descriptor!r}")
         t = (q.get("t") or ["2"])[0]
         if t not in _RIDGE_TIERS:
             raise HttpError(HTTPStatus.BAD_REQUEST, f"t는 {', '.join(_RIDGE_TIERS)} 중 하나: {t!r}")
@@ -1366,7 +1367,7 @@ class App:
         pick = (
             '<form class="controls" method="get" action="/">'
             + select(
-                "d", "측정값", {d: DESCRIPTOR_INFO[d][0] for d in ranking.DESCRIPTORS}, descriptor
+                "d", "Metric", {d: DESCRIPTOR_INFO[d][0] for d in ranking.DESCRIPTORS}, descriptor
             )
             + select("t", "등급", _RIDGE_TIERS, t)
             + f"{_hidden_di(clip)}<noscript><button>보기</button></noscript></form>"
@@ -1511,8 +1512,9 @@ class App:
             ]
             sp = ranking.spread(self.store, name, defects) if out.terms else None
             chart = (
-                '<section class="card"><div class="card-head"><h3>소리 특징</h3>'
-                '<p class="note">위쪽 후보가 소리 특징마다 전체 후보 중 어디에 있는지 봅니다.</p>'
+                '<section class="card"><div class="card-head"><h3>아키타입 특징</h3>'
+                '<p class="note">위쪽 후보가 아키타입 특징마다 '
+                "전체 후보 중 어디에 있는지 봅니다.</p>"
                 f"</div>{_rank_table(out, sp)}</section>"
                 if sp and sp.tiers  # 띠에 놓을 캡처가 없으면 표도 없다
                 else ""

@@ -59,7 +59,7 @@ class Golden(_Frozen):
 
 
 class Term(_Frozen):
-    """소리 서명 항목: 이 기술값이 높을수록(high)/낮을수록(low) 그 아키타입답다."""
+    """아키타입 특징 항목: 이 Metric이 높을수록(high)/낮을수록(low) 그 아키타입답다."""
 
     label: str = Field(min_length=1)
     descriptor: str = Field(min_length=1)  # ranking.DESCRIPTORS 중 하나(set_signature가 검사)
@@ -76,7 +76,7 @@ class Archetype(_Frozen):
     def _unique_term_labels(self) -> Self:
         labels = [t.label for t in self.signature]
         if len(set(labels)) != len(labels):
-            raise ValueError(f"같은 이름의 소리 특징 항목이 둘 이상이다: {sorted(labels)}")
+            raise ValueError(f"같은 이름의 아키타입 특징 항목이 둘 이상이다: {sorted(labels)}")
         return self
 
 

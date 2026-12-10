@@ -155,7 +155,7 @@ def cmd_archetype(a, store: Store) -> None:
             try:
                 data = json.loads(a.value)
             except (TypeError, json.JSONDecodeError) as e:
-                raise ValueError(f"소리 특징은 JSON 목록이어야 한다: {e}") from e
+                raise ValueError(f"아키타입 특징은 JSON 목록이어야 한다: {e}") from e
             ranking.set_signature(store, a.name, data)
     _print(archetypes.get(store, a.name).model_dump(mode="json"))
 
@@ -353,13 +353,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("profile_id")
     s.set_defaults(func=cmd_upload)
 
-    s = sub.add_parser("archetype", help="아키타입 목록·추가·수정·골든·소리 특징")
+    s = sub.add_parser("archetype", help="아키타입 목록·추가·수정·골든·아키타입 특징")
     s.add_argument("action", choices=["list", "add", "edit", "golden", "ungolden", "signature"])
     s.add_argument("name", nargs="?")
     s.add_argument(
         "value",
         nargs="?",
-        help="설명(add/edit), profile hash(golden/ungolden) 또는 소리 특징 JSON(signature): "
+        help="설명(add/edit), profile hash(golden/ungolden) 또는 아키타입 특징 JSON(signature): "
         '[{"label", "descriptor", "prefer": "high"|"low"}]',
     )
     s.set_defaults(func=cmd_archetype)

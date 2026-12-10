@@ -54,7 +54,8 @@ _SEEDS = (
     ),
 )
 SEED_NAMES = tuple(name for name, _, _ in _SEEDS)
-# 설계서 §4.3 서명 중 지금 측정값으로 가를 수 있는 것에서 시작했다: (이름, 기술값, 맞는 쪽).
+# 설계서 §4.3 서명(아키타입 특징) 중 지금 잴 수 있는 것에서 시작했다.
+# (이름, Metric, 맞는 쪽).
 # Plexi drive_slope·Djent palm_low는 기준 캡처(핵심, 없으면 계열)가 글과 반대쪽에 있어
 # (태그 없음·약함 둘 다와 비교, 톤 단위 95% 구간) 2026-12-02 사용자 결정으로 뒤집었다.
 # Clean air도 그때 뒤집었지만 2026-12-09 새 기준 앰프 톤 검정에서 반대로 나와 설계서 방향
@@ -118,10 +119,10 @@ def load(store: Store) -> list[Archetype]:
 
 
 def _with_seed_signature(item: object) -> object:
-    """2026-12-02 전 state엔 signature 키가 없다: 시드만 시드 서명으로 채운다."""
+    """2026-12-02 전 state엔 signature 키가 없다: 시드만 시드 아키타입 특징으로 채운다."""
     if not isinstance(item, dict) or "signature" in item:
         return item  # 명시적인 []는 그대로 둔다
-    terms = _SEED_SIGNATURES.get(item.get("name", ""), ())  # 사용자 아키타입은 빈 서명
+    terms = _SEED_SIGNATURES.get(item.get("name", ""), ())  # 사용자 아키타입은 빈 아키타입 특징
     sig = [{"label": lb, "descriptor": d, "prefer": p} for lb, d, p in terms]
     return {**item, "signature": sig}
 
@@ -183,7 +184,7 @@ def set_golden(store: Store, name: str, profile_id: str, max_value: float = 1.0)
 
 @_locked
 def set_signature(store: Store, name: str, terms: list[Term]) -> None:
-    """기술값 이름 검사는 호출하는 쪽(`ranking.set_signature`)이 한다."""
+    """Metric 이름 검사는 호출하는 쪽(`ranking.set_signature`)이 한다."""
     a = get(store, name)
     _replace(store, name, Archetype.model_validate({**a.model_dump(), "signature": terms}))
 
