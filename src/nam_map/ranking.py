@@ -4,8 +4,8 @@
 - 의미 등급: 에이전트가 캡처 이름·회로 계보를 해석(검색 포함)해 단 태그. state `tags.json`에
   판정 결과만 둔다: `{profile_id: {"label": 보이는 이름, "tags": [{"archetype", "tier", "why"}]}}`.
   한 캡처가 여러 아키타입에 있어도 된다.
-- 소리 점수: 그 아키타입 서명(`Archetype.signature`) 항목의, 후보 안 백분위 평균.
-  시드 여섯 개의 서명은 설계서 §4.3에서 측정값으로 가를 수 있는 것에서 시작했다
+- 소리 점수: 그 아키타입 특징(`Archetype.signature`) 항목의, 후보 안 백분위 평균.
+  시드 여섯 개의 아키타입 특징은 설계서 §4.3에서 측정값으로 가를 수 있는 것에서 시작했다
   (2026-12-02·12-09 검정으로 고친 것은 `archetypes._SEED_SIGNATURES` 주석).
 골든은 계산에 쓰지 않는다 — 서열에서 귀로 확인한 캡처의 표시이고 목록에서 빠지지 않는다.
 결함 검사에 걸린 캡처는 순위와 점수 없이 끝에 둔다.
@@ -72,8 +72,8 @@ class Ranked:
     label: str
     tier: str
     why: str
-    fit: float | None  # 0~100. 결함 캡처와 서명 없는 아키타입은 None
-    # 서명 항목마다 후보 내 백분위(반올림 전, fit = 평균). 점수 없으면 ()
+    fit: float | None  # 0~100. 결함 캡처와 아키타입 특징 없는 아키타입은 None
+    # 아키타입 특징 항목마다 후보 내 백분위(반올림 전, fit = 평균). 점수 없으면 ()
     term_pct: tuple[float, ...]
     defects: tuple[str, ...]
     golden: bool
@@ -82,7 +82,7 @@ class Ranked:
 @dataclass(frozen=True)
 class Ranking:
     archetype: str
-    terms: tuple[str, ...]  # 점수에 쓴 서명 항목
+    terms: tuple[str, ...]  # 점수에 쓴 아키타입 특징 항목
     rows: list[Ranked]  # 순위순, 결함 캡처는 끝
     stale: int  # 라이브러리에서 빠져 건너뛴 태그 수
 
@@ -91,14 +91,14 @@ class Ranking:
 class Strip:
     label: str
     descriptor: str
-    values: dict[str, float]  # 프로파일 → 기술값 × 방향(클수록 잘 맞음)
+    values: dict[str, float]  # 프로파일 → Metric × 방향(클수록 잘 맞음)
     core_lead: float | None  # 핵심이 태그 없음보다 클 확률(%, 같으면 반). 한쪽이 비면 None
 
 
 @dataclass(frozen=True)
 class Spread:
     tiers: dict[str, str | None]  # 결함 없는 Gate 0 통과 캡처 → 이 아키타입 등급(태그 없음 None)
-    strips: list[Strip]  # 서명 항목마다
+    strips: list[Strip]  # 아키타입 특징 항목마다
     nowhere: frozenset[str]  # 태그 없음 중 어느 아키타입에도 태그가 없는 캡처
 
 
@@ -111,7 +111,7 @@ def _band(shape: np.ndarray, lo: float, hi: float) -> float:
 
 
 def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
-    """96차원 특징에서 서명이 쓰는 소리 기술값을 뽑는다."""
+    """feature 96개에서 아키타입 특징이 쓰는 Metric을 계산한다."""
     f = np.asarray(high_dim, dtype=np.float64)
     if f.shape != (len(features.NAMES),) or not np.all(np.isfinite(f)):
         raise ValueError(f"descriptors: 유한한 {len(features.NAMES)}차원 특징이어야 한다")
@@ -134,16 +134,16 @@ def descriptors(high_dim: Sequence[float]) -> dict[str, float]:
     return out | {name: _band(shape, lo, hi) for name, (lo, hi) in _BANDS_HZ.items()}
 
 
-DESCRIPTORS = tuple(descriptors([0.0] * len(features.NAMES)))  # 서명이 가리킬 수 있는 이름
+DESCRIPTORS = tuple(descriptors([0.0] * len(features.NAMES)))  # 아키타입 특징이 가리킬 수 있는 이름
 _TERMS = TypeAdapter(list[Term])
 
 
 def set_signature(store: Store, name: str, data: Any) -> None:
-    """아키타입의 소리 서명을 통째로 바꾼다. `[]`이면 소리 점수 없이 등급·이름순이 된다."""
+    """아키타입의 아키타입 특징을 통째로 바꾼다. `[]`이면 소리 점수 없이 등급·이름순이 된다."""
     terms = _TERMS.validate_python(data)
     for t in terms:
         if t.descriptor not in DESCRIPTORS:
-            raise ValueError(f"없는 측정값: {t.descriptor!r} (있는 것: {list(DESCRIPTORS)})")
+            raise ValueError(f"없는 Metric: {t.descriptor!r} (있는 것: {list(DESCRIPTORS)})")
     archetypes.set_signature(store, name, terms)
 
 
@@ -174,7 +174,7 @@ def _candidates(
 
 def _signature(a: Archetype) -> list[Term]:
     if unknown := [t.descriptor for t in a.signature if t.descriptor not in DESCRIPTORS]:
-        raise ValueError(f"{a.name} 소리 특징의 없는 측정값: {', '.join(map(repr, unknown))}")
+        raise ValueError(f"{a.name} 아키타입 특징의 없는 Metric: {', '.join(map(repr, unknown))}")
     return list(a.signature)
 
 
@@ -238,7 +238,7 @@ def rank(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Ranki
 
 
 def spread(store: Store, name: str, defects: Mapping[str, Sequence[str]]) -> Spread:
-    """서명 항목마다 결함 없는 Gate 0 통과 캡처 전부의 값과 이 아키타입 등급(띠 그림 재료)."""
+    """아키타입 특징 항목마다 결함 없는 Gate 0 통과 캡처 전부의 값과 이 아키타입 등급(띠 그림)."""
     terms = _signature(archetypes.get(store, name))
     found = _candidates(store, defects)[0]
     tier = {pid: tag.tier for pid, _, tag in found[name]}
@@ -270,9 +270,9 @@ class Ridges:
 def ridges(
     store: Store, defects: Mapping[str, Sequence[str]], descriptor: str, tiers: Sequence[str]
 ) -> Ridges:
-    """리지라인 재료: 한 기술값의 분포를 전체·아키타입별·태그 없음으로 나눈다(서열과 무관)."""
+    """리지라인 재료: 한 Metric의 분포를 전체·아키타입별·태그 없음으로 나눈다(서열과 무관)."""
     if descriptor not in DESCRIPTORS:
-        raise ValueError(f"없는 측정값: {descriptor!r} (있는 것: {list(DESCRIPTORS)})")
+        raise ValueError(f"없는 Metric: {descriptor!r} (있는 것: {list(DESCRIPTORS)})")
     if not tiers or not set(tiers) <= set(TIERS):
         raise ValueError(f"등급은 {TIERS} 중 하나 이상이어야 한다: {list(tiers)}")
     value = {

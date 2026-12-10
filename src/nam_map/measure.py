@@ -85,7 +85,7 @@ def input_delta_db(metadata: Mapping[str, object]) -> float | None:
 
 
 def matched_features(run: Runner, irs: Sequence[np.ndarray], delta_db: float) -> dict:
-    """특징 자극을 delta_db만큼 키워 넣고 잰 소리 특징. 라우드니스 이득도 그 출력으로 구한다."""
+    """특징 자극을 delta_db만큼 키워 넣고 잰 feature. 라우드니스 이득도 그 출력으로 구한다."""
     outputs = run_stimuli(run, features.FEATURE_STIMULI, delta_db)
     return features.extract(outputs, dsp.loudness_gain_db(outputs["s3"], irs))
 

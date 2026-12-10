@@ -1,6 +1,6 @@
 """청취 렌더: DI(입력 맞춤) → 서브모델 → 기준 IR 컨볼루션 → TARGET_LUFS 맞춤.
 
-캡처 파일에 입력 기준(`input_level_dbu`)이 있으면 DI를 소리 특징을 잴 때와 같은 이득
+캡처 파일에 입력 기준(`input_level_dbu`)이 있으면 DI를 feature을 잴 때와 같은 이득
 (`measure.input_delta_db`, 12 dBu 기준)으로 넣는다. 화면에서 듣는 소리가 잰 소리와 같은 세기로
 친 소리다. 기준 IR·기본 DI는 `config` state에 경로와 sha256으로 저장한다. 없거나 파일이 바뀌었으면
 에러다(어떤 IR로도 대신하지 않는다). 청취용 DI는 기본 클립과 `<store.root>/di/*.wav` 중에서 파일

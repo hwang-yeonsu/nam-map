@@ -14,11 +14,11 @@
 | 기술 품질 기준 `calibration/qtech*.json` | `qtech calibrate`, 화면·`report`가 읽을 때 | 조정용 절반의 앰프 pass 캡처 구성, 캐비넷 확인 기준 | 구성·캐비넷 기준이 바뀌면 자동. 지표 계산이 바뀐 것은 감지 없음 → `qtech calibrate` |
 | 결함 고정 세트 `defects/` | 처음 `defects run`, 다시 잴 때 `scripts/remeasure_defects.py` | `normal_set.json`의 고정 목록, 엔진 버전·자극 | 엔진·자극이 바뀌면 빠진 결과로 센다(`n_missing`). 측정 IR이 바뀐 것은 감지 없음(#47) |
 | 태그 `state/tags.json` | `tags import`(사용자 동의) | 캡처 이름·회로 계보 | 라이브러리에서 빠진 캡처의 태그는 `stale`로 세고 지우지 않는다 |
-| 아키타입·서명·골든 `state/archetypes.json` | `archetype add`·`edit`·`signature`·`golden` | 사용자 동의 | 감지 없음. 서명의 측정값 이름이 코드에서 사라지면 읽을 때 에러 |
+| 아키타입·아키타입 특징·골든 `state/archetypes.json` | `archetype add`·`edit`·`signature`·`golden` | 사용자 동의 | 감지 없음. 아키타입 특징의 Metric 이름이 코드에서 사라지면 읽을 때 에러 |
 | 재생 소리 `render/<key>.wav`·`.json` | 화면 재생, `serve`의 5분 주기, `prerender` | pid, DI 클립·기준 IR·합성 IR의 sha256, 렌더 코드(`render.RENDER_VERSION`) | 키가 달라져 자동으로 다시 만든다. 옛 파일은 지우지 않는다 |
 | 설정 `state/config.json` | `set-reference-ir`·`set-di`·`evaluate` | 파일 경로와 sha256 | 쓸 때마다 sha256을 본다 — 파일 내용이 바뀌면 다시 `set-…`할 때까지 에러 |
 | 이름 `t3k/neural-models-t3k/<tone>/tone.json`·`models.json` | `t3k download` | TONE3000 | 손으로 넣은 톤에는 없다 → 이름 없이 태그를 판정하지 않는다(스킬 6절) |
-| 화면 서버 `nam-map-serve` | systemd 사용자 유닛 | 코드와 모듈 상수(엔진·렌더 버전, 측정값 이름, 화면 문구) | 데이터는 요청마다 다시 읽는다 — 재시작 불필요. 코드가 바뀌면 재시작(7절) |
+| 화면 서버 `nam-map-serve` | systemd 사용자 유닛 | 코드와 모듈 상수(엔진·렌더 버전, Metric 이름, 화면 문구) | 데이터는 요청마다 다시 읽는다 — 재시작 불필요. 코드가 바뀌면 재시작(7절) |
 
 ## 2. 캡처
 
@@ -42,7 +42,7 @@
 
 ## 3. 측정·기준
 
-### 측정(소리 특징·지표) 계산을 바꿨다 — 코드
+### 측정(feature·Metric·지표) 계산을 바꿨다 — 코드
 1. 테스트 먼저. `store.ENGINE_VERSION`을 올린다. `tests/test_store.py`의 고정값 테스트는 자극·출력·변형 계산만 지킨다 — 입력 맞춤처럼 그 밖의 계산은 사람이 챙긴다.
 2. 머지 → 서버 재시작(7절). 옛 서버는 새 결과를, 새 서버는 옛 결과를 '측정 전'으로 본다. 재측정 동안 순위가 비니 사용자에게 미리 알린다.
 3. 수동: `local/results`·`local/defects`를 백업 → 전체 `evaluate`(12-09에 624개 64분) → `uv run python scripts/remeasure_defects.py`.
@@ -50,16 +50,16 @@
 5. 바뀐 것에 따라:
    - 캐비넷 확인 지표·S2 출력: 사용자에게 `gate0 calibrate`가 필요하다고 알린다. 다시 조정하면 확인 필요 캡처를 사람이 다시 정한다.
    - 기술 품질 지표·라우드니스 이득: `qtech calibrate`.
-   - 소리 특징: 서명 검정을 새 값으로 다시 한다(4절 서명).
+   - Metric: 아키타입 특징 검정을 새 값으로 다시 한다(4절 아키타입 특징).
    - 입력 맞춤(`measure.input_delta_db`): 재생 소리도 바뀐다 → `render.RENDER_VERSION`도 올린다(5절).
-6. 문서: 스킬 2-1절(측정값 뜻), `CLAUDE.md` '미검증 가정 1'(엔진 실측)이 맞는지 본다.
+6. 문서: 스킬 2-1절(Metric 뜻), `CLAUDE.md` '미검증 가정 1'(엔진 실측)이 맞는지 본다.
 
 ### 측정 IR(톤 82871 폴더)을 바꿨다
 1. 수동: 전체 `evaluate`(기본 `--ir-dir`로). 결과에 적히는 IR 지문은 그 폴더 톤 82871 파일의 내용이라, 내용이 다른 폴더를 주면 그 뒤 모든 결과가 다시 낡는다.
 2. 수동: `qtech calibrate`(라우드니스 이득이 IR로 정해진다). 사용자에게 `gate0 calibrate`가 필요하다고 알린다.
 3. 수동: `local/defects/results`를 백업 폴더로 옮기고 `scripts/remeasure_defects.py`(결함 쪽은 IR 변화를 감지하지 않는다, #47).
 
-## 4. 아키타입·서명·태그
+## 4. 아키타입·아키타입 특징·태그
 
 ### 아키타입을 더했다
 1. 수동(사용자 동의): `archetype add <이름> '<설명 — 기준 앰프: …>'`(스킬 1절). 화면 탭은 자동.
@@ -67,16 +67,16 @@
 3. 수동(에이전트 → 사용자 동의): `captures` 전체를 다시 훑어 새 아키타입 태그를 더한다(기존 태그와 함께 `--merge`).
 - 코드는 바꾸지 않는다. 시드(`archetypes._SEED_SIGNATURES`)는 처음 여섯 개뿐이고, 스킬 1절 표도 그 여섯 개의 예시다. 새 아키타입의 근거는 `archetype list`의 설명이다.
 
-### 서명(소리 특징)을 바꿨다
+### 아키타입 특징을 바꿨다
 1. 근거: 새 기준 앰프 톤으로 검정한다. 판정 규칙은 계산 전에 `local/verify/`에 고정한다. 결과를 보여 주고 사용자 동의를 받는다.
 2. 수동: `state/archetypes.json` 백업 → `archetype signature <이름> '<JSON 전체>'`(통째로 바뀐다). 자동: 다음 요청부터 순위에 반영된다.
-3. 새 측정값 이름이 필요하면 먼저 코드: `ranking.descriptors` → `web.DESCRIPTOR_INFO`(같은 순서, 이름과 들어 보는 법) → 스킬 2-1절. 머지·재시작한 뒤에 2를 한다 — CLI가 이름을 검사하고, 옛 서버는 모르는 이름에서 에러를 낸다.
-4. 시드 여섯 개의 서명이면 `archetypes._SEED_SIGNATURES`와 그 고정값 테스트(`tests/test_archetypes.py`)도 같은 내용으로 맞춘다(새 저장소의 시작값).
-5. 라벨은 일반어로 쓴다. 새 라벨은 같은 측정값·방향의 기존 라벨이 있으면 그중 하나를 그대로 쓴다.
+3. 새 Metric 이름이 필요하면 먼저 코드: `ranking.descriptors` → `web.DESCRIPTOR_INFO`(같은 순서, 이름과 들어 보는 법) → 스킬 2-1절. 머지·재시작한 뒤에 2를 한다 — CLI가 이름을 검사하고, 옛 서버는 모르는 이름에서 에러를 낸다.
+4. 시드 여섯 개의 아키타입 특징이면 `archetypes._SEED_SIGNATURES`와 그 고정값 테스트(`tests/test_archetypes.py`)도 같은 내용으로 맞춘다(새 저장소의 시작값).
+5. 라벨은 일반어로 쓴다. 새 라벨은 같은 Metric·방향의 기존 라벨이 있으면 그중 하나를 그대로 쓴다.
 
 ### 태그를 바꿨다
 1. 수동(사용자 동의): `state/tags.json` 백업 → `tags import <file> --merge`. 자동: 다음 요청부터 반영된다.
-2. 태그·앰프 이름을 읽는 로컬 검정 도구(`local/tools/`)는 결과가 바뀔 수 있다 — 서명 판단에 쓰고 있으면 다시 돌린다. `design_doc_fair_test.py`는 앰프 표(12-05 규칙)에 없는 2026-12-09 톤에서 멈춘다(KeyError). 고치려면 먼저 사용자와 정한다.
+2. 태그·앰프 이름을 읽는 로컬 검정 도구(`local/tools/`)는 결과가 바뀔 수 있다 — 아키타입 특징 판단에 쓰고 있으면 다시 돌린다. `design_doc_fair_test.py`는 앰프 표(12-05 규칙)에 없는 2026-12-09 톤에서 멈춘다(KeyError). 고치려면 먼저 사용자와 정한다.
 
 ## 5. 재생
 

@@ -33,7 +33,7 @@ def test_seed_has_design_doc_six_archetypes_without_goldens(store):
 
 
 def test_state_from_before_signatures_gets_the_seed_signatures_on_read(store):
-    # 2026-12-02 전 state엔 signature 키가 없다: 시드는 시드 서명, 사용자 아키타입은 빈 서명
+    # 2026-12-02 전 state엔 signature 키가 없다: 시드는 시드 값, 사용자 아키타입은 빈 목록
     old = [{"name": a.name, "description": a.description} for a in archetypes.seeds()]
     old.append({"name": "Surf", "description": "Dick Dale", "goldens": []})
     old[1]["signature"] = []  # 명시적으로 비운 시드는 그대로 둔다
