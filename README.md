@@ -48,7 +48,7 @@ flowchart LR
 1. **Request:** ask Claude Code something like "find me an '80s hard-rock crunch like Slash". The [nam-map skill](.claude/skills/nam-map/SKILL.md) maps it to an archetype (`80s_HardRock_Crunch`). Interpreting the words is the agent's job; the engine makes no LLM calls.
 2. **Recommend:** the engine ranks, and Claude shows the top captures with their tier evidence and sound scores. The user listens in the web UI and marks favorites as golden.
 3. **Load onto the pedal:** from WSL over USB, the model file goes into the pedal's TONE3000 slot, following the sequence Darkglass Suite uses (not yet tried on a real pedal).
-4. **Preset:** [anagram-tone-maker](https://github.com/basster6/anagram-tone-maker) (MIT) builds the full guitar chain (gate → comp → drive → NAM → EQ → modulation → delay → reverb). The output feeds an amp's effects return, so there is no cab or IR block. nam-map stops at choosing and handing off the capture, and passes the NAM block Output at its default of 0 dB.
+4. **Preset:** the full guitar chain (gate → comp → drive → NAM → EQ → modulation → delay → reverb) is built with [anagram-tone-maker](https://github.com/basster6/anagram-tone-maker) (MIT). The output feeds an amp's effects return, so there is no cab or IR block. nam-map stops at choosing and handing off the capture, and passes the NAM block Output at its default of 0 dB.
 
 ## Why
 
@@ -89,7 +89,7 @@ Both submodels in a NAM A2 file (`SlimmableContainer`, max_value 0.5 and 1.0) ar
 | S_touch | 12 | 3 playing styles × distortion slope, centroid shift, cleanup residual, breakup onset level |
 | S_lin | 32 | 32-band ERB transfer function (output dB − input dB) |
 
-Levels are matched in two places. Input: if a `.nam` file has `input_level_dbu`, the feature signals are shifted by `12 − input_level_dbu` dB so the amp is driven as if referenced to 12 dBu (233 of the 624 measured captures; the other 391 get the same dBFS). Output: a loudness-matching gain is applied before measuring, and the frequency Metrics subtract the 100 Hz–6 kHz mean to look at shape only.
+Levels are matched in two places. Input: if a `.nam` file has `input_level_dbu`, the feature signals are shifted by `12 − input_level_dbu` dB so the amp is driven as if referenced to 12 dBu. Only 233 of the 624 measured captures have this value; the other 391 get the same dBFS, so sound scores mix matched and unmatched captures. The cab check and defect metrics use unmatched output. Output: a loudness-matching gain is applied before measuring, and the frequency Metrics subtract the 100 Hz–6 kHz mean to look at shape only.
 
 ### 2. Filter
 
@@ -99,7 +99,7 @@ Levels are matched in two places. Input: if a `.nam` file has `input_level_dbu`,
 | Cab check | On the raw output of the S2 burst, a 5.5–14 kHz slope steeper than the threshold or a 0.4–4 ms cepstral peak higher than the threshold means a cabinet is included. Captures whose label disagrees, or that sit near a threshold, are judged by ear | 12 with a cabinet (all judged by ear) |
 | Defect check | Excluded if aliasing (`asr_db`), ringing (`ring_peak_db`), or tail dropout (`tail_dropout_ratio`) reaches its line | 6 |
 
-- **Cab-check thresholds** (θ_slope −17.82 dB/oct, θ_cep 42.56 dB) were set on a tuning half split by tone (2026-11-28, 205 captures, 16 tones), keeping false flags on amp-only captures at 2.5% or less. Scoring against about 50 real full-rig captures has not been done, so the detection rate is unknown.
+- **Cab-check thresholds** (θ_slope −17.82 dB/oct, θ_cep 42.56 dB) were set on a tuning half split by tone (2026-11-28, 205 captures, 16 tones), keeping false flags on amp-only captures at 2.5% or less. A preliminary scoring the same day (provisional, by label) met neither criterion (6.2% false flags on amp-only captures, above 5%; 0% detection on 16 local full-rig captures). Scoring against about 50 real full-rig captures has not been done, so the detection rate is unknown.
 - **Defect lines** are the minimum metric values that the strongest deliberately injected defects produced on the 29-capture scoring half. On the 217-capture tuning half they caught 93.5–99.1% of the strongest injections and flagged 4 originals.
 - **The technical quality score (Q_tech) is not used for ranking.** It moved almost entirely with aliasing and disagreed with rankings by ear (rank correlation 0.396), so it is shown for reference only.
 
@@ -165,7 +165,7 @@ The first six archetypes' traits are code defaults ([`archetypes._SEED_SIGNATURE
 
 ## What is verified and what is not
 
-- **Verified:** all 624 measured captures were inferred and measured with no failures (last full run 3,666 s). The first 428 captures × 2 submodels ran through Python NAM (`neural-amp-modeler` 0.13.0) at 48 kHz (median CPU real-time factor 0.043). In 99.6% of defect-injected variants, the technical quality score fell below the original's. Ranking, filtering, and hand-off rules are tested with synthetic signals; CI runs ruff, mypy, and pytest.
+- **Verified:** all 624 measured captures were inferred and measured with no failures (last full run 3,666 s). The first 428 captures × 2 submodels ran through Python NAM (`neural-amp-modeler` 0.13.0) at 48 kHz (median CPU real-time factor 0.043). In 99.6% of defect-injected variants, the technical quality score fell below the original's (this only shows that the code reacts to defects). Ranking, filtering, and hand-off rules are tested with synthetic signals; CI runs ruff, mypy, and pytest.
 - **Not verified:** whether sound scores match ears (no listening tests; tags are the agent's judgment). Whether Python NAM output matches the pedal (NeuralAmpModelerCore). Loading models on a real pedal ([#50](https://github.com/hwang-yeonsu/nam-map/issues/50)) and the model property name of the TONE3000 NAM Loader block (inferred). Cab-check scoring. The submodel ↔ Lite/Full mapping. Real TONE3000 account login, search, and download (tested only with mocks). Remaining work is in the [open issues](https://github.com/hwang-yeonsu/nam-map/issues).
 
 ## Design doc
@@ -174,8 +174,7 @@ The first six archetypes' traits are code defaults ([`archetypes._SEED_SIGNATURE
 
 | Design doc | Now |
 |---|---|
-| Ranking by distance to golden anchors plus a technical quality score | Semantic tier → mean position among candidates. Technical quality only filters via defect lines; goldens are favorites |
-| 6 archetypes and signatures | 10. Some seed traits were reversed or added by measurement |
+| Ranking by distance to golden anchors plus a technical quality score | Semantic tier → mean position among candidates. Filtering uses only the defect lines; the technical quality score is shown for reference; goldens are favorites |
 | Natural language → automatic preset compiler | A Claude skill interprets the words; anagram-tone-maker builds presets. nam-map covers capture choice, hand-off, and model loading |
 | UMAP/PCA only as optional views that never affect ranking, with projection trust scores (Trustworthiness, Continuity) | The UI shows one Metric at a time. The UMAP image above is a one-off analysis outside the UI; projection trust was not measured |
 
@@ -207,7 +206,7 @@ uv run nam-map serve                         # http://127.0.0.1:8766/guide
 <details>
 <summary>Loading models into the Anagram (WSL)</summary>
 
-`uv run nam-map upload <profile_id>` puts the TONE3000 tone of the capture that `capture` hands off into the pedal's TONE3000 slot. It follows the sequence Darkglass Suite 6.10.0 uses in its TONE3000 tab (read the tone list over HID → `open_file_receiver` → send `<tone_id>.zip` over USB serial → re-read the list) and has not yet been run on a real pedal. Whole tones are sent (large ones exceed 20 MB), so make the first transfer a small tone the pedal does not have. Tones already loaded with Suite are not resent and only return a path, which makes a good first test of reading the pedal's list.
+`uv run nam-map upload <profile_id>` puts the TONE3000 tone of the capture that `capture` hands off into the pedal's TONE3000 slot. It follows the sequence Darkglass Suite 6.10.0 uses in its TONE3000 tab (tone list over HID → transfer over USB serial) and has not yet been run on a real pedal. Whole tones are sent (large ones exceed 20 MB), so make the first transfer a small tone the pedal does not have. Tones already loaded with Suite are not resent and only return a path, which makes a good first test of reading the pedal's list.
 
 - The output `device_path` is `/data/user-files/neural-models-t3k/<tone_id>/<model_id>.nam`, and the preset's TONE3000 NAM Loader block points to it.
 - Loading is per tone. If the tone is already there, nothing is sent (`uploaded: false`). If the tone is there but the model is not, it refuses — unsync that tone in Suite's TONE3000 tab and retry.
