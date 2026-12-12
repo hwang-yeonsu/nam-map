@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **Deprecated** — use TONE3000's [Search by Audio (tone2vec)](https://www.tone3000.com/blog/search-by-audio-tone2vec) instead.
+
 # nam-map
 
 **English** | [한국어](README.ko.md)
