@@ -52,7 +52,7 @@
    - 기술 품질 지표·라우드니스 이득: `qtech calibrate`.
    - Metric: 아키타입 특징 검정을 새 값으로 다시 한다(4절 아키타입 특징).
    - 입력 맞춤(`measure.input_delta_db`): 재생 소리도 바뀐다 → `render.RENDER_VERSION`도 올린다(5절).
-6. 문서: 스킬 2-1절(Metric 뜻), README의 측정·Metric 설명, `CLAUDE.md` '미검증 가정 1'(엔진 실측)이 맞는지 본다.
+6. 문서: 스킬 2-1절(Metric 뜻), README 두 파일(`README.md` 영문·`README.ko.md` 국문)의 측정·Metric 설명, `CLAUDE.md` '미검증 가정 1'(엔진 실측)이 맞는지 본다.
 
 ### 측정 IR(톤 82871 폴더)을 바꿨다
 1. 수동: 전체 `evaluate`(기본 `--ir-dir`로). 결과에 적히는 IR 지문은 그 폴더 톤 82871 파일의 내용이라, 내용이 다른 폴더를 주면 그 뒤 모든 결과가 다시 낡는다.
@@ -70,7 +70,7 @@
 ### 아키타입 특징을 바꿨다
 1. 근거: 새 기준 앰프 톤으로 검정한다. 판정 규칙은 계산 전에 `local/verify/`에 고정한다. 결과를 보여 주고 사용자 동의를 받는다.
 2. 수동: `state/archetypes.json` 백업 → `archetype signature <이름> '<JSON 전체>'`(통째로 바뀐다). 자동: 다음 요청부터 순위에 반영된다.
-3. 새 Metric 이름이 필요하면 먼저 코드: `ranking.descriptors` → `web.DESCRIPTOR_INFO`(같은 순서, 이름과 들어 보는 법) → 스킬 2-1절·README 'Metric 19개' 표. 머지·재시작한 뒤에 2를 한다 — CLI가 이름을 검사하고, 옛 서버는 모르는 이름에서 에러를 낸다.
+3. 새 Metric 이름이 필요하면 먼저 코드: `ranking.descriptors` → `web.DESCRIPTOR_INFO`(같은 순서, 이름과 들어 보는 법) → 스킬 2-1절·README 두 파일의 Metric 표. 머지·재시작한 뒤에 2를 한다 — CLI가 이름을 검사하고, 옛 서버는 모르는 이름에서 에러를 낸다.
 4. 시드 여섯 개의 아키타입 특징이면 `archetypes._SEED_SIGNATURES`와 그 고정값 테스트(`tests/test_archetypes.py`)도 같은 내용으로 맞춘다(새 저장소의 시작값).
 5. 라벨은 일반어로 쓴다. 새 라벨은 같은 Metric·방향의 기존 라벨이 있으면 그중 하나를 그대로 쓴다.
 
@@ -96,7 +96,7 @@
 | `CLAUDE.md` | 사용자 결정, 실행 환경, 데이터 위치와 집계 |
 | `.claude/skills/nam-map/SKILL.md` | 명령과 규칙(에이전트용). 2절 명령표는 테스트가 CLI와 맞춰 본다 |
 | `/guide`(`web.py`의 `GUIDE_STEPS`·`GUIDE_TERMS`) | 사용자용 순서와 용어. 명령어를 쓰지 않는다(테스트) |
-| `README.md` | 프로젝트 소개(무엇·왜·어떻게), 순위 방법과 Metric 표(스킬 2-1절과 같은 내용), 아키타입 표·화면 캡처(날짜 기준 수치), 설치·모델 넣기(접힌 절) |
+| `README.md`(영문, GitHub 기본)·`README.ko.md`(국문) | 프로젝트 소개(무엇·왜·어떻게), 화면 캡처, 순위 방법과 Metric 표(스킬 2-1절과 같은 내용), 아키타입 표(날짜 기준 수치), 설치·모델 넣기(접힌 절). 두 파일은 같은 구성이라 함께 고친다 |
 | `docs/nam_a2_darkglass_anagram.md` | 초도 설계서 v0.2.1 원문. 고치지 않는다 |
 | 이 문서 | 바뀐 뒤 할 일 |
 
