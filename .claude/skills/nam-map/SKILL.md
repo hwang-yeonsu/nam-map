@@ -80,7 +80,7 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 
 ## 5. 프리셋 인계 — Anagram
 
-2026-12-01 사용자 결정: "nam-map에서 프로파일 선택 + … + anagram-tone-maker로 anagram 조작하기" 구조로 진행한다. 1단계 스펙의 "참고만 하고 의존하지 않는다(독립 구현)"는 이 결정으로 바뀌었다. nam-map 코드는 그 저장소를 import하지 않는다.
+2026-12-01 사용자 결정: nam-map에서 프로파일을 고르고 anagram-tone-maker로 Anagram을 조작하는 구조로 진행한다. 1단계 스펙의 "참고만 하고 의존하지 않는다(독립 구현)"는 이 결정으로 바뀌었다. nam-map 코드는 그 저장소를 import하지 않는다.
 
 프리셋 작성·검증·미리 듣기·저장·측정은 anagram-tone-maker(github.com/basster6/anagram-tone-maker, 커밋 6469cc7 기준)의 절차를 따른다. 그 저장소는 고치지 않는다. 그쪽 도구는 MCP 서버 `anagram-tone-maker`가 등록돼 있으면 그것으로 부르고, 아니면 그 클론에서 `.venv/bin/python tools/cli.py`로 부른다. 어느 쪽이든 먼저 그쪽 `SKILL.md`(MCP로는 `read_guide("skill")`)를 읽는다. nam-map이 넘기는 것은 아래뿐이다.
 
@@ -98,7 +98,7 @@ description: NAM A2 프로파일 품질 평가(캐비넷 확인·기술 품질),
 - NAM 뒤 EQ는 평탄에서 시작한다. 설계서 §5.2의 ΔEQ는 골든과의 거리로 맞추는 방식이라 폐기와 함께 기준 곡선이 없다.
 - 그쪽 첫 실행 설정(`rig.yaml`)에서 사용자에게 확인할 체인: 기타 → Anagram → 진공관 인헨서 → 앰프 리턴 → 실제 기타 캐비넷(설계서 §1.2).
 
-NAM 블록 기본값 — TONE3000 NAM Loader(`urn:darkglass:neural:tone3000`). 2026-12-05 사용자 지시: "기기의 TONE3000 블록 사용이 기본값이 되도록 해." 사용자가 다른 블록을 요청할 때만 바꾼다.
+NAM 블록 기본값 — TONE3000 NAM Loader(`urn:darkglass:neural:tone3000`). 2026-12-05 사용자 지시로 기기의 TONE3000 블록이 기본값이다. 사용자가 다른 블록을 요청할 때만 바꾼다.
 - 모델: `upload`가 돌려준 `device_path`를 블록의 모델 속성(`properties`의 `"1"`) `value`로 둔다. 속성의 `name`·`uri`는 TONE3000 NAM Loader를 쓰는 페달 프리셋에서 그대로 옮긴다. 그런 프리셋이 없으면 Neural Pedal 항목(그쪽 `reference/examples/1.json`: `"name": "Neural Model"`, `"uri": "urn:darkglass:neural:pedal#model"`)을 본떠 `urn:darkglass:neural:tone3000#model`로 쓰고, 추정이라고 밝힌다.
 - `OUTPUT`: `output_trim_db`에서 `SlimSize`와 같은 서브모델의 값(지금은 늘 0 dB. Full ≈ `1.0`, Lite ≈ `0.5` — 추정). `SlimSize` 기본값은 Full이다.
 
