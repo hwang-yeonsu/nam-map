@@ -5,7 +5,7 @@
 
 **English** | [한국어](README.ko.md)
 
-**A local tool that measures hundreds of NAM A2 amp captures with the same synthetic test signals and ranks them by how closely they meet the requirements of a target tone (an archetype) chosen in plain words.** The chosen capture goes onto a Darkglass Anagram pedal and into a guitar preset built around it.
+**A local tool that measures hundreds of NAM A2 amp captures with the same synthetic test signals and ranks them against the requirements of a tone archetype named in words, like "Slash's '80s crunch".** The chosen capture goes onto a Darkglass Anagram pedal and into a guitar preset built around it.
 
 ![Sound map of 624 NAM captures (UMAP 3D)](docs/img/umap3d.jpg)
 
