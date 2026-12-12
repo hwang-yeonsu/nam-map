@@ -1,293 +1,232 @@
 # nam-map
 
-**NAM A2 앰프 캡처 수백 개를 같은 시험 신호로 재고, 말로 고른 목표 톤(아키타입)의 요구사항에 가까운 순서로 세우는 로컬 도구다.** 고른 캡처는 Darkglass Anagram 페달에 넣고, 그 캡처로 기타 프리셋을 짜는 단계로 넘어간다.
+**English** | [한국어](README.ko.md)
 
-![NAM 캡처 624개의 소리 지도(UMAP 3D)](docs/img/umap3d.jpg)
+**A local tool that measures hundreds of NAM A2 amp captures with the same synthetic test signals and ranks them by how closely they meet the requirements of a target tone (an archetype) chosen in plain words.** The chosen capture goes onto a Darkglass Anagram pedal and into a guitar preset built around it.
 
-<sub>캡처 624개를 feature 96개로 잰 값을 UMAP으로 3차원에 펼친 그림이다(2026-12-09 일회 분석, 태그도 그날 기준). 색은 캡처마다 가장 강한 아키타입 태그를 따르고, 등급이 같으면 아키타입 순서가 앞선 쪽을 쓴다. 빛 번짐은 그 태그가 기준 앰프 등급인 캡처다. 축 눈금은 0–999로 맞춘 UMAP 좌표라 단위가 없다. 보여 주기용 그림이라 순위 계산에도 웹 화면에도 쓰지 않는다.</sub>
+![Sound map of 624 NAM captures (UMAP 3D)](docs/img/umap3d.jpg)
 
-## 한 일
+<sub>The 96 features of 624 captures laid out in 3D with UMAP (a one-off analysis on 2026-12-09). Color is each capture's strongest archetype tag; the glow marks reference-amp-tier captures. Not used for ranking or in the web UI.</sub>
 
-- **재기:** TONE3000에서 받은 NAM A2 캡처마다 합성 시험 신호를 넣어 소리를 숫자로 바꿨다. 측정 원자료인 feature 96개와, 그것으로 계산한 Metric 19개다.
-- **거르기:** 캐비넷까지 담긴 캡처(캐비넷 확인)와 심하게 망가진 캡처(결함 검사)를 추천에서 뺐다. 페달·스튜디오 캡처는 처음부터 재지 않는다.
-- **줄 세우기:** 아키타입마다 캡처를 의미 등급(이름·회로 계보)으로 먼저 나누고, 같은 등급 안에서는 소리 점수(그 아키타입 특징을 Metric으로 잰 값의 후보 중 위치)로 세운다.
-- **듣기:** 모든 캡처를 같은 DI 클립·같은 캐비넷 IR·같은 라우드니스로 들어 보는 웹 화면을 만들었다.
-- **넘기기:** 고른 캡처의 정보를 Anagram 프리셋 단계로 넘기고, 모델 파일을 페달의 TONE3000 자리에 넣는다.
+## What it does
 
-2026-12-12 작성자 로컬 기준 수치: 캡처 870개(104톤) 중 앰프 캡처 624개를 쟀고, 추천 대상은 606개, 아키타입은 10개다.
+- **Measure:** feeds synthetic test signals into every capture, records 96 features, and derives 19 Metrics from them.
+- **Filter:** drops captures that include a cabinet and captures with severe defects.
+- **Rank:** for each archetype, sorts captures first by semantic tier (name and circuit lineage), then by sound score within a tier.
+- **Listen and hand off:** a web UI plays every capture under the same conditions, and the chosen capture goes to the pedal and to the preset stage.
 
-## 흐름 — Claude에게 말하면 페달까지
+Author's local data as of 2026-12-12: 624 amp captures measured out of 870 (104 tones), 606 eligible for recommendation, 10 archetypes.
+
+## Screens
+
+The author's local state on 2026-12-12, with real capture names and scores (the UI is in Korean). Playback always runs DI clip → capture → reference cab IR (TJ3 69Mars412 GRN 121-545, a Marshall 4x12 with Greenbacks) → −25 LUFS.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/img/archetypes.png" alt="Recommendations screen"><br><b>Recommendations</b> — ranking table per archetype. Each cell is the position among candidates (%) for one trait; the score is their mean.</td>
+<td width="50%"><img src="docs/img/library.png" alt="Library screen"><br><b>Library</b> — capture counts, one Metric's distribution per archetype, file table.</td>
+</tr>
+<tr>
+<td><img src="docs/img/gate0.png" alt="Cab check screen"><br><b>Cab check</b> — captures the engine could not decide are judged by ear against reference examples.</td>
+<td><img src="docs/img/guide.png" alt="Guide screen"><br><b>Guide</b> — what the person, the engine, and the agent each do, in order.</td>
+</tr>
+</table>
+
+## Flow — from a request to Claude to the pedal
 
 ```mermaid
 flowchart LR
-  A["요청<br/>'펑크용 글래시 클린 톤'"] --> B["Claude + nam-map 스킬<br/>말 → 아키타입"]
-  B --> C["순위<br/>요구사항에 가까운 순서"]
-  C --> D["웹 화면에서<br/>듣고 고르기"]
-  D --> E["캡처 정보 넘기기"]
-  E --> F["페달에 모델 넣기"]
-  E --> G["프리셋 짜기<br/>anagram-tone-maker"]
+  A["Request<br/>'80s hard-rock crunch'"] --> B["Claude + nam-map skill<br/>words → archetype"]
+  B --> C["Ranking<br/>closest to the requirements"]
+  C --> D["Listen and pick<br/>in the web UI"]
+  D --> E["Hand off capture info"]
+  E --> F["Load model onto pedal"]
+  E --> G["Build preset<br/>anagram-tone-maker"]
   F --> G
 ```
 
-1. **요청:** Claude Code에 "Cory Wong 같은 펑크 클린 톤 찾아 줘"처럼 말한다. 레포의 [nam-map 스킬](.claude/skills/nam-map/SKILL.md)이 그 말을 아키타입(`Clean_Glassy_Funk`)으로 바꾼다. 요청이 둘 이상에 걸치면 후보를 보여 주고 되묻는다. 엔진 안에는 LLM 호출이 없고, 말을 해석하는 것은 에이전트 몫이다.
-2. **추천:** 엔진이 그 아키타입의 순위를 낸다. Claude는 위쪽 캡처를 순위·등급·소리 점수·등급 근거와 함께 보여 주고, 사용자는 웹 화면에서 같은 조건으로 들어 본다. 마음에 든 캡처에는 골든(즐겨찾기)을 붙인다.
-3. **페달에 넣기:** 고른 캡처를 프리셋 단계에 넘길 정보(파일·이름·장비·NAM 블록 Output 값)로 낸다. 모델 파일은 WSL에서 USB로 페달의 TONE3000 자리(`/data/user-files/neural-models-t3k/<tone_id>/<model_id>.nam`)에 넣는다. Darkglass Suite가 TONE3000 탭에서 톤을 보내는 순서를 따랐고, Suite 없이 넣는다. 페달 실기에서는 아직 돌려 보지 않았다.
-4. **프리셋:** [anagram-tone-maker](https://github.com/basster6/anagram-tone-maker)(MIT)로 기타용 전체 체인을 짠다. 순서는 노이즈 게이트 → 컴프레서 → 프리 드라이브 → NAM(TONE3000 NAM Loader) → EQ → 모듈레이션 → 딜레이 → 리버브다. 작성·검증·미리 듣기·저장은 그쪽 도구가 하고, nam-map은 캡처 선택과 전달까지만 한다. 그래서 NAM 블록 Output은 블록 기본값(0 dB)으로 넘기고, 크기 맞춤은 프리셋 쪽이 입력 게인·다른 블록과 함께 한다. 앰프 리턴으로 가는 출력에는 캐비넷·IR 블록을 넣지 않는다.
+1. **Request:** ask Claude Code something like "find me an '80s hard-rock crunch like Slash". The [nam-map skill](.claude/skills/nam-map/SKILL.md) maps it to an archetype (`80s_HardRock_Crunch`). Interpreting the words is the agent's job; the engine makes no LLM calls.
+2. **Recommend:** the engine ranks, and Claude shows the top captures with their tier evidence and sound scores. The user listens in the web UI and marks favorites as golden.
+3. **Load onto the pedal:** from WSL over USB, the model file goes into the pedal's TONE3000 slot, following the sequence Darkglass Suite uses (not yet tried on a real pedal).
+4. **Preset:** [anagram-tone-maker](https://github.com/basster6/anagram-tone-maker) (MIT) builds the full guitar chain (gate → comp → drive → NAM → EQ → modulation → delay → reverb). The output feeds an amp's effects return, so there is no cab or IR block. nam-map stops at choosing and handing off the capture, and passes the NAM block Output at its default of 0 dB.
 
-## 왜 만들었나
+## Why
 
-- **캡처는 많고 다 들어 볼 수 없다.** TONE3000에는 같은 앰프를 여러 사람이 다른 세팅으로 뜬 캡처가 많다. 이름과 메타데이터는 제각각이다. 예를 들어 Mesa 캡처의 장비 정보에 TS9이 적혀 있기도 하다. 녹음 크기와 입력 기준도 캡처마다 다르다.
-- **이 리그에는 앰프 전용 캡처만 맞는다.** 대상 체인은 기타 → Anagram(NAM + 이펙트) → 진공관 인헨서 → 진짜 앰프의 리턴 → 진짜 기타 캐비넷이다. 캐비넷까지 담긴 캡처를 쓰면 캐비넷이 두 번 걸린다.
-- **원하는 것은 '이 톤에 가장 가까운 캡처'다.** 목표는 방대한 NAM 캡처를 레퍼런스(아키타입)별로 나누고, 기술적·의미적·경험적으로 가장 가까운 캡처를 추천받는 것이다. 순위는 기술적 엔진(측정)과 의미적 검색(이름·계보)으로 내고, 마지막 고르기는 사람이 듣고 한다. 그 추천이 프리셋 제작으로 이어진다.
+- **There are too many captures to audition.** The same amp is captured by many people at different settings, with inconsistent names, metadata, recording levels, and input references.
+- **This rig needs amp-only captures.** The chain is guitar → Anagram → tube enhancer → a real amp's return → a real cabinet, so a capture that includes a cabinet puts a second cabinet in the path.
+- **Recommending means "closest to the requirements," not "most similar to a capture."** Ranking by distance to one good capture (a golden) was built in phase 1 and dropped ([Ranking lineage](#ranking-lineage)). The input is an archetype chosen in words. For example, "a JCM800-style crunch" is `80s_HardRock_Crunch`, whose requirements are a reference amp (Marshall JCM800 2203, boosted) and archetype traits (prominent upper mids; palm-muted lows that die quickly for a tight low end). A golden is only a favorite mark and plays no part in the calculation.
 
-## 추천은 '닮은 캡처 찾기'가 아니다
+## How the ranking works
 
-- **뭘 찾나:** nam-map의 순위는 '닮은 캡처 찾기'가 아니라 '요구사항에 가장 가까운 순서'다. 좋은 캡처 하나(골든)를 정해 놓고 그것과 거리가 가까운 캡처를 찾는 방식은 처음 설계서의 방식이었다. 1단계에서 이 방식으로 구현했다가 버렸다([서열화 계보](#서열화-계보)).
-- **넣는 것:** 말로 고른 아키타입이다. 예를 들어 "Twin 같은 클린"은 `Clean_Glassy_Funk`이고, 그 요구사항은 두 가지로 적혀 있다. 하나는 기준 앰프(Fender Twin / Blackface Deluxe)이고, 다른 하나는 아키타입 특징(세게 쳐도 왜곡 적음, 300~600 Hz 딥, 6~11 kHz 반짝임, 팜뮤트 고중음이 빨리 끊김)이다.
-- **골든은 즐겨찾기다:** 순위 위쪽을 듣고 마음에 든 캡처에 붙이는 표시라 계산에는 쓰지 않는다.
-
-## 요구사항에 가까운 순서를 찾는 법
-
-순위는 **의미 등급 → 소리 점수 → 이름** 순이다. 그 앞에서 추천에 들 수 없는 캡처를 거른다.
+Ranking goes **semantic tier → sound score → name**, after filtering out captures that cannot be recommended.
 
 ```mermaid
 flowchart LR
-  S["합성 시험 신호"] --> N["NAM A2 캡처<br/>1.0 서브모델"]
-  N --> F["feature 96개"]
-  F --> M["Metric 19개"]
-  M --> T["아키타입 특징<br/>Metric + 방향"]
-  T --> P["항목별<br/>후보 중 위치(%)"]
-  P --> Q["소리 점수<br/>= 평균"]
+  S["Synthetic test signals"] --> N["NAM A2 capture<br/>1.0 submodel"]
+  N --> F["96 features"]
+  F --> M["19 Metrics"]
+  M --> T["Archetype traits<br/>Metric + direction"]
+  T --> P["Per trait: position<br/>among candidates (%)"]
+  P --> Q["Sound score<br/>= mean"]
 ```
 
-### 1. 재기
+### 1. Measure
 
-NAM A2 파일(`SlimmableContainer`)에는 서브모델이 두 개(max_value 0.5·1.0) 들어 있다. 둘 다 재고, 순위는 1.0 서브모델 값으로 낸다(0.5 ≈ Lite, 1.0 ≈ Full로 추정). 모든 신호는 48 kHz에 시드를 고정해 코드로 합성하고, 처음 수용장 6,347 샘플의 출력은 버린다.
+Both submodels in a NAM A2 file (`SlimmableContainer`, max_value 0.5 and 1.0) are measured, and ranking uses the 1.0 submodel (0.5 ≈ Lite and 1.0 ≈ Full is an assumption). All signals are synthesized in code at 48 kHz with a fixed seed, and the first 6,347 output samples (the receptive field) are discarded.
 
-| 신호 | 내용 | 쓰는 곳 |
+| Signal | Content | Used for |
 |---|---|---|
-| 사인 109 Hz | −30·−20·−10·−3 dBFS, 1초 창(1 Hz 빈) | 배음(S_harm) |
-| 잡음 | −12 dBFS RMS, 20 Hz~18 kHz | 전달함수(S_lin) |
-| S1 사인 443·1249·2633 Hz | −6 dBFS | 결함 검사(에일리어싱) |
-| S2 무음 2초 + 잡음 버스트 2초 + 꼬리 1초 | 버스트 −18 dBFS RMS | 캐비넷 확인, 결함 검사(링잉) |
-| S3 Karplus-Strong 기타 줄 | 주법 3개(single·chord·palm), −42~0 dBFS를 3 dB 간격 15단계로 | 다이내믹(S_dyn)·터치(S_touch), 결함 검사(꼬리 끊김) |
+| 109 Hz sine | −30, −20, −10, −3 dBFS | Harmonics (S_harm) |
+| Noise | −12 dBFS RMS, 20 Hz–18 kHz | Transfer function (S_lin) |
+| S1 sines at 443, 1249, 2633 Hz | −6 dBFS | Defects (aliasing) |
+| S2: 2 s silence + 2 s noise burst + 1 s tail | Burst at −18 dBFS RMS | Cab check, defects (ringing) |
+| S3 Karplus-Strong guitar string | Single, chord, palm; −42 to 0 dBFS in 15 steps of 3 dB | Dynamics and touch, defects (tail dropout) |
 
-feature 96개는 설계서 §4.2의 묶음을 따른다.
-
-| 묶음 | 개수 | 무엇 |
+| Feature group (design doc §4.2) | Count | What |
 |---|---|---|
-| S_harm | 36 | 109 Hz 사인 4레벨 × H2~H10 크기(H1 대비 dB) |
-| S_dyn | 16 | 4대역(60–250·250–1k·1k–4k·4k–12k Hz) × 어택 파고율·팜뮤트 감쇠 시간·처짐 회복 시간·압축 곡률 |
-| S_touch | 12 | 주법 3개 × 왜곡 기울기·소리 중심 이동·클린업 잔차·찌그러지기 시작하는 세기 |
-| S_lin | 32 | −12 dBFS 잡음의 ERB 32밴드 전달함수(출력 dB − 입력 dB) |
+| S_harm | 36 | 4 sine levels × H2–H10 level (dB re H1) |
+| S_dyn | 16 | 4 bands × attack crest, palm-mute decay time, sag recovery, compression curvature |
+| S_touch | 12 | 3 playing styles × distortion slope, centroid shift, cleanup residual, breakup onset level |
+| S_lin | 32 | 32-band ERB transfer function (output dB − input dB) |
 
-크기 차이는 두 군데서 맞춘다.
+Levels are matched in two places. Input: if a `.nam` file has `input_level_dbu`, the feature signals are shifted by `12 − input_level_dbu` dB so the amp is driven as if referenced to 12 dBu (233 of the 624 measured captures; the other 391 get the same dBFS). Output: a loudness-matching gain is applied before measuring, and the frequency Metrics subtract the 100 Hz–6 kHz mean to look at shape only.
 
-- **입력:** `.nam` 메타데이터에 `input_level_dbu`(0 dBFS가 몇 dBu인지)가 있으면, 특징 신호를 `12 − input_level_dbu` dB 옮겨 넣는다. 그러면 12 dBu 기준으로 같은 세기로 친 소리가 된다. 12 dBu는 NAM 플러그인 입력 보정의 기본값이자 Anagram 악기 입력의 최대다. 이 값이 있는 캡처는 측정 대상 624개 중 233개뿐이고(2026-12-12), 나머지 391개는 전처럼 같은 dBFS로 친다. 그래서 소리 점수에는 입력을 맞춘 캡처와 맞추지 않은 캡처가 섞여 있다. 캐비넷 확인과 결함 지표는 입력을 맞추지 않은 출력으로 잰다.
-- **출력:** 녹음 크기 차이가 전달함수를 통째로 밀지 않게, 라우드니스를 맞추는 이득을 출력에 곱한 뒤 잰다. 주파수 Metric은 여기에 더해 100 Hz~6 kHz 평균을 빼서 응답의 모양만 본다.
+### 2. Filter
 
-### 2. 거르기
-
-| 단계 | 어떻게 | 2026-12-12 로컬 |
+| Step | How | Local, 2026-12-12 |
 |---|---|---|
-| 입력 범위 | `.nam`의 `gear_type`이 amp·amp_cab인 캡처만 잰다. 페달·스튜디오·장비 종류가 없는 캡처는 사유를 남기고 뺀다 | 870개 중 624개를 쟀고, 246개를 뺐다(페달 234·스튜디오 10·종류 없음 2) |
-| 캐비넷 확인 | S2 버스트 원출력에서 두 값을 잰다. 하나는 5.5~14 kHz 기울기(dB/oct)이고, 다른 하나는 0.4~4 ms 켑스트럼 피크(dB)다. 기울기가 θ_slope보다 가파르거나 피크가 θ_cep보다 크면 캐비넷 포함으로 본다. 라벨과 신호가 맞고 두 값이 경계(θ±δ) 밖일 때만 엔진이 정한다. 나머지는 사람이 듣고 정한다 | 캐비넷 포함 12개(모두 사람이 듣고 정함) |
-| 결함 검사 | 세 지표 중 하나라도 선 이상이면 뺀다. 에일리어싱(`asr_db`)은 S1의 비배음/배음 에너지(dB)다. 링잉(`ring_peak_db`)은 S2 8~12 kHz 스펙트럼에서 튀는 봉우리 높이다. 꼬리 끊김(`tail_dropout_ratio`)은 S3 감쇠 꼬리가 끊겼다 돌아오는 에너지 비율이다 | 결함 6개 |
+| Input scope | Only captures whose `gear_type` is amp or amp_cab are measured | 624 of 870 measured, 246 excluded (pedal 234, studio 10, no type 2) |
+| Cab check | On the raw output of the S2 burst, a 5.5–14 kHz slope steeper than the threshold or a 0.4–4 ms cepstral peak higher than the threshold means a cabinet is included. Captures whose label disagrees, or that sit near a threshold, are judged by ear | 12 with a cabinet (all judged by ear) |
+| Defect check | Excluded if aliasing (`asr_db`), ringing (`ring_peak_db`), or tail dropout (`tail_dropout_ratio`) reaches its line | 6 |
 
-- **캐비넷 확인 기준:** 2026-11-28에 조정용 절반에서 정했다. 이 절반은 톤 단위 해시로 미리 고정한 분할이고, 그때 205개·16톤이었다. 앰프 전용 캡처의 오탈락이 2.5% 이하인 값 가운데, 앰프 전용 출력에 캐비넷 응답(실제 IR 9개와 코드로 합성한 응답)을 걸어 만든 양성을 가장 많이 잡는 θ_slope −17.82 dB/oct와 θ_cep 42.56 dB를 골랐다.
-- **검출률은 아직 모른다:** 검출률을 말하려면 실제 풀 리그 캡처 약 50개로 채점해야 하는데, 아직 채점하지 않았다. 2026-11-28 예비 채점은 라벨 기준 잠정값으로 두 기준을 모두 넘지 못했다(앰프 전용 32개·9톤 오탈락 6.2% > 5%, 로컬 풀 리그 16개 검출 0%). 업로더가 풀 리그(amp_cab)로 적은 로컬 캡처 17개는 고역 기울기가 앰프 전용 캡처보다 오히려 평탄했다. 사람이 듣고 17개 모두 앰프 전용으로 정해, 지금은 추천 대상 606개 안에 있다. 그래서 로컬 라이브러리에는 검출률을 잴 풀 리그 캡처가 없다.
-- **결함 선:** 일부러 심은 가장 강한 결함(에일리어싱·링잉·게이트 끊김)이 채점용 절반 29개 캡처에 낸 지표값의 최솟값이다(2026-11-29). 선을 정하지 않은 조정용 절반 217개로 확인했더니, 가장 강한 주입의 97.7%·93.5%·99.1%가 걸렸고 원본은 4개가 걸렸다. 합격선은 정하지 않았다.
-- **기술 품질 점수는 순위에 쓰지 않는다:** 설계서의 기술 품질(Q_tech, 0~100)은 라이브러리 화면에 참고로만 보인다. 실측해 보니 점수가 사실상 에일리어싱 하나로 움직였고, 귀로 매긴 순위와도 맞지 않았다(순위상관 0.396). 그래서 점수를 귀와 맞춰 보는 청취 단계를 지우고, 망가진 캡처를 거르는 선을 따로 두었다(2026-11-29).
+- **Cab-check thresholds** (θ_slope −17.82 dB/oct, θ_cep 42.56 dB) were set on a tuning half split by tone (2026-11-28, 205 captures, 16 tones), keeping false flags on amp-only captures at 2.5% or less. Scoring against about 50 real full-rig captures has not been done, so the detection rate is unknown.
+- **Defect lines** are the minimum metric values that the strongest deliberately injected defects produced on the 29-capture scoring half. On the 217-capture tuning half they caught 93.5–99.1% of the strongest injections and flagged 4 originals.
+- **The technical quality score (Q_tech) is not used for ranking.** It moved almost entirely with aliasing and disagreed with rankings by ear (rank correlation 0.396), so it is shown for reference only.
 
-### 3. 의미 등급
+### 3. Semantic tier
 
-등급은 Claude(에이전트)가 매긴다. 캡처 이름(TONE3000 톤 제목·모델 이름)과 회로 계보를 읽고 판정한다. 엔진은 숫자만 재고 그것이 어떤 앰프인지 모른다.
+Claude (the agent) assigns tiers by reading capture names (TONE3000 tone title and model name) and circuit lineage: **reference amp** (the circuit the archetype names) > **same lineage** (a model descended from that circuit, or an artist tone known for that amp; evidence checked by web search) > **partial match** (only the name or the sound partly fits). The engine only measures numbers and does not know which amp a capture is.
 
-| 등급 | 뜻 |
-|---|---|
-| 기준 앰프 | 아키타입 설명에 적힌 기준 앰프 회로 그 자체 |
-| 같은 계열 | 근거 있는 계보. 그 회로를 이은 모델이나 그 앰프로 알려진 아티스트 톤이다. 근거는 웹 검색으로 확인한다 |
-| 일부만 맞음 | 이름이나 소리 중 일부만 맞는다 |
+A capture can belong to several archetypes, and its one-line evidence is shown in the UI. Tags are added with the user's consent. Local, 2026-12-12: 604 judged, 1,040 tags on 564 captures (reference amp 357, same lineage 330, partial match 353), 40 fit no archetype, 8 not yet judged.
 
-- 한 캡처가 여러 아키타입에 들 수 있다. 근거는 한 줄로 남기고 화면에 그대로 보인다. 태그는 넣기 전에 사용자 동의를 받는다.
-- 2026-12-12 로컬: 604개를 판정했다. 564개에 태그가 하나 이상 붙었고(태그 1,040개: 기준 앰프 357·같은 계열 330·일부만 맞음 353), 40개는 어느 아키타입에도 맞지 않았다. 캐비넷 확인을 통과했지만 아직 판정하지 않은 캡처가 8개 있다.
+### 4. Sound score and ordering
 
-### 4. 소리 점수와 줄 세우기
+- **Archetype traits** are the Metrics chosen for an archetype, each with a direction (higher fits / lower fits). **Candidates** are captures with that tag that passed the cab check and have no defects.
+- **Position among candidates** = `100 × rank(value × direction) / n` (ties get the average rank; the best-fitting candidate gets 100). Metrics have different units (dB, log10 seconds, %), so they are turned into positions. The **sound score** is their mean.
+- **Ordering:** tier comes first, so reference-amp captures rank above same-lineage ones regardless of score. Within a tier, score, then name. Captures with defects are listed separately at the end; archetypes without traits (Tweed, Pop) are ordered by tier, then name.
+- **Reference-amp lead:** for each trait, the probability that a reference-amp capture beats a capture without this tag in that direction (ties count half). 50% means the trait does not tell the reference amp apart.
 
-- **아키타입 특징**은 아키타입마다 고른 Metric과 방향(높을수록 맞음 / 낮을수록 맞음)이다.
-- **후보**는 그 아키타입 태그가 있고, 캐비넷 확인을 통과했고, 결함이 없는 캡처다.
-- **후보 중 위치:** 항목마다 후보 안에서 순위를 매겨 %로 바꾼다. 식은 `위치 = 100 × rank(값 × 방향) / n`이다. rank는 1부터 세고 동점은 평균 순위를 준다. 가장 잘 맞는 후보가 100, 가장 덜 맞는 후보가 100/n이다.
-- **소리 점수**는 항목별 위치의 평균이다(0~100, 소수 첫째 자리). Metric마다 단위가 달라(dB·log10 초·%) 그대로 더할 수 없다. 후보 안의 위치로 바꾸면 '이 요구사항 쪽으로 후보 중 얼마나 앞서 있나'만 남는다.
-- **줄 세우기:** 등급이 먼저다. 기준 앰프 캡처는 점수와 상관없이 같은 계열보다 위에 온다. 같은 등급 안에서는 점수 순이고, 점수가 같으면 이름순이다. 결함 캡처는 순위와 점수 없이 목록 끝에 따로 보인다. 아키타입 특징이 없는 아키타입(Tweed Raw Breakup, Pop Session Platform)은 등급 → 이름순이다.
-- **기준 앰프 우위:** 화면은 항목마다 이 값을 함께 보인다. 기준 앰프 캡처의 값이 이 아키타입 태그가 없는 캡처보다 그 방향으로 앞설 확률이다(동점은 반). 50%면 그 항목이 기준 앰프를 가려내지 못한다는 뜻이다.
+Traits started from the six signatures in design doc §4.3 and were corrected by measurement. On 2026-12-02 three were reversed (Funk `air`, Plexi `drive_slope`, Djent `palm_low`); on 2026-12-09–10 a re-test with newly downloaded reference-amp tones restored Clean `air` and added three (`palm_upmid`, `palm_high`, `touch_chord`). The decision rules were fixed before computing, and reference amps were picked by name only, so the sound score cannot feed back into them.
 
-아키타입 특징을 정한 방법은 다음과 같다.
+## 19 Metrics
 
-- 처음 6개 아키타입은 설계서 §4.3의 서명에서 시작했다.
-- **2026-12-02:** 기준 앰프 캡처를 태그 없음·일부만 맞음 캡처와 비교했다(톤 단위 부트스트랩 95% 구간). 세 항목이 설계서와 반대쪽이어서 뒤집었다(Funk `air`, Plexi `drive_slope`, Djent `palm_low`).
-- **2026-12-09~10:** 새로 받은 기준 앰프 톤으로 다시 검정했다. 판정 규칙은 계산 전에 파일로 고정했고, 기준 앰프는 이름만으로 정해 소리 점수와 순환하지 않게 했다. 그 결과 Clean `air`를 설계서 방향(높음)으로 되돌리고 항목 3개(`palm_upmid`, `palm_high`, `touch_chord`)를 더했다.
-- 아키타입을 더하거나 특징을 바꾸는 순서는 [docs/runbook.md](docs/runbook.md) 4절에 있다.
+Computed in [`ranking.descriptors`](src/nam_map/ranking.py).
 
-## Metric 19개
-
-아키타입 특징은 아래 이름 중에서 고른다. 계산은 [`ranking.descriptors`](src/nam_map/ranking.py)에 있다.
-
-| Metric | 계산 | 뜻 |
+| Metric | Computation | Meaning |
 |---|---|---|
-| `thd-30`·`thd-20`·`thd-10`·`thd-3` | 109 Hz 사인을 그 레벨(dBFS)로 넣었을 때 H2~H10 전력 합(H1 대비 dB) | 클수록 많이 깨진다 |
-| `thd_max` | 위 네 값 중 최댓값 | 네 레벨 중 가장 큰 왜곡 |
-| `drive_slope` | `thd-10` − `thd-30` | 세게 칠수록 왜곡이 느는 정도 |
-| `even_odd-20`·`even_odd-10` | 그 레벨에서 짝수차(H2·4·6·8·10) 전력 합 − 홀수차(H3·5·7·9) 전력 합(dB) | 클수록 짝수차 배음이 우세하다 |
-| `even_odd_avg` | 위 두 값의 평균 | |
-| `palm_low`·`palm_upmid`·`palm_high` | S3 팜뮤트(−24 dBFS 이상)의 60~250·1k~4k·4k~12k Hz 대역 포락선 감쇠 시정수, log10(초) | 작을수록 그 대역이 빨리 끊긴다 |
-| `touch_chord` | 100 × (2^c − 1). c는 코드 주법 출력의 스펙트럼 중심(50 Hz~12 kHz)을 log2로 잰 값의 레벨 기울기(oct/dB) | 1 dB 세게 칠 때 소리 중심이 오르는 %. 음수면 어두워진다 |
-| `low`·`lowmid`·`mid750`·`upmid`·`bite`·`air` | S_lin 전달함수에서 100 Hz~6 kHz 평균을 뺀 모양을 대역별로 평균한 값(dB). 대역은 60~150·300~630·620~1000·1500~3400·2500~4300·6000~11500 Hz이고, ERB 밴드 중심으로 고른다 | 응답 모양 |
+| `thd-30`, `thd-20`, `thd-10`, `thd-3` | Power sum of H2–H10 (dB re H1) for a 109 Hz sine at that level (dBFS) | Higher means more distortion |
+| `thd_max` | Maximum of the four values above | Largest distortion across the four levels |
+| `drive_slope` | `thd-10` − `thd-30` | How fast distortion grows as you hit harder |
+| `even_odd-20`, `even_odd-10` | Even-order (H2, 4, 6, 8, 10) power sum − odd-order (H3, 5, 7, 9) power sum at that level (dB) | Higher means even harmonics dominate |
+| `even_odd_avg` | Mean of the two values above | |
+| `palm_low`, `palm_upmid`, `palm_high` | Envelope decay time constant of S3 palm mutes (−24 dBFS and up) in the 60–250 Hz, 1–4 kHz, and 4–12 kHz bands, log10(seconds) | Lower means the band dies faster |
+| `touch_chord` | 100 × (2^c − 1), where c is the level slope (oct/dB) of the log2 spectral centroid (50 Hz–12 kHz) of the chord output | % the tonal center rises per 1 dB harder; negative means darker |
+| `low`, `lowmid`, `mid750`, `upmid`, `bite`, `air` | Band means (dB) of the S_lin transfer function minus its 100 Hz–6 kHz mean. Bands: 60–150, 300–630, 620–1000, 1500–3400, 2500–4300, 6000–11500 Hz, picked by ERB band center | Response shape |
 
-## 아키타입 10개
+## 10 archetypes
 
-처음 6개의 아키타입 특징은 코드의 시작값([`archetypes._SEED_SIGNATURES`](src/nam_map/archetypes.py))이다. 아래 표는 2026-12-12 작성자 로컬 상태다. 아키타입 4개는 나중에 사용자 동의로 더했고, 지금 특징과 태그는 커밋하지 않는 `local/state`에 있다. 후보 수는 태그가 있고 캐비넷 확인을 통과한 캡처 수로, 결함 캡처를 포함한다.
+The first six archetypes' traits are code defaults ([`archetypes._SEED_SIGNATURES`](src/nam_map/archetypes.py)); four archetypes were added later with the user's consent. The table is the author's local state on 2026-12-12 (`local/state`, not committed). The Candidates column counts captures that carry the tag and passed the cab check (defects included).
 
-| 아키타입 | 예 | 기준 앰프 | 아키타입 특징(↑ 높을수록 · ↓ 낮을수록) | 후보 |
+| Archetype | e.g. | Reference amp | Archetype traits (↑ higher · ↓ lower) | Candidates |
 |---|---|---|---|---|
 | Clean Glassy Funk | Cory Wong, Nile Rodgers | Fender Twin / Blackface Deluxe | `thd_max`↓ `lowmid`↓ `air`↑ `palm_upmid`↓ | 113 |
 | Blues EoB Vocal | John Mayer, Robben Ford | Dumble ODS / Two-Rock Custom | `even_odd_avg`↑ `drive_slope`↑ `mid750`↑ | 103 |
-| Vintage Plexi Roar | Hendrix, 초기 Van Halen | Marshall Super Lead 1959 (Variac) | `drive_slope`↓ `bite`↑ | 92 |
+| Vintage Plexi Roar | Hendrix, early Van Halen | Marshall Super Lead 1959 (Variac) | `drive_slope`↓ `bite`↑ | 92 |
 | 80s HardRock Crunch | Slash | Marshall JCM800 2203 (Boosted) | `upmid`↑ `palm_low`↓ | 142 |
 | 90s Prog Thrash Tight | Metallica, John Petrucci | Mesa/Boogie Mark IIC+ | `even_odd-10`↓ `palm_low`↓ `mid750`↓ | 82 |
 | Modern Djent Surgical | Periphery | EVH 5150 III Stealth / Revv Gen | `even_odd-10`↓ `low`↓ `palm_low`↑ `upmid`↑ `palm_high`↑ `touch_chord`↑ | 145 |
 | British Chime Jangle | The Edge, Brian May | Vox AC30 Top Boost | `air`↑ `even_odd-10`↓ | 44 |
-| 00s Rectifier Wall | 2000년대 뉴메탈 | Mesa/Boogie Dual Rectifier | `low`↑ | 109 |
-| Tweed Raw Breakup | Neil Young | Fender Tweed Deluxe (5E3) | 없음 | 20 |
-| Pop Session Platform | Tim Pierce, Michael Landau | 블랙페이스·AC30·Dumble 계열을 클린~가벼운 크런치로 두고 드라이브는 페달로 | 없음 | 190 |
+| 00s Rectifier Wall | 2000s nu-metal | Mesa/Boogie Dual Rectifier | `low`↑ | 109 |
+| Tweed Raw Breakup | Neil Young | Fender Tweed Deluxe (5E3) | none | 20 |
+| Pop Session Platform | Tim Pierce, Michael Landau | Blackface, AC30, or Dumble-style amps set clean to light crunch, with drive from pedals | none | 190 |
 
-## 서열화 계보
+## Ranking lineage
 
-| 시기 | 순위를 어떻게 냈나 | 바꾼 까닭 |
+| When | How ranking worked | Why it changed |
 |---|---|---|
-| 2026-11-27 설계서 v0.2.1 | 아키타입마다 골든 앵커(기준 회로의 검증된 앰프 전용 캡처)를 둔다. 96차원 공간에서 수축 마할라노비스 거리와 EQ 보정 잔차로 거리 D를 재고, `Score = λ·Q_tech/100 + (1−λ)·exp(−γ·D)`로 순위를 낸다 | 초도 컨셉 |
-| 2026-11-28~29 1단계 구현 ([#1](https://github.com/hwang-yeonsu/nam-map/pull/1)) | 골든 거리만으로 순위를 냈다. 사용자가 고른 골든들의 평균과의 거리로 나머지를 세웠고, 96차원과 기준선 72차원 두 공간에서 따로 냈다. 설계서의 λ·Q 결합은 쓰지 않고 기술 품질은 옆에 표시만 했다. 1단계 명세의 검증 계획은 숨긴 골든(골든 하나를 숨겨도 상위 5위 안에 나오는지 ≥ 70%), 대리 실측, 블라인드 청취 7/10이었다 | λ·γ는 승인되지 않은 제안이었다. 기술 품질을 섞으면 품질 높은 범용 캡처가 위쪽을 채워, 숨긴 골든 찾기가 톤 일치가 아니라 품질을 재게 된다 |
-| 2026-11-29 ([#18](https://github.com/hwang-yeonsu/nam-map/pull/18)) | 결함 3지표의 선을 두고, 선에 걸린 캡처를 추천에서 뺐다. 기술 품질 점수를 귀와 맞춰 보는 청취 단계(순위상관)는 지웠다. 점수 계산은 그대로 두고 표시만 한다 | 점수가 사실상 에일리어싱 하나로 움직였고 귀로 매긴 순위와 맞지 않았다. 사용자는 기술적으로 나쁜 캡처를 귀로 듣지 않고 걸러 내는 검사만 두기로 정했다 |
-| 2026-11-30 ([#20](https://github.com/hwang-yeonsu/nam-map/pull/20), [#21](https://github.com/hwang-yeonsu/nam-map/pull/21)) | 의미 등급 → 소리 점수. 골든은 계산에서 빠지고 즐겨찾기가 됐다. 골든 거리 코드와 그 검증(숨긴 골든·대리 실측·블라인드 청취)을 지웠다 | 사용자가 추천을 다시 정의했다. 추천은 골든과 닮은 캡처를 찾는 것이 아니라, 요구사항에 가장 가까운 순서로 줄 세워 위쪽을 보여 주는 것이다. 서열의 기준은 기술적 엔진과 의미적 검색이다 |
-| 2026-12-01~02 ([#25](https://github.com/hwang-yeonsu/nam-map/pull/25), [#26](https://github.com/hwang-yeonsu/nam-map/pull/26)) | 아키타입 특징을 데이터로 둔다(아키타입마다 Metric과 방향). 엔진은 태그 판정 재료(이름·장비·Metric)를 에이전트에게 준다 | 전에는 시드 6개만 코드 안의 식으로 소리 점수를 가졌다. 더한 아키타입도 점수를 갖게 했다 |
-| 2026-12-02~03 ([#33](https://github.com/hwang-yeonsu/nam-map/pull/33), [#34](https://github.com/hwang-yeonsu/nam-map/pull/34), [#35](https://github.com/hwang-yeonsu/nam-map/pull/35)) | 특징 세 항목의 방향을 뒤집었다. 아키타입 탭에 순위 표와 항목별 띠를, 라이브러리에 리지라인을 넣었다 | 기준 앰프 캡처의 실측 방향이 설계서와 반대였다. 화면은 사용자가 승인한 설계다 |
-| 2026-12-09~10 ([#55](https://github.com/hwang-yeonsu/nam-map/pull/55), [#57](https://github.com/hwang-yeonsu/nam-map/pull/57), [#58](https://github.com/hwang-yeonsu/nam-map/pull/58)) | 입력 기준이 적힌 캡처는 12 dBu에 맞춰 잰다(엔진 2, 전체 재측정). 재생 소리도 같은 세기로 치고 −25 LUFS로 맞춘다. 특징을 다시 검정해 Clean `air`를 되돌리고 3개를 더했다 | 캡처마다 앰프가 받는 세기가 달라 공정한 비교가 아니었다. 웹에서 듣는 소리도 같은 세기여야 했고, 클리핑 없이 전체 크기를 낮춰야 했다 |
-| 2026-12-10 ([#59](https://github.com/hwang-yeonsu/nam-map/pull/59), [#61](https://github.com/hwang-yeonsu/nam-map/pull/61)) | 넘기는 NAM 블록 Output은 0 dB로 고정했다. 용어를 바꿨다: 서명 → 아키타입 특징, 측정값 → Metric | 프리셋의 입력 게인과 블록 사이 상호작용은 프리셋 쪽 몫이다. 화면과 문서의 말을 맞췄다 |
+| 2026-11-27 design doc v0.2.1 | 96-dim distance D to golden anchors (shrinkage Mahalanobis + EQ-corrected residual) in `Score = λ·Q_tech/100 + (1−λ)·exp(−γ·D)` | Initial concept |
+| 2026-11-28–29 phase 1 ([#1](https://github.com/hwang-yeonsu/nam-map/pull/1)) | Distance to the mean of user-chosen goldens only (96-dim and a 72-dim baseline). Technical quality shown alongside | λ and γ were unapproved proposals, and mixing in quality would let high-quality generic captures fill the top |
+| 2026-11-29 ([#18](https://github.com/hwang-yeonsu/nam-map/pull/18)) | Filtering by lines on three defect metrics. Removed the listening step that checked technical quality against ears | The score moved almost entirely with aliasing and disagreed with ears |
+| 2026-11-30 ([#20](https://github.com/hwang-yeonsu/nam-map/pull/20), [#21](https://github.com/hwang-yeonsu/nam-map/pull/21)) | Semantic tier → sound score. Goldens became favorites; golden-distance code and its validation (held-out golden, proxy measurement, blind listening) removed | The user redefined recommendation as "the order closest to the requirements" |
+| 2026-12-01–02 ([#25](https://github.com/hwang-yeonsu/nam-map/pull/25), [#26](https://github.com/hwang-yeonsu/nam-map/pull/26)) | Archetype traits as data (Metric + direction) | Only the six seeds had scores; added archetypes now get one too |
+| 2026-12-02–03 ([#33](https://github.com/hwang-yeonsu/nam-map/pull/33), [#34](https://github.com/hwang-yeonsu/nam-map/pull/34), [#35](https://github.com/hwang-yeonsu/nam-map/pull/35)) | Three traits reversed. Ranking table, trait strips, and ridgeline UI | Measured directions for reference-amp captures were opposite to the design doc |
+| 2026-12-09–10 ([#55](https://github.com/hwang-yeonsu/nam-map/pull/55), [#57](https://github.com/hwang-yeonsu/nam-map/pull/57), [#58](https://github.com/hwang-yeonsu/nam-map/pull/58)) | Captures with an input reference re-measured at 12 dBu. Playback at the same drive and −25 LUFS. Traits re-tested | Each capture's amp was driven at a different level, so the comparison was not fair |
+| 2026-12-10 ([#59](https://github.com/hwang-yeonsu/nam-map/pull/59), [#61](https://github.com/hwang-yeonsu/nam-map/pull/61)) | Handed-off NAM block Output fixed at 0 dB. Terms cleaned up (signature → archetype traits, measured value → Metric) | Preset gain and the interaction between blocks belong to the preset side |
 
-그 밖의 큰 변화: 프리셋 단계로 캡처 넘기기([#23](https://github.com/hwang-yeonsu/nam-map/pull/23)), Suite 없이 페달에 모델 넣기([#39](https://github.com/hwang-yeonsu/nam-map/pull/39), [#52](https://github.com/hwang-yeonsu/nam-map/pull/52)), CI([#40](https://github.com/hwang-yeonsu/nam-map/pull/40)), 사용자용 화면으로 다시 짜기([#54](https://github.com/hwang-yeonsu/nam-map/pull/54)).
+## What is verified and what is not
 
-## 화면
+- **Verified:** all 624 measured captures were inferred and measured with no failures (last full run 3,666 s). The first 428 captures × 2 submodels ran through Python NAM (`neural-amp-modeler` 0.13.0) at 48 kHz (median CPU real-time factor 0.043). In 99.6% of defect-injected variants, the technical quality score fell below the original's. Ranking, filtering, and hand-off rules are tested with synthetic signals; CI runs ruff, mypy, and pytest.
+- **Not verified:** whether sound scores match ears (no listening tests; tags are the agent's judgment). Whether Python NAM output matches the pedal (NeuralAmpModelerCore). Loading models on a real pedal ([#50](https://github.com/hwang-yeonsu/nam-map/issues/50)) and the model property name of the TONE3000 NAM Loader block (inferred). Cab-check scoring. The submodel ↔ Lite/Full mapping. Real TONE3000 account login, search, and download (tested only with mocks). Remaining work is in the [open issues](https://github.com/hwang-yeonsu/nam-map/issues).
 
-로컬 웹 화면(`127.0.0.1:8766`)이다. 아래 캡처는 2026-12-12 작성자 로컬 상태 그대로라 실제 캡처 이름과 점수가 보인다. 모든 재생은 같은 경로를 거친다: 고른 DI 클립 → 캡처 → 기준 캐비넷 IR(TJ3 69Mars412 GRN 121-545, 마샬 4x12 그린백) → −25 LUFS. 입력 기준이 있는 캡처는 잴 때와 같은 세기로 친다. 피크가 0 dBFS를 넘는 소리만 따로 낮춰 재생하고, 낮춘 dB를 보인다.
+## Design doc
 
-**추천** — 아키타입 탭마다 순위 표가 있다. 항목별 띠에는 등급별 후보가 그 Metric에서 어디에 있는지 점으로 보인다. 표의 칸은 항목별 후보 중 위치(%)이고, 점수는 그 평균이다.
+[docs/nam_a2_darkglass_anagram.md](docs/nam_a2_darkglass_anagram.md) is the original 2026-11-27 concept design doc v0.2.1 (in Korean), kept unchanged. How it differs from now:
 
-![추천 화면](docs/img/archetypes.png)
-
-**라이브러리** — 캡처 수, 추천 대상, 확인 필요, 추천에서 뺀 캡처를 보인다. 아래에는 Metric 하나의 아키타입별 분포(리지라인)와 파일 표가 있다. 기술 품질은 이 표에 참고로만 보인다.
-
-![라이브러리 화면](docs/img/library.png)
-
-**캐비넷 확인** — 기준 예시를 들어 볼 수 있다: 앰프 전용 캡처, 같은 캡처에 캐비넷 IR을 건 합성, 풀 리그 캡처. 엔진이 가르지 못한 캡처는 여기서 듣고 정한다.
-
-![캐비넷 확인 화면](docs/img/gate0.png)
-
-**안내** — 사람·엔진·에이전트가 각자 무엇을 어떤 순서로 하는지 보인다.
-
-![안내 화면](docs/img/guide.png)
-
-## 확인된 것과 아닌 것
-
-확인된 것(로컬 실측·테스트):
-
-- 2026-12-12 기준으로 측정 대상 624개를 모두 추론하고 쟀고, 실패는 0개다. 마지막 전체 측정은 3,666초(워커 12개)가 걸렸다.
-- 2026-11-28에 처음 받은 428개 × 서브모델 2개를 파이썬 NAM(`neural-amp-modeler` 0.13.0)으로 모두 불러 48 kHz로 추론했다. CPU 실시간 배율 중앙값은 0.043이다.
-- 결함 주입 회귀: 채점용 29개에 결함을 9가지로 심은 변형의 99.6%에서 기술 품질 점수가 원본보다 낮아졌다. 이것은 코드가 결함에 반응한다는 것만 보인다.
-- 순위·거르기·인계 규칙은 합성 신호와 합성 픽스처로 테스트한다. CI는 ruff·mypy·pytest를 돌린다.
-
-확인되지 않은 것:
-
-- 소리 점수가 귀에 맞는지는 청취로 확인하지 않았다. 태그는 에이전트의 판정이다.
-- 파이썬 NAM의 출력이 페달(NeuralAmpModelerCore)과 같은지 모른다.
-- 페달에 모델을 넣는 기능은 페달에서 아직 돌려 보지 않았다([#50](https://github.com/hwang-yeonsu/nam-map/issues/50)). TONE3000 NAM Loader 블록의 모델 속성 이름은 Neural Pedal 블록을 본뜬 추정이다.
-- 캐비넷 확인의 채점(실제 풀 리그 약 50개)은 아직이다.
-- 서브모델 0.5 ≈ Lite, 1.0 ≈ Full 대응은 추정이다.
-- TONE3000 실계정 로그인·검색·다운로드는 실제 API의 실패 방식을 따른 목(mock)으로만 테스트했다.
-
-남은 일은 [열린 이슈](https://github.com/hwang-yeonsu/nam-map/issues)에 있다: 페달 실기 확인 목록, 붙이기·전송 견고성, 재실행에서 말없이 빠지는 실패, 측정 입력 지문, 화면 계산 속도 등.
-
-## 설계서
-
-[docs/nam_a2_darkglass_anagram.md](docs/nam_a2_darkglass_anagram.md)는 2026-11-27 초도 컨셉 설계서 v0.2.1 원문이고, 고치지 않는다. 지금 구현과 다른 점은 다음과 같다.
-
-| 설계서 | 지금 |
+| Design doc | Now |
 |---|---|
-| 골든 앵커와의 거리로 순위(`λ·Q + (1−λ)·exp(−γ·D)`) | 의미 등급 → 아키타입 특징의 후보 중 위치 평균. 골든은 즐겨찾기 |
-| 기술 품질(Q_tech) 단일 점수로 서열화 | 결함 3지표의 선으로 거르기만 한다. 점수는 참고 표시 |
-| 수축 마할라노비스 거리 + ΔEQ 잔차 보정 | 쓰지 않는다(거리 계산 없음). NAM 뒤 EQ는 평탄에서 시작한다 |
-| 아키타입 6개와 서명 | 10개. 시드 6개의 특징은 실측으로 일부 뒤집고 더했다 |
-| 자연어 → 프리셋 자동 컴파일러 | 말 해석은 Claude 스킬이, 프리셋은 anagram-tone-maker가 한다. nam-map은 캡처 선택·전달·모델 넣기까지 |
-| 2·3차원 압축(UMAP·PCA)은 순위에 개입하지 않는 선택 보기로만, 투영 신뢰도(Trustworthiness·Continuity) 점수와 함께 | 화면은 Metric 하나씩 보인다(띠·리지라인). 위 UMAP 그림은 화면 밖의 일회 분석이고, 투영 신뢰도 점수는 재지 않았다 |
-| 캐비넷 확인(Gate 0), 96차원 특징 | 그대로다. 임계값은 로컬 조정용 절반에서 정했고, 순위에는 96차원에서 계산한 Metric을 쓴다 |
+| Ranking by distance to golden anchors plus a technical quality score | Semantic tier → mean position among candidates. Technical quality only filters via defect lines; goldens are favorites |
+| 6 archetypes and signatures | 10. Some seed traits were reversed or added by measurement |
+| Natural language → automatic preset compiler | A Claude skill interprets the words; anagram-tone-maker builds presets. nam-map covers capture choice, hand-off, and model loading |
+| UMAP/PCA only as optional views that never affect ranking, with projection trust scores (Trustworthiness, Continuity) | The UI shows one Metric at a time. The UMAP image above is a one-off analysis outside the UI; projection trust was not measured |
 
-## 실행
+The cab check (Gate 0) and the 96-dim features follow the design doc.
 
-이 레포에는 모델·IR·측정 결과가 없다. 받은 모델과 IR, 모델별 결과는 `local/`에만 두고 커밋하지 않는다. TONE3000에서는 사용자가 터미널에서 승인한 톤만 받는다.
+## Running it
+
+This repo contains no models, IRs, or measurement results. Downloaded models and IRs and per-model results stay in `local/` and are never committed. Only tones the user approves in the terminal are downloaded from TONE3000.
 
 <details>
-<summary>설치와 주요 명령</summary>
+<summary>Install and main commands</summary>
 
 ```
 uv sync
-uv run nam-map evaluate <프로파일 폴더>      # 재기(증분)
-uv run nam-map gate0 calibrate               # 캐비넷 확인 기준
-uv run nam-map qtech calibrate               # 기술 품질 기준
-uv run nam-map set-reference-ir <캐비넷 IR wav>
-uv run nam-map set-di <DI 클립 wav>
-uv run nam-map recommend <아키타입>
+uv run nam-map evaluate <profile folder>     # measure (incremental)
+uv run nam-map gate0 calibrate               # cab-check thresholds
+uv run nam-map qtech calibrate               # technical quality reference
+uv run nam-map set-reference-ir <cab IR wav>
+uv run nam-map set-di <DI clip wav>
+uv run nam-map recommend <archetype>
 uv run nam-map serve                         # http://127.0.0.1:8766/guide
 ```
 
-- 데이터 루트는 `--root`(기본 `local`)다. 명령 목록은 `uv run nam-map --help`에 있다.
-- 에이전트용 명령표와 규칙은 [SKILL.md](.claude/skills/nam-map/SKILL.md)에 있다. 데이터나 코드가 바뀐 뒤 할 일은 [docs/runbook.md](docs/runbook.md)에 있다.
+- The data root is `--root` (default `local`). `uv run nam-map --help` lists all commands.
+- The agent's command table and rules are in [SKILL.md](.claude/skills/nam-map/SKILL.md), and what to do after data or code changes is in [docs/runbook.md](docs/runbook.md) (both in Korean).
 
 </details>
 
 <details>
-<summary>Anagram에 모델 넣기(WSL)</summary>
+<summary>Loading models into the Anagram (WSL)</summary>
 
-`uv run nam-map upload <profile_id>`는 `capture`가 넘기는 캡처의 TONE3000 톤을 페달의 TONE3000 자리에 넣는다. 기기의 TONE3000 NAM Loader 블록이 모델을 읽는 곳이다. Darkglass Suite 6.10.0이 TONE3000 탭에서 톤을 보내는 순서(HID로 페달의 톤 목록 확인 → `open_file_receiver` → USB 시리얼로 `<tone_id>.zip` 전송 → 목록 재확인)를 따랐고, 페달에서는 아직 돌려 보지 않았다(미검증). 톤 전체를 보내므로(큰 톤은 20 MB가 넘는다) 첫 전송은 페달에 없는 작은 톤으로 한다. Suite로 이미 넣은 톤의 캡처는 아무것도 보내지 않고 경로만 받으니, 그것으로 먼저 해 보면 페달 목록 읽기를 확인할 수 있다.
+`uv run nam-map upload <profile_id>` puts the TONE3000 tone of the capture that `capture` hands off into the pedal's TONE3000 slot. It follows the sequence Darkglass Suite 6.10.0 uses in its TONE3000 tab (read the tone list over HID → `open_file_receiver` → send `<tone_id>.zip` over USB serial → re-read the list) and has not yet been run on a real pedal. Whole tones are sent (large ones exceed 20 MB), so make the first transfer a small tone the pedal does not have. Tones already loaded with Suite are not resent and only return a path, which makes a good first test of reading the pedal's list.
 
-- 출력 `device_path`는 `/data/user-files/neural-models-t3k/<tone_id>/<model_id>.nam`이다. 프리셋의 TONE3000 NAM Loader 블록은 이 경로를 가리킨다.
-- 톤 단위로 넣는다. 페달에 그 톤이 이미 있으면(Suite로 넣은 톤 포함) 보내지 않고 경로를 준다(`uploaded: false`). 톤은 있는데 그 모델이 없으면 거절한다 — Suite TONE3000 탭에서 그 톤을 페달에서 뺀(Unsync) 뒤 다시 한다.
-- 페달에 없는 톤은 TONE3000 API에서 톤 정보(A2 모델 목록)를 받아 함께 보낸다. 환경 변수 `T3K_CLIENT_ID`와 `t3k login` 토큰이 필요하다. 라이브러리에서 뺀 모델은 보내지 않고 목록에서도 뺀다.
-- 펌웨어 1.13 이상, 기기 능력 `t3k-v2`가 있어야 한다.
-- 보내는 중이나 보낸 뒤 확인에서 멈추면 페달을 껐다 켜고, Suite TONE3000 탭에 그 톤이 보이면 뺀 뒤 다시 한다(톤 정보는 전송 전에 넘어가 반쯤 든 톤이 '이미 있음'으로 보일 수 있다).
-- anagram-tone-maker(MCP 포함)와 동시에 쓰지 않는다 — 같은 HID 노드를 쓴다.
+- The output `device_path` is `/data/user-files/neural-models-t3k/<tone_id>/<model_id>.nam`, and the preset's TONE3000 NAM Loader block points to it.
+- Loading is per tone. If the tone is already there, nothing is sent (`uploaded: false`). If the tone is there but the model is not, it refuses — unsync that tone in Suite's TONE3000 tab and retry.
+- For tones not on the pedal, the tone info is fetched from the TONE3000 API and sent along. This needs `T3K_CLIENT_ID` and a `t3k login` token. Models removed from the library are not sent.
+- Requires firmware 1.13 or later and the device capability `t3k-v2`. If a transfer stalls, power-cycle the pedal; if Suite's TONE3000 tab shows the tone, unsync it and retry.
+- Do not use it at the same time as anagram-tone-maker (including its MCP server) — they share the HID node.
 
-처음 한 번:
-1. Windows: `winget install usbipd`(usbipd-win). Windows에서 직접 할 일은 이것뿐이다.
-2. WSL: hidraw 권한(udev 규칙). 시리얼(`/dev/ttyACM*`)은 `dialout` 그룹이면 된다(`id`로 확인).
+Once:
+1. Windows: `winget install usbipd` (usbipd-win). This is the only thing to do on Windows itself.
+2. WSL: hidraw permission (udev rule). Serial (`/dev/ttyACM*`) only needs the `dialout` group (check with `id`).
    ```
    echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="2fa6", ATTRS{idProduct}=="2500", MODE="0660", GROUP="plugdev"' | sudo tee /etc/udev/rules.d/70-anagram.rules
    sudo udevadm control --reload-rules
    ```
 
-넣을 때마다: 페달을 USB로 꽂고 WSL에서 `uv run nam-map upload <profile_id>`.
-- WSL에 페달이 안 보이면 `upload`가 WSL에서 usbipd-win을 불러 붙인다(`usbipd attach --wsl`). 붙어 있는 동안 Windows(Suite)에서는 페달이 보이지 않는다. 끝난 뒤에도 붙여 둔다(anagram-tone-maker도 WSL에서 쓴다).
-- 처음 붙일 때 Windows 관리자 확인 창이 한 번 뜬다. '예'를 누르면 페달을 공유 등록(`usbipd bind`)하고, 등록은 재부팅해도 남는다(다른 USB 포트에 꽂으면 다시 뜰 수 있다 — 미확인).
-- Darkglass Suite가 페달을 잡고 있으면 붙이기가 실패한다(`Device busy`). WSL에서 `taskkill.exe /F /IM "Darkglass Suite.exe"`로 끄고 다시 한다.
-- 붙였는데 노드가 안 생기면 `sudo modprobe -a usbhid hid_generic cdc_acm`.
-- Windows로 돌려줄 때(WSL에서): `"/mnt/c/Program Files/usbipd-win/usbipd.exe" detach --hardware-id 2fa6:2500`. 페달 USB를 뺐다 꽂아도 돌아간다.
+Each time: plug the pedal in over USB and run `uv run nam-map upload <profile_id>` in WSL.
+- If WSL cannot see the pedal, `upload` attaches it with usbipd-win (`usbipd attach --wsl`). While attached, Windows (Suite) cannot see the pedal. The first attach shows a Windows admin prompt once ("Yes" registers sharing with `usbipd bind`, which survives reboots).
+- If Suite is holding the pedal, attaching fails (`Device busy`). Close it from WSL with `taskkill.exe /F /IM "Darkglass Suite.exe"` and retry.
+- If no device nodes appear after attaching: `sudo modprobe -a usbhid hid_generic cdc_acm`.
+- To give the pedal back to Windows: `"/mnt/c/Program Files/usbipd-win/usbipd.exe" detach --hardware-id 2fa6:2500` (unplugging and replugging also works).
 
 </details>
-
-## 레포 구성
-
-| 경로 | 내용 |
-|---|---|
-| `src/nam_map/` | 엔진. `stimuli`(시험 신호), `measure`(추론·입력 맞춤), `features`(feature 96), `gate0`(캐비넷 확인), `qtech`(결함 지표·기술 품질), `defects`(결함 주입), `ranking`(순위·Metric), `archetypes`, `render`(재생), `web`(화면), `cli`, `t3k`(TONE3000), `device`(페달 USB) |
-| `tests/` | 합성 신호·합성 픽스처 테스트 |
-| `.claude/skills/nam-map/` | Claude 스킬(말 → 아키타입, 명령표, 태그 규칙, 프리셋 인계 규칙) |
-| `docs/` | 바뀐 뒤 할 일(runbook), 초도 설계서, README 그림 |
-| `scripts/` | 결함 고정 세트 재측정 등 |
-| `CLAUDE.md` | 이 레포에서 일하는 에이전트를 위한 사용자 결정과 규칙 |
